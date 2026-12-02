@@ -1,0 +1,10 @@
+@vars(on: boolean = false, k: string = 'a')
+<template>
+<div>
+    <p @class({'a b', 'on': on, 'k-x': k === 'a'})>x</p>
+    <p class="z" @class({'on': on})>y</p>
+    <p @class({'on': on}) class="z">y2</p>
+    <p @class({'only'})>w</p>
+    <p @class({'on': on})>{{ k }}</p>
+</div>
+</template>

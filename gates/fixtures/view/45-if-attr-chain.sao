@@ -1,0 +1,12 @@
+@vars(a: boolean = false, b: boolean = false)
+<template>
+<div>
+    <p #if="a">1</p>
+    <p #elseif="b">2</p>
+    <p #else>3</p>
+    <i>z</i>
+    <u #if="a">q</u>
+    <s>after</s>
+</div>
+<b #if="a">in</b><b #else>out</b>
+</template>

@@ -24,6 +24,8 @@ pub struct Element {
     pub classes: Vec<String>,
     /// Mỗi token class có `{{ }}` là một mục động riêng (`class="a-{{ x }} b"` → tĩnh `b` + động `a-${x}`).
     pub dynamic_classes: Vec<AttrTemplate>,
+    /// Mục của `@class({'a', 'b': cond})` theo thứ tự nguồn (đứng sau class tĩnh/động của `class=`).
+    pub class_items: Vec<ClassItem>,
     /// Thuộc tính HTML theo thứ tự nguồn (emitter đưa tĩnh lên trước, động sau, như PHP).
     pub attrs: Vec<Attr>,
     /// Thuộc tính boolean của DOM qua `@disabled(…)`, `@checked(…)`…
@@ -92,4 +94,11 @@ pub struct Foreach {
 pub struct Include {
     pub path: Expr,
     pub data: Vec<(String, Expr)>,
+}
+
+/// Một mục của `@class`: tên class (có thể nhiều token) và điều kiện bật (`None` = luôn bật).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassItem {
+    pub name: String,
+    pub cond: Option<Expr>,
 }

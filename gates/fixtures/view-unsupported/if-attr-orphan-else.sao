@@ -1,0 +1,5 @@
+@vars(on: boolean = false)
+<template>
+<p>a</p>
+<b #else>x</b>
+</template>

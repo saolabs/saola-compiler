@@ -1,0 +1,4 @@
+@vars(on: boolean = false)
+<template>
+<p><u #if="on">a</u>after</p>
+</template>

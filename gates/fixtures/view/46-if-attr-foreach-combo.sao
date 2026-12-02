@@ -1,0 +1,12 @@
+@vars(xs: any[] = [], on: boolean = false, n: number = 0)
+<template>
+<ul>
+    <li #foreach="xs as x" #key="x['id']" #if="x['ok']">{{ x['name'] }}</li>
+    <li #if="on" class="a">A</li>
+
+    <li #elseif="n > 1" class="b">B</li>
+    <li>tail</li>
+</ul>
+<br #if="on"><hr>
+<img #if="on" src="a.png">
+</template>

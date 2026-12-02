@@ -16,3 +16,5 @@ Cổng khẳng định đầu ra Rust == PHP sau `sed` (khác biệt chỉ đún
   trong chuỗi trùng tên state (`rows`) — thừa khoá làm vẽ lại không cần; Rust duyệt cây biểu thức.
 - `include-php-isms`: trong dữ liệu của `@include` PHP đổi `.length` thành `App.Helper.count(…)`, nối chuỗi `'n' + a` thành `'n' . a` (toán tử PHP, JS sai nghĩa) và `{}` rỗng thành `({[]})` (JS hỏng).
   Rust giữ biểu thức JS nguyên bản: `b.length`, `'n' + a`, `({})`.
+- `if-attr-trailing-content`: nội dung đứng NGAY SAU thẻ có `#if` trên cùng dòng (`<u #if="on">a</u>after`). PHP đặt `@endif` dính liền chữ phía sau và không tách dòng nên
+  `@endifafter` trở thành VĂN BẢN trong nhánh (SSR ≠ CSR, lặng lẽ). Rust đóng nhánh trước rồi để `after` ở ngoài.

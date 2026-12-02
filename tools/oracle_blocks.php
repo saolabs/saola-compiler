@@ -44,6 +44,35 @@ foreach ($files as $abs) {
                 if ($depth <= 0) break;
             }
             if ($j >= count($lines) || $depth !== 0) continue;
+        } elseif ($dir === '#if') {
+            // chuỗi `#if` + các thẻ `#elseif`/`#else` liền sau (chỉ cách nhau dòng trống): cả chuỗi là một khối
+            if (!preg_match('/^\s*<([a-zA-Z][\w-]*)\b[^>]*\s#if\s*=/', $lines[$i], $tm)) continue;
+            $span = function (int $from, string $tag) use ($lines): ?int {
+                $depth = 0;
+                for ($j = $from; $j < count($lines); $j++) {
+                    $depth += preg_match_all('/<' . $tag . '\b/', $lines[$j]) - preg_match_all('/<\/' . $tag . '\s*>/', $lines[$j]);
+                    if (preg_match('/\/>\s*$/', $lines[$j]) && $j === $from) { $depth--; }
+                    if ($depth <= 0) return $depth === 0 ? $j : null;
+                }
+                return null;
+            };
+            $j = $span($i, $tm[1]);
+            if ($j === null) continue;
+            // nhánh cùng dòng với thẻ đóng: `</b><b #else>` — tính theo thẻ kế tiếp trên dòng cuối
+            while (true) {
+                $line = $lines[$j];
+                $k = $j;
+                if (!preg_match('/<([a-zA-Z][\w-]*)\b[^>]*\s#(?:elseif\s*=|else\b)[^>]*>[^<]*(?:<[^>]*>[^<]*)*$/', $line, $nm) && true) {
+                    $k = $j + 1;
+                    while ($k < count($lines) && trim($lines[$k]) === '') $k++;
+                    if ($k >= count($lines) || !preg_match('/^\s*<([a-zA-Z][\w-]*)\b[^>]*\s#(?:elseif\s*=|else\b)/', $lines[$k], $nm)) break;
+                    $e = $span($k, $nm[1]);
+                    if ($e === null) continue 2;
+                    $j = $e;
+                    continue;
+                }
+                break;
+            }
         } elseif ($dir === 'include') {
             // directive một dòng (hoặc nhiều dòng tới khi cân ngoặc), không có @end
             if (!preg_match('/^\s*@include\s*\(/', $lines[$i])) continue;

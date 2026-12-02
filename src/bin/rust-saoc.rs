@@ -23,6 +23,16 @@ fn main() {
             let (r, p) = (std::fs::read_to_string(rust).unwrap(), std::fs::read_to_string(php).unwrap());
             std::process::exit(if norm_js(&r) == norm_js(&p) || keys_subset(&r, &p) { 0 } else { 1 });
         }
+        [cmd, rust, php] if cmd == "policy-same" => {
+            let (r, p) = (std::fs::read_to_string(rust).unwrap(), std::fs::read_to_string(php).unwrap());
+            if std::env::var("DEBUG_POLICY").is_ok() {
+                let pp = spurious_output_to_text(&in_array_to_includes(&p));
+                let (a, b) = (norm_js(&r.replace("{}", "[]")), norm_js(&pp));
+                let at = a.chars().zip(b.chars()).position(|(x, y)| x != y).unwrap_or(0);
+                eprintln!("lệch tại {at}:\n R: {}\n P: {}", &a[at.saturating_sub(60)..(at + 80).min(a.len())], &b[at.saturating_sub(60)..(at + 80).min(b.len())]);
+            }
+            std::process::exit(if composed_policy(&r, &p) { 0 } else { 1 });
+        }
         [cmd, files @ ..] if cmd == "css-facts" => css_facts(files),
         [cmd, file, root] if cmd == "expr-diff" => expr_diff(&[file.clone(), root.clone()]),
         _ => {
@@ -641,8 +651,8 @@ fn handler_diff(file: &str) {
             Ok(body) if body.contains("{}") && norm_js(&body.replace("{}", "[]")) == norm_js(&php) => policy += 1,
             // chính sách: PHP quét stateKeys bằng regex nên đếm cả chữ trong chuỗi/tên thuộc tính; Rust chỉ liệt kê biến thật (tập con)
             Ok(body) if keys_subset(&body, &php) => policy_keys += 1,
-            // chính sách: `.includes` giữ nguyên thay vì App.Helper.in_array
-            Ok(body) if norm_js(&body) == norm_js(&in_array_to_includes(&php)) || keys_subset(&body, &in_array_to_includes(&php)) => policy += 1,
+            // chính sách: `.includes`/`.length`/`.join`/`{}` giữ nguyên thay vì App.Helper.in_array/count/implode và `[]`; có thể đi kèm khoá PHP rộng hơn
+            Ok(body) if composed_policy(&body, &php) => policy += 1,
             Ok(body) => {
                 if let Ok(dir) = std::env::var("HANDLER_DUMP") {
                     let n = differ.len();
@@ -714,12 +724,75 @@ fn handler_diff(file: &str) {
     }
 }
 
+/// So Rust với PHP sau khi áp MỌI chính sách đã chốt cùng lúc (rewrite helper, `{}`, khoá phản ứng rộng hơn, `output` thừa do khoá sai).
+fn composed_policy(rust: &str, php: &str) -> bool {
+    let php = spurious_foreach_to_spread(&spurious_output_to_text(&in_array_to_includes(php)));
+    // PHP đổi `{}` rỗng thành `[]` trong biểu thức, nhưng giữ `{}` của tham số config phần tử (`parentElement, {}`)
+    let rust_arr = rust.replace("{}", "[]").replace("parentElement, []", "parentElement, {}").replace("parentElement: any, []", "parentElement: any, {}");
+    let same = |a: &str, b: &str| norm_js(a) == norm_js(b) || keys_subset(a, b);
+    same(rust, &php) || same(&rust_arr, &php)
+}
+
+/// Như trên, cho `@foreach`: khoá sai (`g['sets']` trùng tên state `sets`) làm PHP bọc vòng lặp trong `reactive`; Rust phát dạng spread `...this.__foreach(`.
+fn spurious_foreach_to_spread(s: &str) -> String {
+    let head = regex::Regex::new(r#"^(\s*)this\.reactive\(`[^`]*`, "foreach", parentReactive, parentElement, \[([^\]]*)\], \(parentReactive(?:: any)?, parentElement(?:: any)?\) => \{$"#).unwrap();
+    let ret = regex::Regex::new(r"^\s*return this\.__foreach\((.*)$").unwrap();
+    let src_end = regex::Regex::new(r"^(.*?), \(\w+(?:: any)?, __loopKey").unwrap();
+    let strs = regex::Regex::new(r#"'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*""#).unwrap();
+    let lines: Vec<&str> = s.split('\n').collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if let (Some(h), Some(r)) = (head.captures(lines[i]), lines.get(i + 1).and_then(|l| ret.captures(l))) {
+            let source = src_end.captures(&r[1]).map(|c| c[1].to_string()).unwrap_or_default();
+            let bare = strs.replace_all(&source, "''");
+            let real = h[2].split(',').map(|k| k.trim().trim_matches('"')).filter(|k| !k.is_empty()).any(|k| regex::Regex::new(&format!(r"\b{}\b", regex::escape(k))).unwrap().is_match(&bare));
+            let close = format!("{}}})", &h[1]);
+            if !real {
+                if let Some(j) = (i + 2..lines.len()).find(|&j| lines[j] == close || lines[j] == format!("{close},")) {
+                    out.push(format!("{}...this.__foreach({}", &h[1], &r[1]));
+                    out.extend(lines[i + 2..j].iter().map(|l| l.to_string()));
+                    if lines[j].ends_with(',') {
+                        if let Some(last) = out.last_mut() {
+                            last.push(',');
+                        }
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(lines[i].to_string());
+        i += 1;
+    }
+    out.join("\n")
+}
+
+/// PHP đếm tên state nằm trong chuỗi/tên thuộc tính làm khoá, khiến `{{ text('…loading') }}` thành `output` (có id) dù không đọc state nào.
+/// Rust phát `this.text(…)`. Chỉ đổi khi không khoá nào là định danh thật trong biểu thức (bỏ chuỗi trước khi tìm).
+fn spurious_output_to_text(s: &str) -> String {
+    let re = regex::Regex::new(r#"this\.output\(`[^`$]*`, parentElement, true, \[((?:"[^"]*"(?:, ?"[^"]*")*)?)\], \(parentElement(?:: any)?\) => ((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)"#).unwrap();
+    let strs = regex::Regex::new(r#"'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*""#).unwrap();
+    re.replace_all(s, |c: &regex::Captures| {
+        let expr = &c[2];
+        let bare = strs.replace_all(expr, "''");
+        let real = c[1].split(',').map(|k| k.trim().trim_matches('"')).filter(|k| !k.is_empty()).any(|k| regex::Regex::new(&format!(r"\b{}\b", regex::escape(k))).unwrap().is_match(&bare));
+        if real { c[0].to_string() } else { format!("this.text(String({expr} ?? ''))") }
+    })
+    .into_owned()
+}
+
 fn in_array_to_includes(s: &str) -> String {
     let re = regex::Regex::new(r"App\.Helper\.in_array\(([^,()]+), ([^()]+)\)").unwrap();
     let s = re.replace_all(s, "$2.includes($1)").into_owned();
     // `.length` giữ nguyên thay vì App.Helper.count(…)
     let cnt = regex::Regex::new(r"App\.Helper\.count\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)").unwrap();
-    cnt.replace_all(&s, "$1.length").into_owned()
+    let s = cnt.replace_all(&s, "$1.length").into_owned();
+    // `.join` giữ nguyên thay vì App.Helper.implode(sep, mảng)
+    let trm = regex::Regex::new(r"App\.Helper\.trim\(([A-Za-z_$][\w$]*(?:\.[\w$]+|\['[^']*'\])*)\)").unwrap();
+    let s = trm.replace_all(&s, "$1.trim()").into_owned();
+    let imp = regex::Regex::new(r#"App\.Helper\.implode\(('[^']*'|"[^"]*"), ((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)"#).unwrap();
+    imp.replace_all(&s, "$2.join($1)").into_owned()
 }
 
 /// Hai đầu ra giống hệt nhau ngoài các mảng khoá `["a", "b"]` (stateKeys), và mảng của Rust luôn là tập con của PHP.

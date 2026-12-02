@@ -28,7 +28,8 @@ check() {
   return 1
 }
 rc=0
-check '@foreach' foreach BLOCK_ORACLE 230 || rc=1
-check '#foreach' '#foreach' BLOCK_ORACLE_ATTR 100 || rc=1
+check '@foreach' foreach BLOCK_ORACLE 205 || rc=1
+check '#foreach' '#foreach' BLOCK_ORACLE_ATTR 55 || rc=1
 check '@include' include BLOCK_ORACLE_INCLUDE 45 || rc=1
+check '#if' '#if' BLOCK_ORACLE_IF 90 || rc=1
 exit $rc

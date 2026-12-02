@@ -1,0 +1,4 @@
+@vars(on: boolean = false)
+<template>
+<p @class(on)>x</p>
+</template>

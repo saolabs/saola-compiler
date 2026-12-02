@@ -215,8 +215,18 @@ impl<'a> Emitter<'a> {
     fn options(&self, el: &Element) -> R<String> {
         let mut parts: Vec<String> = Vec::new();
 
-        // classes: tĩnh trước, rồi từng token động
+        // classes (thứ tự của PHP): tĩnh (`class=` rồi mục không điều kiện của @class), rồi mục có điều kiện của @class, cuối cùng token động của `class=`
         let mut items: Vec<String> = el.classes.iter().map(|c| format!("{{ type: 'static', value: \"{c}\" }}")).collect();
+        for c in el.class_items.iter().filter(|c| c.cond.is_none()) {
+            items.push(format!("{{ type: 'static', value: \"{}\" }}", c.name));
+        }
+        for c in &el.class_items {
+            if let Some(cond) = &c.cond {
+                let mut keys = BTreeSet::new();
+                self.state_vars(cond, &mut keys);
+                items.push(format!("{{ type: 'binding', value: \"{}\", factory: () => {}, stateKeys: {} }}", c.name, self.js_expr(cond, false), Self::json_list(&keys)));
+            }
+        }
         for dynamic in &el.dynamic_classes {
             let mut keys = BTreeSet::new();
             let (lit, _) = self.template_js(dynamic, &mut keys)?;

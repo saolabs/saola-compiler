@@ -1,0 +1,5 @@
+@vars(on: boolean = false, xs: any[] = [])
+<template>
+<b #if="on">x</b>
+<i #elseif="on" #foreach="xs as x">y</i>
+</template>
