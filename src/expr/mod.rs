@@ -6,11 +6,13 @@
 
 mod ast;
 mod lexer;
+mod lower_js;
 mod parser;
 mod printer;
 
 pub use ast::*;
 pub use parser::{parse_expr, parse_foreach_head, parse_handler, ParseError, ParseErrorKind};
+pub use lower_js::{lower, LowerCtx};
 pub use printer::print;
 
 #[cfg(test)]

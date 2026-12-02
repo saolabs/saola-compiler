@@ -10,7 +10,7 @@ fn main() {
     match args.as_slice() {
         [cmd, gate] if cmd == "gate" => run_gate(gate),
         [cmd, file] if cmd == "expr-census" => expr_census(file),
-        [cmd, file] if cmd == "expr-diff" => expr_diff(file),
+        [cmd, file, root] if cmd == "expr-diff" => expr_diff(&[file.clone(), root.clone()]),
         _ => {
             eprintln!("dùng: rust-saoc gate <hydrate-id|id-generator|balanced|source-split|symbol-collector>");
             std::process::exit(2);
@@ -327,49 +327,41 @@ fn expr_census(file: &str) {
     println!("method: {}", top(&methods));
 }
 
-/// So IR với pipeline PHP: `oracle.tsv` (tools/oracle_expr.php) có nguồn và JS cuối cùng của PHP.
-/// Parse cả hai bằng parser IR, chuẩn hoá tiền tố helper rồi so chuỗi in chuẩn.
-fn expr_diff(file: &str) {
+/// So emitter IR-1 với pipeline PHP: `oracle.tsv` (tools/oracle_expr.php) có nguồn, JS cuối cùng của PHP và
+/// method của view. Với mỗi dòng: parse nguồn → hạ xuống JS (`lower`) → in; so với JS của PHP đã parse+in lại.
+/// Khác biệt CÓ CHỦ ĐÍCH (giữ phương thức JS gốc, giữ `{}`) được áp lên IR trước khi hạ để chứng minh phần còn lại khớp.
+fn expr_diff(args: &[String]) {
     use laravel_rust_compiler::expr::*;
-    use std::collections::BTreeMap;
+    use laravel_rust_compiler::preprocessor::SymbolCollector;
+    use laravel_rust_compiler::source::SourceSplitter;
+    use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-    /// Bỏ phần PHP/JS thêm vào mà IR coi là chi tiết của emitter: `App.Helper.f(..)` → `f(..)`, `__loop` → `loop`.
-    fn norm(e: Expr) -> Expr {
-        let b = |x: Box<Expr>| Box::new(norm(*x));
+    let (file, root) = (&args[0], std::path::Path::new(&args[1]));
+
+    /// `{'slug': x}` và `{slug: x}` chỉ khác kiểu viết khoá.
+    fn norm_keys(e: Expr) -> Expr {
+        let b = |x: Box<Expr>| Box::new(norm_keys(*x));
         match e {
-            Expr::Ident(n) if n == "__loop" => Expr::Ident("loop".into()),
-            Expr::Call { callee, args, optional } => {
-                let callee = match *callee {
-                    Expr::Member { obj, name, .. }
-                        if matches!(&*obj, Expr::Member { obj: o, name: h, .. }
-                            if matches!(&**o, Expr::Ident(a) if a == "App") && (h == "Helper" || h == "View")) =>
-                    {
-                        Box::new(Expr::Ident(name))
-                    }
-                    other => b(Box::new(other)),
-                };
-                Expr::Call { callee, args: args.into_iter().map(norm).collect(), optional }
-            }
             Expr::Member { obj, name, optional } => Expr::Member { obj: b(obj), name, optional },
             Expr::Index { obj, key, optional } => Expr::Index { obj: b(obj), key: b(key), optional },
+            Expr::Call { callee, args, optional } => Expr::Call { callee: b(callee), args: args.into_iter().map(norm_keys).collect(), optional },
             Expr::Unary { op, expr } => Expr::Unary { op, expr: b(expr) },
             Expr::Binary { op, left, right } => Expr::Binary { op, left: b(left), right: b(right) },
             Expr::Logical { op, left, right } => Expr::Logical { op, left: b(left), right: b(right) },
             Expr::Ternary { cond, then, otherwise } => Expr::Ternary { cond: b(cond), then: b(then), otherwise: b(otherwise) },
-            Expr::Array(xs) => Expr::Array(xs.into_iter().map(norm).collect()),
+            Expr::Array(xs) => Expr::Array(xs.into_iter().map(norm_keys).collect()),
             Expr::Object(es) => Expr::Object(
                 es.into_iter()
                     .map(|en| match en {
-                        ObjectEntry::Flag(x) => ObjectEntry::Flag(norm(x)),
+                        ObjectEntry::Flag(x) => ObjectEntry::Flag(norm_keys(x)),
                         ObjectEntry::Pair(k, v) => {
-                            // `{'slug': x}` và `{slug: x}` là cùng một thứ: chỉ khác kiểu viết khoá.
                             let k = match k {
                                 ObjectKey::Str(s) if !s.is_empty()
                                     && s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
                                     && s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') => ObjectKey::Ident(s),
                                 other => other,
                             };
-                            ObjectEntry::Pair(k, norm(v))
+                            ObjectEntry::Pair(k, norm_keys(v))
                         }
                     })
                     .collect(),
@@ -377,32 +369,29 @@ fn expr_diff(file: &str) {
             Expr::Arrow { params, body } => Expr::Arrow { params, body: b(body) },
             Expr::Cast { expr, ty } => Expr::Cast { expr: b(expr), ty },
             Expr::Assign { target, value } => Expr::Assign { target: b(target), value: b(value) },
+            Expr::Template(ps) => Expr::Template(ps.into_iter().map(|p| match p { TemplatePart::Expr(x) => TemplatePart::Expr(norm_keys(x)), t => t }).collect()),
             other => other,
         }
     }
-    /// Các phép viết lại HỆ THỐNG mà pipeline PHP làm (và emitter IR-1 sẽ phải tái hiện hoặc bỏ có chủ đích).
-    /// Trả biểu thức đã viết lại và cờ những phép đã áp dụng.
-    fn php_rewrites(e: Expr, used: &mut std::collections::BTreeSet<&'static str>) -> Expr {
-        let r = |x: Box<Expr>, used: &mut std::collections::BTreeSet<&'static str>| Box::new(php_rewrites(*x, used));
+
+    /// Các phép viết lại CỦA PHP mà IR cố ý KHÔNG làm. Áp chúng lên IR để mô phỏng PHP.
+    fn php_policy(e: Expr, used: &mut BTreeSet<&'static str>) -> Expr {
+        let r = |x: Box<Expr>, u: &mut BTreeSet<&'static str>| Box::new(php_policy(*x, u));
         match e {
-            Expr::Ident(n) if n == "$event" => {
-                used.insert("$event→event");
-                Expr::Ident("event".into())
-            }
-            Expr::Member { obj, name, optional } if name == "length" && !optional => {
-                used.insert(".length→count()");
-                Expr::Call { callee: Box::new(Expr::Ident("count".into())), args: vec![php_rewrites(*obj, used)], optional: false }
-            }
             Expr::Object(es) if es.is_empty() => {
-                used.insert("{}→[] (ĐỔI NGỮ NGHĨA)");
+                used.insert("{}→[] (đổi ngữ nghĩa)");
                 Expr::Array(vec![])
+            }
+            Expr::Member { obj, name, optional: false } if name == "length" => {
+                used.insert(".length→count()");
+                Expr::Call { callee: Box::new(Expr::Ident("count".into())), args: vec![php_policy(*obj, used)], optional: false }
             }
             Expr::Call { callee, args, optional } if matches!(&*callee, Expr::Member { name, optional: false, .. }
                 if matches!(name.as_str(), "includes" | "join" | "startsWith" | "endsWith" | "trim")) =>
             {
                 let Expr::Member { obj, name, .. } = *callee else { unreachable!() };
-                let obj = php_rewrites(*obj, used);
-                let mut args: Vec<Expr> = args.into_iter().map(|a| php_rewrites(a, used)).collect();
+                let obj = php_policy(*obj, used);
+                let mut args: Vec<Expr> = args.into_iter().map(|a| php_policy(a, used)).collect();
                 let (func, ordered): (&str, Vec<Expr>) = match name.as_str() {
                     "includes" => ("in_array", { args.push(obj); args }),
                     "join" => ("implode", { if args.is_empty() { args.push(Expr::Str(",".into())); } args.push(obj); args }),
@@ -419,123 +408,107 @@ fn expr_diff(file: &str) {
                 });
                 Expr::Call { callee: Box::new(Expr::Ident(func.into())), args: ordered, optional }
             }
-            Expr::Call { callee, args, optional } => {
-                let args: Vec<Expr> = args.into_iter().map(|a| php_rewrites(a, used)).collect();
-                let callee = match *callee {
-                    Expr::Ident(n) if n == "__" || n == "trans" => {
-                        used.insert("__/trans→text");
-                        Box::new(Expr::Ident("text".into()))
-                    }
-                    Expr::Ident(n) if n == "route" => {
-                        used.insert("route→App.Router.getURL");
-                        Box::new(Expr::Member {
-                            obj: Box::new(Expr::Member { obj: Box::new(Expr::Ident("App".into())), name: "Router".into(), optional: false }),
-                            name: "getURL".into(),
-                            optional: false,
-                        })
-                    }
-                    other => r(Box::new(other), used),
-                };
-                Expr::Call { callee, args, optional }
-            }
             Expr::Member { obj, name, optional } => Expr::Member { obj: r(obj, used), name, optional },
             Expr::Index { obj, key, optional } => Expr::Index { obj: r(obj, used), key: r(key, used), optional },
+            Expr::Call { callee, args, optional } => Expr::Call { callee: r(callee, used), args: args.into_iter().map(|a| php_policy(a, used)).collect(), optional },
             Expr::Unary { op, expr } => Expr::Unary { op, expr: r(expr, used) },
             Expr::Binary { op, left, right } => Expr::Binary { op, left: r(left, used), right: r(right, used) },
             Expr::Logical { op, left, right } => Expr::Logical { op, left: r(left, used), right: r(right, used) },
             Expr::Ternary { cond, then, otherwise } => Expr::Ternary { cond: r(cond, used), then: r(then, used), otherwise: r(otherwise, used) },
-            Expr::Array(xs) => Expr::Array(xs.into_iter().map(|x| php_rewrites(x, used)).collect()),
+            Expr::Array(xs) => Expr::Array(xs.into_iter().map(|x| php_policy(x, used)).collect()),
             Expr::Object(es) => Expr::Object(
                 es.into_iter()
                     .map(|en| match en {
-                        ObjectEntry::Flag(x) => ObjectEntry::Flag(php_rewrites(x, used)),
-                        ObjectEntry::Pair(k, v) => ObjectEntry::Pair(k, php_rewrites(v, used)),
+                        ObjectEntry::Flag(x) => ObjectEntry::Flag(php_policy(x, used)),
+                        ObjectEntry::Pair(k, v) => ObjectEntry::Pair(k, php_policy(v, used)),
                     })
                     .collect(),
             ),
             Expr::Arrow { params, body } => Expr::Arrow { params, body: r(body, used) },
             Expr::Cast { expr, ty } => Expr::Cast { expr: r(expr, used), ty },
             Expr::Assign { target, value } => Expr::Assign { target: r(target, used), value: r(value, used) },
+            Expr::Template(ps) => Expr::Template(ps.into_iter().map(|p| match p { TemplatePart::Expr(x) => TemplatePart::Expr(php_policy(x, used)), t => t }).collect()),
             other => other,
         }
     }
-    let rewritten = |kind: &str, src: &str| -> Option<(String, std::collections::BTreeSet<&'static str>)> {
-        let mut used = std::collections::BTreeSet::new();
-        let es = if kind == "handler" { parse_handler(src).ok()? } else { vec![parse_expr(src).ok()?] };
-        let printed = es.into_iter().map(|e| print(&norm(php_rewrites(e, &mut used)))).collect::<Vec<_>>().join("; ");
-        Some((printed, used))
-    };
-    let parse_any = |kind: &str, src: &str| -> Result<String, ParseError> {
-        if kind == "handler" {
-            parse_handler(src).map(|es| es.into_iter().map(|e| print(&norm(e))).collect::<Vec<_>>().join("; "))
-        } else {
-            parse_expr(src).map(|e| print(&norm(e)))
-        }
-    };
 
-    let (mut total, mut equal, mut src_fail, mut js_fail, mut explained) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    // Bảng ký hiệu theo tệp (SymbolCollector + SourceSplitter của Rust), dùng lại cho mọi biểu thức cùng tệp.
+    let mut tables: HashMap<String, laravel_rust_compiler::preprocessor::SymbolTable> = HashMap::new();
+    let splitter = SourceSplitter::default();
+
+    let (mut total, mut exact, mut policy, mut src_fail, mut js_fail) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut rule_sets: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_kind: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut diffs: BTreeMap<(String, String), usize> = BTreeMap::new();
-    let mut js_fails: BTreeMap<String, usize> = BTreeMap::new();
+
     for line in std::fs::read_to_string(file).expect("đọc oracle").lines() {
-        let f: Vec<&str> = line.splitn(4, '\t').collect();
-        if f.len() < 4 {
+        let f: Vec<&str> = line.splitn(5, '\t').collect();
+        if f.len() < 5 {
             continue;
         }
+        let kind = f[0];
         let src: String = serde_json::from_str(f[2]).unwrap();
-        let js: String = serde_json::from_str(f[3]).unwrap();
+        let php_js: String = serde_json::from_str(f[3]).unwrap();
+        let methods: HashSet<String> = serde_json::from_str::<Vec<String>>(f[4]).unwrap_or_default().into_iter().collect();
         total += 1;
-        let ent = by_kind.entry(f[0].to_string()).or_default();
+        let ent = by_kind.entry(kind.to_string()).or_default();
         ent.0 += 1;
-        let a = match parse_any(f[0], &src) {
-            Ok(a) => a,
-            Err(_) => {
-                src_fail += 1;
-                continue;
-            }
+
+        let table = tables.entry(f[1].to_string()).or_insert_with(|| {
+            let text = std::fs::read_to_string(root.join(f[1])).unwrap_or_default();
+            let parts = splitter.split(&text).expect("tách được");
+            let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
+            let mut c = SymbolCollector::default();
+            c.collect(&full).clone()
+        });
+        let cx = LowerCtx { symbols: table, user_methods: &methods, event: kind == "handler", asset_prefix: "static/saola/web/assets/" };
+
+        let parse = |s: &str| -> Result<Vec<Expr>, ParseError> {
+            if kind == "handler" { parse_handler(s) } else { parse_expr(s).map(|e| vec![e]) }
         };
-        let b = match parse_any(f[0], &js) {
-            Ok(b) => b,
-            Err(e) => {
-                js_fail += 1;
-                *js_fails.entry(format!("{} :: {js}", e.kind.name())).or_default() += 1;
-                continue;
-            }
+        let show = |es: &[Expr]| es.iter().map(|e| print(&norm_keys(e.clone()))).collect::<Vec<_>>().join("; ");
+
+        let Ok(a) = parse(&src) else {
+            src_fail += 1;
+            continue;
         };
-        if a == b {
-            equal += 1;
+        let Ok(b) = parse(&php_js) else {
+            js_fail += 1;
+            continue;
+        };
+        let b_s = show(&b);
+        let lowered = |es: Vec<Expr>| es.iter().map(|e| lower(e, &cx)).collect::<Vec<_>>();
+        if show(&lowered(a.clone())) == b_s {
+            exact += 1;
             ent.1 += 1;
-        } else if let Some((ra, used)) = rewritten(f[0], &src).filter(|(ra, _)| *ra == b) {
-            let _ = ra;
-            explained += 1;
+            continue;
+        }
+        let mut used = BTreeSet::new();
+        let policed: Vec<Expr> = a.iter().map(|e| php_policy(e.clone(), &mut used)).collect();
+        if !used.is_empty() && show(&lowered(policed.clone())) == b_s {
+            policy += 1;
+            ent.1 += 1;
             *rule_sets.entry(used.iter().cloned().collect::<Vec<_>>().join(" + ")).or_default() += 1;
         } else {
-            *diffs.entry((a, b)).or_default() += 1;
+            *diffs.entry((show(&lowered(policed)), b_s)).or_default() += 1;
         }
     }
     println!(
-        "tổng {total}; nguồn parse lỗi {src_fail}; JS của PHP parse lỗi {js_fail}; GIỐNG {equal}; GIẢI THÍCH ĐƯỢC bằng phép viết lại {explained}; CHƯA GIẢI THÍCH {}",
+        "tổng {total}; nguồn parse lỗi {src_fail}; JS của PHP parse lỗi {js_fail}; GIỐNG HỆT {exact}; KHÁC DO CHÍNH SÁCH (includes/join/length/{{}} gốc) {policy}; CHƯA GIẢI THÍCH {}",
         diffs.values().sum::<usize>()
     );
+    for (k, (n, ok)) in &by_kind {
+        println!("  {k}: {ok}/{n}");
+    }
     let mut rs: Vec<_> = rule_sets.iter().collect();
     rs.sort_by(|a, b| b.1.cmp(a.1));
     for (r, n) in rs {
-        println!("   {n:5}x  {r}");
-    }
-    for (k, (n, ok)) in &by_kind {
-        println!("  {k}: {ok}/{n} giống");
+        println!("   {n:5}x  chính sách: {r}");
     }
     let mut v: Vec<_> = diffs.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1));
-    println!("--- {} cặp khác nhau (nhiều nhất trước)", v.len());
-    for ((a, b), n) in v.iter().take(40) {
-        println!("{n:5}x  IR : {}\n        PHP: {}", &a[..a.len().min(140)], &b[..b.len().min(140)]);
-    }
-    let mut j: Vec<_> = js_fails.into_iter().collect();
-    j.sort_by(|a, b| b.1.cmp(&a.1));
-    println!("--- JS của PHP không parse được: {} loại", j.len());
-    for (m, n) in j.iter().take(12) {
-        println!("{n:5}x {}", &m[..m.len().min(170)]);
+    println!("--- {} cặp chưa giải thích", v.len());
+    for ((a, b), n) in v.iter().take(25) {
+        println!("{n:5}x  IR : {}\n        PHP: {}", &a[..a.len().min(150)], &b[..b.len().min(150)]);
     }
 }

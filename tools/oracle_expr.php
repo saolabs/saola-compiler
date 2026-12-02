@@ -5,7 +5,7 @@
  * hiện tại (SymbolCollector → ExpressionTransformer → ExpressionCompiler) và in JS cuối cùng.
  *
  * Dùng: php tools/oracle_expr.php <thư mục gốc repo> < corpus.tsv > oracle.tsv
- * Ra: kind<TAB>tệp<TAB>JSON(nguồn)<TAB>JSON(js) hoặc JSON("<<ERROR Lớp>>")
+ * Ra: kind<TAB>tệp<TAB>JSON(nguồn)<TAB>JSON(js)<TAB>JSON(danh sách method của view)
  * Chỉ xử lý echo/cond/handler (foreach/class có cú pháp riêng).
  */
 declare(strict_types=1);
@@ -29,7 +29,7 @@ $ctx = static function (string $path) use ($root, &$cache): array {
     $transformer->collectImportAliases($full);
     $compiler = new ExpressionCompiler();
     $compiler->setUserMethods((new SetupFunctions())->names($parts->script), basename($path));
-    return $cache[$path] = [$transformer, $compiler];
+    return $cache[$path] = [$transformer, $compiler, (new SetupFunctions())->names($parts->script)];
 };
 
 while (($line = fgets(STDIN)) !== false) {
@@ -39,10 +39,15 @@ while (($line = fgets(STDIN)) !== false) {
     [$kind, $path, $raw] = $f;
     $expr = json_decode($raw, true);
     try {
-        [$transformer, $compiler] = $ctx($path);
-        $js = $compiler->compile($transformer->transformExpression($expr));
+        [$transformer, $compiler, $methods] = $ctx($path);
+        $php = $transformer->transformExpression($expr);
+        // Handler sự kiện đi qua EventDirectiveProcessor với ngữ cảnh sự kiện: chỉ method của view và emit được phân giải.
+        $js = $kind === 'handler'
+            ? $compiler->helpers()->withEventContext(fn () => $compiler->compile($php))
+            : $compiler->compile($php);
     } catch (Throwable $e) {
         $js = '<<ERROR ' . $e::class . '>>';
     }
-    printf("%s\t%s\t%s\t%s\n", $kind, $path, $raw, json_encode($js, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    printf("%s\t%s\t%s\t%s\t%s\n", $kind, $path, $raw, json_encode($js, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        json_encode($methods ?? [], JSON_UNESCAPED_UNICODE));
 }
