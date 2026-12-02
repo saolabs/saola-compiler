@@ -34,10 +34,20 @@ for r in vn360plus lamson.ai saola; do
     real_total=$((real_total+1))
     out="$("$BIN" view-render "$f" 2>/dev/null)"; rc=$?
     [ "$rc" = "0" ] || continue
-    if [ "$out" = "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" 2>/dev/null)" ]; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
+    # tệp thật: so sau khi chuẩn hoá hình thức (PHP giữ cách viết của tác giả trong biểu thức)
+    if [ "$(printf '%s' "$out" | "$BIN" normalize-js)" = "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" 2>/dev/null | "$BIN" normalize-js)" ]; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
   done < <(find "$ROOT/$r/resources" -name '*.sao' -not -path '*/node_modules/*' | sort)
 done
-echo "   dữ liệu thật: $real_ok/$real_total tệp .sao biên dịch được bằng Rust và khớp PHP từng byte"
+echo "   dữ liệu thật: $real_ok/$real_total tệp .sao biên dịch được bằng Rust và khớp PHP (so theo cấu trúc, bỏ khác biệt hình thức)"
+
+# chỉ khác HÌNH THỨC (khoảng cách, kiểu nháy, khoá object có nháy): so sau khi chuẩn hoá, cấu trúc và nội dung chuỗi vẫn phải khớp
+for f in "$HERE"/fixtures/view-format/*.sao; do
+  [ -e "$f" ] || continue
+  out="$("$BIN" view-render "$f" | "$BIN" normalize-js)"
+  php_out="$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" | "$BIN" normalize-js)"
+  if [ "$out" != "$php_out" ]; then echo "❌ view-render: $(basename "$f") khác PHP về CẤU TRÚC (không chỉ hình thức)"; vr_bad=$((vr_bad+1)); fi
+  if [ "$("$BIN" view-render "$f")" = "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f")" ]; then echo "❌ view-render: $(basename "$f") giống PHP từng byte — chuyển sang fixtures/view"; vr_bad=$((vr_bad+1)); fi
+done
 
 # khác biệt có chủ đích: Rust == PHP sau khi áp phép sed đã khai báo (khác biệt chỉ đúng như vậy)
 for f in "$HERE"/fixtures/view-divergent/*.sao; do

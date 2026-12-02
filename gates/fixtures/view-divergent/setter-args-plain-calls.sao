@@ -1,0 +1,5 @@
+@states({ n: 1, list: [] })
+<template>
+    <input @input(setN(Number($event.target.value)))>
+    <button @click(setList(items.slice(1)))>x</button>
+</template>

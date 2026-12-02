@@ -1,0 +1,8 @@
+@states({ n: 1, color: 'x', list: [] })
+<template>
+    <button @click(setN(n + 1))>1</button>
+    <button @click(setN(0))>2</button>
+    <input @input(setColor($event.target.value))>
+    <button @click(setColor(event))>3</button>
+    <button @click(setN(n > 3 ? 0 : n + 1))>4</button>
+</template>

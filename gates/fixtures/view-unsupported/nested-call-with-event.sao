@@ -1,4 +1,0 @@
-@states({ n: 0 })
-<template>
-    <input @input(setN(Number($event.target.value)))>
-</template>

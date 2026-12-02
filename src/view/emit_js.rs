@@ -11,9 +11,9 @@ use std::collections::{BTreeSet, HashSet};
 
 type R<T> = Result<T, ViewError>;
 
-struct Emitter<'a> {
+pub(super) struct Emitter<'a> {
     ids: HydrateIdGenerator,
-    symbols: &'a SymbolTable,
+    pub(super) symbols: &'a SymbolTable,
     user_methods: HashSet<String>,
     asset_prefix: &'a str,
     /// `options` tĩnh đã đưa lên hằng, theo thứ tự xuất hiện.
@@ -55,7 +55,7 @@ fn reindent(body: &str) -> String {
 }
 
 impl<'a> Emitter<'a> {
-    fn param(&self, name: &str) -> String {
+    pub(super) fn param(&self, name: &str) -> String {
         if self.ts { format!("{name}: any") } else { name.to_string() }
     }
     fn arrow_parent(&self) -> String {
@@ -86,7 +86,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn js_expr(&self, e: &Expr, event: bool) -> String {
+    pub(super) fn js_expr(&self, e: &Expr, event: bool) -> String {
         let cx = LowerCtx { symbols: self.symbols, user_methods: &self.user_methods, event, asset_prefix: self.asset_prefix };
         print(&lower(e, &cx))
     }
@@ -200,29 +200,7 @@ impl<'a> Emitter<'a> {
         }
 
         if !el.events.is_empty() {
-            let mut by_name: Vec<(String, Vec<String>)> = Vec::new();
-            for ev in &el.events {
-                if ev.handler.len() != 1 {
-                    return Err(ViewError::Unsupported("handler nhiều lệnh".into()));
-                }
-                // Chỉ dạng đã đối chiếu: gọi SETTER của state (`setN(n + 1)`). Mọi dạng khác (gọi hàm/method, biểu thức trần…)
-                // PHP phát bằng descriptor `{"handler":…,"params":[…]}` hoặc dạng đặc biệt; chưa port nên từ chối.
-                let is_setter_call = matches!(&ev.handler[0], Expr::Call { callee, .. }
-                    if matches!(&**callee, Expr::Ident(n) if self.symbols.get(n).is_some_and(|s| s.ty == SymbolType::Setter)));
-                if !is_setter_call {
-                    return Err(ViewError::Unsupported("handler không phải lời gọi setter của state (PHP phát descriptor {handler, params} hoặc dạng đặc biệt)".into()));
-                }
-                if has_nested_call(&ev.handler[0]) {
-                    return Err(ViewError::Unsupported("handler có lời gọi lồng nhau hoặc phép gán (PHP phát dạng descriptor {handler, params})".into()));
-                }
-                let h = format!("({}) => {}", self.param("event"), self.js_expr(&ev.handler[0], true));
-                match by_name.iter_mut().find(|(n, _)| *n == ev.name) {
-                    Some((_, hs)) => hs.push(h),
-                    None => by_name.push((ev.name.clone(), vec![h])),
-                }
-            }
-            let inner: Vec<String> = by_name.iter().map(|(n, hs)| format!("{n}: [{}]", hs.join(", "))).collect();
-            parts.push(format!("events: {{ {} }}", inner.join(", ")));
+            parts.push(format!("events: {{ {} }}", self.events_js(&el.events)?));
         }
         Ok(if parts.is_empty() { "{}".into() } else { format!("{{ {} }}", parts.join(", ")) })
     }
@@ -357,7 +335,7 @@ fn decode_entities(s: &str) -> R<String> {
 }
 
 /// Gọi `f` với mọi định danh đứng độc lập (không phải thuộc tính sau `.`) trong biểu thức.
-fn walk_idents(e: &Expr, f: &mut dyn FnMut(&str)) {
+pub(super) fn walk_idents(e: &Expr, f: &mut dyn FnMut(&str)) {
     match e {
         Expr::Ident(n) => f(n),
         Expr::Member { obj, .. } => walk_idents(obj, f),
@@ -398,62 +376,6 @@ fn walk_idents(e: &Expr, f: &mut dyn FnMut(&str)) {
         Expr::Assign { target, value } => {
             walk_idents(target, f);
             walk_idents(value, f);
-        }
-        _ => {}
-    }
-}
-
-/// Có lời gọi hàm nằm trong đối số của một lời gọi khác.
-fn has_nested_call(e: &Expr) -> bool {
-    fn contains_call(e: &Expr) -> bool {
-        let mut found = false;
-        walk_calls(e, &mut |_| found = true);
-        found
-    }
-    let mut nested = false;
-    walk_calls(e, &mut |call| {
-        if let Expr::Call { args, .. } = call {
-            if args.iter().any(contains_call) {
-                nested = true;
-            }
-        }
-    });
-    nested
-}
-
-fn walk_calls(e: &Expr, f: &mut dyn FnMut(&Expr)) {
-    if matches!(e, Expr::Call { .. }) {
-        f(e);
-    }
-    match e {
-        Expr::Member { obj, .. } => walk_calls(obj, f),
-        Expr::Index { obj, key, .. } => {
-            walk_calls(obj, f);
-            walk_calls(key, f);
-        }
-        Expr::Call { callee, args, .. } => {
-            walk_calls(callee, f);
-            args.iter().for_each(|a| walk_calls(a, f));
-        }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => walk_calls(expr, f),
-        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
-            walk_calls(left, f);
-            walk_calls(right, f);
-        }
-        Expr::Ternary { cond, then, otherwise } => {
-            walk_calls(cond, f);
-            walk_calls(then, f);
-            walk_calls(otherwise, f);
-        }
-        Expr::Array(xs) => xs.iter().for_each(|x| walk_calls(x, f)),
-        Expr::Object(es) => es.iter().for_each(|en| match en {
-            ObjectEntry::Flag(x) => walk_calls(x, f),
-            ObjectEntry::Pair(_, v) => walk_calls(v, f),
-        }),
-        Expr::Arrow { body, .. } => walk_calls(body, f),
-        Expr::Assign { target, value } => {
-            walk_calls(target, f);
-            walk_calls(value, f);
         }
         _ => {}
     }

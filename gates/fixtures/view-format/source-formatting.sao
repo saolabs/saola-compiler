@@ -1,0 +1,8 @@
+@states({ n: 1 })
+<template>
+    <button @click(client.editorField('name',value(event)))>1</button>
+    <button @click(go("dq",-1))>2</button>
+    <button @click(client.move(step.id,-1))>3</button>
+    <button @click(select('ai-features'))>4</button>
+    <button @click(go(n+1,a?1:2))>5</button>
+</template>

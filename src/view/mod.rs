@@ -13,6 +13,7 @@ mod ast;
 mod condense;
 mod css;
 mod emit_js;
+mod handler;
 mod html;
 mod parser;
 
@@ -73,29 +74,123 @@ pub fn compile_render_with(parts: &SourceParts, asset_prefix: &str, ws: Whitespa
 
 /// Khai báo có kiểu (`@vars(a: string = 'x')`, `@states(n: number = 0)`) đưa cả đầu ra sang TypeScript;
 /// dạng đối tượng `{ n: 0 }` thì không.
-/// Tên các biến khai báo có kiểu trong `@vars/@props`. Dạng PHP không nhận đúng (`b?: T`, kiểu generic có dấu phẩy) bị từ chối.
+/// Tách theo dấu phẩy ở cấp ngoài cùng, tính cả `<…>` của kiểu generic (`Record<string, any>`) và nháy.
+fn split_decl_entries(body: &str) -> Vec<String> {
+    let (mut out, mut cur, mut depth, mut quote) = (Vec::new(), String::new(), 0i32, '\0');
+    let mut prev = ' ';
+    for c in body.chars() {
+        if quote != '\0' {
+            cur.push(c);
+            if c == quote {
+                quote = '\0';
+            }
+            prev = c;
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = c,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            // `<` mở generic chỉ khi đứng ngay sau định danh; `=>`/`>=` không làm đổi độ sâu
+            '<' if prev.is_alphanumeric() || prev == '_' => depth += 1,
+            '>' if depth > 0 && prev != '=' => depth -= 1,
+            _ => {}
+        }
+        if c == ',' && depth == 0 {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+        prev = c;
+    }
+    out.push(cur);
+    out
+}
+
+/// Tên các biến khai báo có kiểu trong `@vars/@props`: dạng `a: T [= v], b: U` hoặc dạng cũ `{ a = 1, b = '' }: { a: T; b: U }`.
+/// Dạng PHP không nhận đúng (`b?: T`, phá cấu trúc) bị từ chối.
 fn typed_var_names(declarations: &[String]) -> Result<Vec<String>, ViewError> {
-    use crate::support::{extract_parens, split_top_level};
+    use crate::support::extract_parens;
     let mut names = Vec::new();
+    let word = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$');
     for d in declarations {
         let kind = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
         if !matches!(kind, "vars" | "props") || !is_typescript(std::slice::from_ref(d)) {
             continue;
         }
         let inner = d.find('(').and_then(|o| extract_parens(d, o)).ok_or_else(|| ViewError::Structure(format!("khai báo `{d}` chưa đóng ngoặc")))?;
-        for entry in split_top_level(inner.trim(), ",") {
+        let body = inner.trim();
+        // dạng cũ: lấy các khoá của object đầu tiên
+        let entries: Vec<String> = if body.starts_with('{') {
+            let close = {
+                let (mut depth, mut quote) = (0i32, '\0');
+                let mut end = None;
+                for (i, c) in body.char_indices() {
+                    if quote != '\0' {
+                        if c == quote {
+                            quote = '\0';
+                        }
+                        continue;
+                    }
+                    match c {
+                        '\'' | '"' | '`' => quote = c,
+                        '{' | '[' | '(' => depth += 1,
+                        '}' | ']' | ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = Some(i);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                end
+            };
+            let close = close.ok_or_else(|| ViewError::Structure(format!("khai báo `{d}` chưa đóng ngoặc nhọn")))?;
+            split_decl_entries(&body[1..close])
+        } else {
+            split_decl_entries(body)
+        };
+        for entry in entries {
             let entry = entry.trim();
             if entry.is_empty() {
                 continue;
             }
             let head = entry.split(['=', ':']).next().unwrap_or("").trim();
-            if head.is_empty() || !head.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
-                return Err(ViewError::Unsupported(format!("khai báo có kiểu `{entry}` (optional `?:`, generic có dấu phẩy hoặc phá cấu trúc: PHP không nhận đúng)")));
+            if !word(head) {
+                return Err(ViewError::Unsupported(format!("khai báo có kiểu `{}` (optional `?:` hoặc phá cấu trúc: PHP không nhận đúng)", entry.chars().take(40).collect::<String>())));
             }
             names.push(head.to_string());
         }
     }
     Ok(names)
+}
+
+/// `{ … }: Kiểu` hoặc `[ … ]: Kiểu`: sau cặp ngoặc đầu tiên còn có chú thích kiểu.
+fn object_then_type_annotation(body: &str) -> bool {
+    let b = body.as_bytes();
+    let (mut depth, mut quote) = (0i32, 0u8);
+    for (i, &c) in b.iter().enumerate() {
+        if quote != 0 {
+            if c == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        match c {
+            b'\'' | b'"' | b'`' => quote = c,
+            b'{' | b'[' | b'(' => depth += 1,
+            b'}' | b']' | b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return body[i + 1..].trim_start().starts_with(':');
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn is_typescript(declarations: &[String]) -> bool {
@@ -109,7 +204,8 @@ fn is_typescript(declarations: &[String]) -> bool {
         let Some(inner) = extract_parens(d, open) else { return false };
         let body = inner.trim();
         if body.starts_with('{') || body.starts_with('[') {
-            return false;
+            // dạng cũ `@states({ a: 1 }: { a: string })`: sau cặp ngoặc đầu có `:` kiểu
+            return object_then_type_annotation(body);
         }
         split_top_level(body, ",").iter().any(|part| {
             let colon = part.find(':');
@@ -202,9 +298,11 @@ mod tests {
         let typed = compile("@vars(t: string, n: number = 1)\n<template><p>{{ t }} {{ n }}</p></template>").unwrap();
         let untyped = compile("@vars(t, n = 1)\n<template><p>{{ t }} {{ n }}</p></template>").unwrap();
         assert_eq!(typed.replace(": any", ""), untyped);
-        // không có `setN`: gọi nó không phải gọi setter của state
-        assert!(unsupported("@vars(n: number = 1)\n<template><b @click(setN(n + 1))>x</b></template>").contains("setter"));
-        assert!(unsupported("@vars(n = 1)\n<template><b @click(setN(n + 1))>x</b></template>").contains("setter"));
+        // không có `setN` của state: `setN(…)` là lời gọi method `setN` của view (descriptor), kể cả khi biến có kiểu hay không
+        for decl in ["@vars(n: number = 1)", "@vars(n = 1)"] {
+            let out = compile(&format!("{decl}\n<template><b @click(setN(n + 1))>x</b></template>")).unwrap();
+            assert!(out.contains("{\"handler\":\"setN\",\"params\":["), "{decl}: {out}");
+        }
     }
 
     #[test]
@@ -232,11 +330,14 @@ mod tests {
         assert!(unsupported("<template><input type=text></template>").contains("không có nháy"));
         assert!(unsupported("<template><a href=\"/a\" href=\"/b\">x</a></template>").contains("lặp"));
         assert!(unsupported("<template><p :title=\"x\">x</p></template>").contains("rút gọn"));
-        assert!(unsupported("@states({ n: 0 })\n<template><input @input(setN(Number($event.target.value)))></template>").contains("lồng nhau"));
-        assert!(unsupported("<template><button @click(go(1))>x</button></template>").contains("setter"));
+        assert!(unsupported("@states({ n: 0 })\n<template><input @input(setN(go(1)))></template>").contains("lồng"));
+        // nhiều lệnh `;` trong một handler: lỗi biểu thức (PHP phát JS hỏng)
+        assert!(matches!(compile("<template><button @click(go(); other())>x</button></template>"), Err(ViewError::Expr { .. })));
+        assert!(unsupported("<template><button @click(go([1,2]))>x</button></template>").contains("mảng"));
+        assert!(unsupported("<template><button @click(go(value(event)))>x</button></template>").contains("@EVENT"));
         assert!(unsupported("<template><p>&copy;</p></template>").contains("entity"));
         assert!(unsupported("@props(a: string = 'x', b?: number)\n<template><p>{{ a }}</p></template>").contains("optional"));
-        assert!(unsupported("@vars(o: Record<string, any> = {})\n<template><p>x</p></template>").contains("generic"));
+        assert!(compile("@vars(o: Record<string, any> = {})\n<template><p>x</p></template>").is_ok());
     }
 
     #[test]

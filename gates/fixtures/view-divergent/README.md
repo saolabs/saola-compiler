@@ -6,3 +6,7 @@ Cổng khẳng định đầu ra Rust == PHP sau `sed` (khác biệt chỉ đún
 - `local-function-call`: hàm khai báo bằng `@const(f = (x) => …)` là biến cục bộ của view. PHP phát `App.Helper.f(3)` (gọi một helper không tồn tại); Rust gọi `f(3)`.
 - `usestate-custom-setter-name`: trong `[v, changeV] = useState(0)` phần tử thứ hai LUÔN là setter, tên tuỳ ý (không bắt buộc `setX`). PHP chỉ nhận `^set[A-Z]`,
   coi `changeV` là state và viết lại lời gọi thành `setChangeV(…)` (hàm không tồn tại); Rust giữ `changeV(…)`.
+- `setter-args-plain-calls`: lời gọi hàm/method trong đối số của setter là biểu thức bình thường (tính lúc bấm). PHP biến chúng thành descriptor làm GIÁ TRỊ
+  (`setN({"handler":"Number","params":[… "@EVENT".target.value]})`) và còn đổi `items.slice(1)` thành `array_slice` (ánh xạ method JS → hàm PHP) — JS hỏng/sai nghĩa. Rust phát `setN(Number(event.target.value))`, `setList(items.slice(1))`.
+- `vars-have-no-setter`: `@vars/@props` là biến dữ liệu, không có setter (typed hay không). PHP coi `setCount` là setter ngầm của biến và bọc hai lần
+  (`setCount(setCount(count + 1))`); Rust coi đó là lời gọi method `setCount` của view (descriptor), tức không làm gì nếu view không định nghĩa nó.

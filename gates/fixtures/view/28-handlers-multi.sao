@@ -1,0 +1,6 @@
+@states({ n: 1 })
+<template>
+    <button @click(setN(0), go(n))>1</button>
+    <button @click(a(), b(1)) @input(setN(n + 1))>2</button>
+    <button @click(go(n)) @dblclick(go('x'))>3</button>
+</template>

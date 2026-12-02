@@ -109,6 +109,29 @@ pub fn parse_handler(src: &str) -> R<Vec<Expr>> {
     Ok(out)
 }
 
+/// Handler của `@sự_kiện(a(), b(1))`: các MỤC ngăn cách bằng dấu phẩy ở cấp ngoài cùng. Mỗi mục là một biểu thức/gán.
+/// Dấu `;` (nhiều lệnh trong một mục) KHÔNG được hỗ trợ: compiler PHP phát JS hỏng cho dạng đó.
+pub fn parse_handler_items(src: &str) -> R<Vec<Expr>> {
+    let mut p = Parser::new(src, true)?;
+    let mut out = Vec::new();
+    loop {
+        if matches!(p.peek(), Tok::Eof) {
+            break;
+        }
+        out.push(p.assignment()?);
+        if matches!(p.peek(), Tok::Eof) {
+            break;
+        }
+        if p.is_punct(";") {
+            return Err(p.err_here(ParseErrorKind::Comma, "nhiều lệnh `;` trong một handler (PHP phát JS hỏng)"));
+        }
+        if !p.eat_punct(",") {
+            return Err(p.err_here(ParseErrorKind::Trailing, "thừa sau mục handler"));
+        }
+    }
+    Ok(out)
+}
+
 /// `nguồn as item` hoặc `nguồn as khoá => item`.
 pub fn parse_foreach_head(src: &str) -> R<ForeachHead> {
     let toks = lex(src)?;

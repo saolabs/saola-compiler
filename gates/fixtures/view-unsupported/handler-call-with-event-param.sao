@@ -1,0 +1,3 @@
+<template>
+    <button @click(go(value(event)))>x</button>
+</template>

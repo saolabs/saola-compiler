@@ -84,6 +84,9 @@ rm -f "$corpus" "$oracle"
 # view-render: xem gates/view.sh
 if "$HERE/view.sh"; then :; else FAILED=$((FAILED+1)); fi
 
+# handler: xem gates/handler.sh
+if "$HERE/handler.sh"; then :; else FAILED=$((FAILED+1)); fi
+
 # layout: xem gates/layout.sh (Chrome thật)
 if "$HERE/layout.sh"; then :; else FAILED=$((FAILED+1)); fi
 

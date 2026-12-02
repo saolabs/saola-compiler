@@ -2,7 +2,7 @@
 //! nguồn (biểu thức đi qua parser IR, không qua dạng PHP).
 
 use super::ast::*;
-use crate::expr::{parse_expr, parse_handler, Expr, ParseError, TemplatePart};
+use crate::expr::{parse_expr, parse_handler_items, Expr, ParseError, TemplatePart};
 use crate::rx;
 use crate::support::{extract_parens_at, php};
 
@@ -422,7 +422,7 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
                 let expr = parse_expr(inner.trim()).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
                 out.props.push(PropBinding { name: prop.to_string(), expr });
             } else if matches!(name, "click" | "dblclick" | "change" | "input" | "submit" | "keyup" | "keydown" | "focus" | "blur") {
-                let handler = parse_handler(&inner).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
+                let handler = parse_handler_items(&inner).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
                 out.events.push(EventBinding { name: name.to_string(), handler });
             } else {
                 return Err(ViewError::Unsupported(format!("directive thuộc tính `@{name}` trên <{tag}>")));

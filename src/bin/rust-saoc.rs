@@ -12,6 +12,12 @@ fn main() {
         [cmd, file] if cmd == "expr-census" => expr_census(file),
         [cmd, file, rest @ ..] if cmd == "view-render" => view_render(file, rest, false),
         [cmd, file, rest @ ..] if cmd == "view-html" => view_render(file, rest, true),
+        [cmd, file] if cmd == "handler-diff" => handler_diff(file),
+        [cmd] if cmd == "normalize-js" => {
+            let mut s = String::new();
+            io::Read::read_to_string(&mut io::stdin(), &mut s).unwrap();
+            print!("{}", norm_js(&s));
+        }
         [cmd, files @ ..] if cmd == "css-facts" => css_facts(files),
         [cmd, file, root] if cmd == "expr-diff" => expr_diff(&[file.clone(), root.clone()]),
         _ => {
@@ -588,4 +594,166 @@ fn css_facts(files: &[String]) {
         Some(why) => println!("=> chuẩn hoá khoảng trắng BỊ TẮT: {why}"),
         None => println!("=> chuẩn hoá khoảng trắng ĐƯỢC PHÉP (các phần tử bị ảnh hưởng sẽ được giữ nguyên khoảng trắng)"),
     }
+}
+
+/// `handler-diff <oracle.tsv>` (tools/oracle_handler.php): so thân render() của view nhỏ chứa MỘT handler thật giữa PHP và Rust.
+/// Phân loại: khớp / Rust từ chối (nêu lý do) / khác PHP (in ví dụ).
+fn handler_diff(file: &str) {
+    use laravel_rust_compiler::source::SourceSplitter;
+    use laravel_rust_compiler::view::compile_render;
+    use std::collections::BTreeMap;
+    let (mut total, mut same, mut same_fmt, mut php_err, mut policy) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut rejected: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut differ: Vec<(String, String, String)> = Vec::new();
+    for line in std::fs::read_to_string(file).expect("đọc oracle").lines() {
+        let f: Vec<&str> = line.splitn(4, '\t').collect();
+        if f.len() < 4 {
+            continue;
+        }
+        let handler: String = serde_json::from_str(f[1]).unwrap();
+        let src: String = serde_json::from_str(f[2]).unwrap();
+        let php: String = serde_json::from_str(f[3]).unwrap();
+        total += 1;
+        if php == "<<ERROR>>" {
+            php_err += 1;
+            continue;
+        }
+        let parts = SourceSplitter::default().split(&src).expect("tách được");
+        match compile_render(&parts, "static/saola/web/assets/") {
+            Ok(body) if body == php => same += 1,
+            Ok(body) if norm_js(&body) == norm_js(&php) => same_fmt += 1,
+            // chính sách đã chốt: PHP đổi object rỗng `{}` thành mảng `[]`, Rust giữ `{}`
+            Ok(body) if body.contains("{}") && norm_js(&body.replace("{}", "[]")) == norm_js(&php) => policy += 1,
+            Ok(body) => differ.push((handler, php, body)),
+            Err(e) => {
+                let why = e.to_string();
+                let key: String = why.chars().take(90).collect();
+                let ent = rejected.entry(key).or_insert((0, handler.clone()));
+                ent.0 += 1;
+            }
+        }
+    }
+    let rej: usize = rejected.values().map(|v| v.0).sum();
+    println!("handler thật (khác nhau theo tệp): {total}; PHP lỗi: {php_err}; KHỚP từng byte: {same}; KHỚP khi bỏ khác biệt hình thức (khoảng cách/kiểu nháy): {same_fmt}; Rust từ chối: {rej}; KHÁC DO CHÍNH SÁCH ({{}} giữ nguyên): {policy}; CHƯA GIẢI THÍCH: {}", differ.len());
+    let mut r: Vec<_> = rejected.into_iter().collect();
+    r.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    println!("--- lý do từ chối");
+    for (why, (n, ex)) in r.iter().take(12) {
+        println!("{n:5}x {why}\n        ví dụ: {}", &ex[..ex.len().min(90)]);
+    }
+    // gom các khác biệt theo "chữ ký" (định danh → w, chuỗi → s, số → n) để thấy nhóm nào lớn
+    let mut sig: BTreeMap<String, (usize, String, String, String)> = BTreeMap::new();
+    for (h, php, rust) in &differ {
+        let pl: Vec<&str> = php.lines().collect();
+        let rl: Vec<&str> = rust.lines().collect();
+        let (a, b) = pl.iter().zip(rl.iter()).find(|(a, b)| norm_js(a) != norm_js(b)).map(|(a, b)| (a.trim().to_string(), b.trim().to_string())).unwrap_or((String::new(), String::new()));
+        let abs = |x: &str| {
+            let n = norm_js(x);
+            let mut o = String::new();
+            let mut it = n.chars().peekable();
+            while let Some(c) = it.next() {
+                if c == '"' {
+                    for d in it.by_ref() {
+                        if d == '"' { break; }
+                    }
+                    o.push('s');
+                } else if c.is_alphabetic() || c == '_' || c == '$' {
+                    while it.peek().is_some_and(|d| d.is_alphanumeric() || *d == '_' || *d == '$') { it.next(); }
+                    o.push('w');
+                } else if c.is_ascii_digit() {
+                    while it.peek().is_some_and(|d| d.is_ascii_digit()) { it.next(); }
+                    o.push('n');
+                } else {
+                    o.push(c);
+                }
+            }
+            o
+        };
+        let key = format!("PHP {}  ≠  RUST {}", abs(&a), abs(&b));
+        let ent = sig.entry(key).or_insert((0, h.clone(), a, b));
+        ent.0 += 1;
+    }
+    let mut sv: Vec<_> = sig.into_iter().collect();
+    sv.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    println!("--- nhóm khác biệt theo chữ ký ({} nhóm)", sv.len());
+    for (k, (n, h, a, b)) in sv.iter().take(14) {
+        println!("{n:5}x {}\n        ví dụ `{}`\n          PHP : {}\n          Rust: {}", &k[..k.len().min(150)], &h[..h.len().min(70)], &a[..a.len().min(130)], &b[..b.len().min(130)]);
+    }
+    println!("--- khác PHP ({} mẫu đầu)", differ.len().min(0));
+    for (h, php, rust) in differ.iter().take(0) {
+        let pl: Vec<&str> = php.lines().collect();
+        let rl: Vec<&str> = rust.lines().collect();
+        let (a, b) = pl.iter().zip(rl.iter()).find(|(a, b)| a != b).map(|(a, b)| (a.trim(), b.trim())).unwrap_or(("(số dòng khác)", "(số dòng khác)"));
+        println!("  {h}\n     PHP : {}\n     Rust: {}", &a[..a.len().min(150)], &b[..b.len().min(150)]);
+    }
+}
+
+/// Chuẩn hoá hình thức của JS để so ngữ nghĩa cấu trúc: bỏ khoảng trắng ngoài chuỗi, thống nhất nháy chuỗi (nội dung giữ nguyên).
+/// Dùng khi so với PHP vì PHP giữ nguyên cách viết của tác giả (khoảng cách, kiểu nháy) còn IR in dạng chuẩn.
+fn norm_js(s: &str) -> String {
+    let mut out = String::new();
+    let b: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == '\'' || c == '"' {
+            let q = c;
+            let mut lit = String::new();
+            i += 1;
+            while i < b.len() && b[i] != q {
+                if b[i] == '\\' && i + 1 < b.len() {
+                    // bỏ thoát thừa của nháy kia: \' trong "…" hay \" trong '…'
+                    if (b[i + 1] == '\'' || b[i + 1] == '"') && b[i + 1] != q {
+                        lit.push(b[i + 1]);
+                    } else {
+                        lit.push(b[i]);
+                        lit.push(b[i + 1]);
+                    }
+                    i += 2;
+                    continue;
+                }
+                lit.push(b[i]);
+                i += 1;
+            }
+            i += 1;
+            out.push('"');
+            out.push_str(&lit.replace('"', "\\\""));
+            out.push('"');
+        } else if c == '`' {
+            let mut lit = String::from("`");
+            i += 1;
+            while i < b.len() && b[i] != '`' {
+                lit.push(b[i]);
+                i += 1;
+            }
+            lit.push('`');
+            i += 1;
+            out.push_str(&lit);
+        } else if c.is_whitespace() {
+            i += 1;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    // khoá object: PHP viết `{"k": v}`, IR in `{k: v}` — thống nhất về dạng không nháy khi khoá là định danh
+    let b: Vec<char> = out.chars().collect();
+    let mut res = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == '"' && matches!(res.chars().last(), Some('{') | Some(',')) {
+            if let Some(end) = b[i + 1..].iter().position(|&c| c == '"') {
+                let key: String = b[i + 1..i + 1 + end].iter().collect();
+                let after = b.get(i + 1 + end + 1);
+                if after == Some(&':') && !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+                    res.push_str(&key);
+                    i += end + 2;
+                    continue;
+                }
+            }
+        }
+        res.push(b[i]);
+        i += 1;
+    }
+    res
 }
