@@ -29,7 +29,7 @@ summary="view-render: $vr_ok tệp khớp PHP từng byte, $vr_skip ví dụ ngo
 # (dòng kết luận chỉ in ở cuối, sau MỌI phần kiểm; tránh in ✅ rồi mới báo lỗi)
 
 # DỮ LIỆU THẬT: mọi tệp .sao thật mà Rust chịu biên dịch PHẢI khớp PHP từng byte (bắt biên dịch sai trong im lặng mà fixture không lộ ra)
-real_ok=0; real_total=0
+real_ok=0; real_total=0; tmp="$(mktemp)"
 for r in vn360plus lamson.ai saola; do
   [ -d "$ROOT/$r/resources" ] || continue
   while IFS= read -r f; do
@@ -37,7 +37,9 @@ for r in vn360plus lamson.ai saola; do
     out="$("$BIN" view-render "$f" --legacy-access-params 2>/dev/null)"; rc=$?
     [ "$rc" = "0" ] || continue
     # tệp thật: so sau khi chuẩn hoá hình thức (PHP giữ cách viết của tác giả trong biểu thức)
-    if [ "$(printf '%s' "$out" | "$BIN" normalize-js)" = "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" 2>/dev/null | "$BIN" normalize-js)" ]; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
+    printf '%s' "$out" > "$tmp.rs"; php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" > "$tmp.php" 2>/dev/null
+    # chấp nhận thêm: khoá phản ứng của PHP rộng hơn (nó đếm cả chữ trong chuỗi/tên thuộc tính), Rust ⊆ PHP
+    if "$BIN" js-same "$tmp.rs" "$tmp.php"; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
   done < <(find "$ROOT/$r/resources" -name '*.sao' -not -path '*/node_modules/*' | sort)
 done
 echo "   dữ liệu thật: $real_ok/$real_total tệp .sao biên dịch được bằng Rust và khớp PHP (so theo cấu trúc, bỏ khác biệt hình thức)"

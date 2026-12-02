@@ -1,0 +1,4 @@
+@vars(items: any[] = [])
+<template>
+<li #key="1">x</li>
+</template>

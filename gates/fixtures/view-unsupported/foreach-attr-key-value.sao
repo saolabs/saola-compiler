@@ -1,0 +1,4 @@
+@vars(items: any[] = [])
+<template>
+<li #foreach="items as k => v">{{ v }}</li>
+</template>

@@ -18,6 +18,11 @@ fn main() {
             io::Read::read_to_string(&mut io::stdin(), &mut s).unwrap();
             print!("{}", norm_js(&s));
         }
+        // `js-same <rust.js> <php.js>`: thoát 0 nếu giống nhau sau chuẩn hoá hình thức, hoặc chỉ khác ở khoá phản ứng mà Rust ⊆ PHP
+        [cmd, rust, php] if cmd == "js-same" => {
+            let (r, p) = (std::fs::read_to_string(rust).unwrap(), std::fs::read_to_string(php).unwrap());
+            std::process::exit(if norm_js(&r) == norm_js(&p) || keys_subset(&r, &p) { 0 } else { 1 });
+        }
         [cmd, files @ ..] if cmd == "css-facts" => css_facts(files),
         [cmd, file, root] if cmd == "expr-diff" => expr_diff(&[file.clone(), root.clone()]),
         _ => {

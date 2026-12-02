@@ -33,6 +33,18 @@ foreach ($files as $abs) {
     $lines = explode("\n", $parts->blade);
     $seen = [];
     for ($i = 0; $i < count($lines); $i++) {
+        if ($dir === '#foreach') {
+            // phần tử mang `#foreach="…"` ở dòng $i: lấy đến dòng cân bằng thẻ cùng tên
+            if (!preg_match('/^\s*<([a-zA-Z][\w-]*)\b[^>]*\s#foreach\s*=/', $lines[$i], $tm)) continue;
+            $tag = $tm[1]; $depth = 0; $j = $i;
+            for (; $j < count($lines); $j++) {
+                $depth += preg_match_all('/<' . $tag . '\b/', $lines[$j]) - preg_match_all('/<\/' . $tag . '\s*>/', $lines[$j]);
+                $depth += 0;
+                if (preg_match('/\/>\s*$/', $lines[$j]) && $j === $i) { $depth--; }
+                if ($depth <= 0) break;
+            }
+            if ($j >= count($lines) || $depth !== 0) continue;
+        } else {
         if (!preg_match('/^\s*@' . $dir . '\s*\(/', $lines[$i])) continue;
         $depth = 0; $j = $i;
         for (; $j < count($lines); $j++) {
@@ -40,6 +52,7 @@ foreach ($files as $abs) {
             if (preg_match('/^\s*@end' . $dir . '\b/', $lines[$j])) { $depth--; if ($depth === 0) break; }
         }
         if ($j >= count($lines)) continue;
+        }
         $block = implode("\n", array_slice($lines, $i, $j - $i + 1));
         $i = $j;
         if (isset($seen[$block])) continue; $seen[$block] = true;

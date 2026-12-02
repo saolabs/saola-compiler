@@ -1,0 +1,9 @@
+@vars(opts: any[] = [])
+<template>
+<select>
+    <option #foreach="opts as o" value="{{ o }}">{{ o }}</option>
+</select>
+<ul><li #foreach="opts as o">{{ o }}</li></ul>
+<br #foreach="opts as o">
+<i></i>
+</template>

@@ -1,0 +1,7 @@
+@vars(xs: any[] = [])
+<template>
+<p>hi<b #foreach="xs as x" #key="x">{{ x }}</b></p>
+<div>
+    <em #foreach="xs as x">{{ x }}</em><strong #foreach="xs as y">{{ y }}</strong>
+</div>
+</template>

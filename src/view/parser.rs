@@ -38,10 +38,12 @@ enum Frame {
 
 struct P {
     stack: Vec<Frame>,
+    /// dòng hiện tại đã được thêm xuống dòng (vào TRONG vòng lặp `#foreach` vừa đóng ở cuối dòng)
+    newline_done: bool,
 }
 
 pub fn parse_view(template: &str) -> R<View> {
-    let mut p = P { stack: vec![Frame::Root(Vec::new())] };
+    let mut p = P { stack: vec![Frame::Root(Vec::new())], newline_done: false };
     // Phần rìa (dòng trống đầu/cuối do cắt @states, <template>) không thuộc nội dung.
     let template = template.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
     for line in template.split('\n') {
@@ -70,8 +72,11 @@ pub fn parse_view(template: &str) -> R<View> {
         if stripped.contains("{{--") && !stripped.contains("--}}") {
             return Err(ViewError::Unsupported("comment {{-- --}} nhiều dòng".into()));
         }
+        p.newline_done = false;
         p.content_line(line)?;
-        p.add_text("\n");
+        if !p.newline_done {
+            p.add_text("\n");
+        }
     }
     // đóng các phần tử còn mở (HTML lỏng lẻo)
     while p.stack.len() > 1 {
@@ -105,9 +110,23 @@ impl P {
 
     /// Đóng khung trên cùng (phần tử) và gắn vào cha.
     fn pop_frame(&mut self) {
+        self.pop_frame_with(false);
+    }
+
+    /// `end_of_line`: phần tử đóng ở CUỐI dòng. Với `#foreach` trên thẻ, PHP đặt `@endforeach` sau thẻ đóng rồi tách dòng,
+    /// nên xuống dòng của dòng đó nằm TRONG vòng lặp (thụt lề đầu dòng nằm NGOÀI).
+    fn pop_frame_with(&mut self, end_of_line: bool) {
         match self.stack.pop() {
             Some(Frame::Elem { tag, void, attrs, children }) => {
+                let owns_loop = attrs.each.is_some();
                 self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children }));
+                // `#foreach` trên thẻ: vòng lặp bọc đúng phần tử này nên đóng cùng nó
+                if owns_loop {
+                    // `@endforeach` ở dòng riêng sau thẻ đóng: xuống dòng của thẻ nằm TRONG vòng lặp
+                    self.add_text("\n");
+                    self.newline_done = end_of_line;
+                    self.pop_frame();
+                }
             }
             Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { branches })),
             Some(Frame::Foreach { source, item, key, children }) => self.push_node(Node::Foreach(Foreach { source, item, key, children })),
@@ -200,6 +219,8 @@ impl P {
     fn content_line(&mut self, line: &str) -> R<()> {
         let bytes = line.as_bytes();
         let mut pos = 0;
+        // đầu "dòng tách" hiện tại: PHP đẩy mỗi `@foreach`/`@endforeach` do `#foreach` sinh ra xuống dòng riêng
+        let mut seg_start = 0;
         while pos < bytes.len() {
             let rest = &line[pos..];
             if rest.starts_with("<!--") {
@@ -218,12 +239,15 @@ impl P {
             }
             if let Some(m) = rx!(r"(?-u)\A</\s*([a-zA-Z][\w-]*)\s*>").captures(rest.as_bytes()) {
                 let tag = normalize_tag(&php::to_string(m.get(1).unwrap().as_bytes()))?;
-                self.close_tag(&tag);
                 pos += m.get(0).unwrap().len();
+                if self.close_tag(&tag, pos == line.len()) {
+                    seg_start = pos;
+                }
                 continue;
             }
             if let Some(m) = rx!(r"(?-u)\A<([a-zA-Z][\w-]*)").captures(rest.as_bytes()) {
                 let tag = normalize_tag(&php::to_string(m.get(1).unwrap().as_bytes()))?;
+                let tag_start = pos;
                 pos += m.get(0).unwrap().len();
                 let (attrs, end, self_closing) = scan_tag_end(line, pos);
                 pos = end;
@@ -232,8 +256,26 @@ impl P {
                 if matches!(tag.as_str(), "textarea" | "title" | "pre" | "code" | "script" | "style") {
                     return Err(ViewError::Unsupported(format!("<{tag}> (nội dung rawtext/RCDATA)")));
                 }
+                if let Some((source, item, key)) = &attrs.each {
+                    let before = &line[seg_start..tag_start];
+                    if !before.trim().is_empty() {
+                        // nội dung đứng trước trên cùng dòng: PHP đặt `@foreach` ở dòng mới nên có thêm một xuống dòng
+                        if before.ends_with(|c: char| c.is_whitespace()) {
+                            return Err(ViewError::Unsupported("khoảng trắng giữa nội dung và `#foreach` trên cùng dòng".into()));
+                        }
+                        self.add_text("\n");
+                    }
+                    self.stack.push(Frame::Foreach { source: source.clone(), item: item.clone(), key: key.clone(), children: Vec::new() });
+                }
                 if void {
+                    let owns_loop = attrs.each.is_some();
                     self.push_node(Node::Element(Element { tag, void: true, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children: vec![] }));
+                    if owns_loop {
+                        self.add_text("\n");
+                        self.newline_done = pos == line.len();
+                        self.pop_frame();
+                        seg_start = pos;
+                    }
                 } else {
                     self.stack.push(Frame::Elem { tag, void: false, attrs, children: vec![] });
                 }
@@ -251,15 +293,19 @@ impl P {
     }
 
     /// Đóng phần tử `tag` gần nhất (đóng luôn các phần tử mở dở nằm trên nó). Không có thì bỏ qua như PHP.
-    fn close_tag(&mut self, tag: &str) {
+    fn close_tag(&mut self, tag: &str, end_of_line: bool) -> bool {
         let found = self.stack.iter().rposition(|f| matches!(f, Frame::Elem { tag: t, .. } if t == tag));
         // không đóng xuyên qua khối @if đang mở
         let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_) | Frame::Foreach { .. })));
         if let (Some(i), false) = (found, blocked) {
-            while self.stack.len() > i {
+            while self.stack.len() > i + 1 {
                 self.pop_frame();
             }
+            let owned = matches!(&self.stack[i], Frame::Elem { attrs, .. } if attrs.each.is_some());
+            self.pop_frame_with(end_of_line);
+            return owned;
         }
+        false
     }
 
     /// Nội dung giữa các thẻ: văn bản, `{{ expr }}`, `{!! expr !!}`, comment.
@@ -372,6 +418,8 @@ struct Attrs {
     events: Vec<EventBinding>,
     preserve: bool,
     inline: bool,
+    /// `#foreach="nguồn as phần_tử"` (+ `#key`) trên thẻ: bọc CHÍNH phần tử trong một vòng lặp.
+    each: Option<(Expr, String, Option<Expr>)>,
 }
 
 /// `{{ expr }}` trong giá trị thuộc tính → các phần văn bản/biểu thức. Văn bản giữ nguyên văn.
@@ -442,7 +490,8 @@ fn bool_prop(name: &str) -> Option<&'static str> {
 /// Thuộc tính của phần tử: `class` (tĩnh/động), thuộc tính HTML (tĩnh/động/không giá trị), `@sự_kiện(…)`, `@disabled(…)`…,
 /// và chỉ dẫn `#preserve`/`#inline`. Còn lại: `Unsupported`.
 fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
-    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], attrs: vec![], props: vec![], events: vec![], preserve: false, inline: false };
+    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], attrs: vec![], props: vec![], events: vec![], preserve: false, inline: false, each: None };
+    let mut each_key: Option<Expr> = None;
     let b = attrs.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -472,6 +521,39 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
             continue;
         }
         // `#preserve` / `#inline`: chỉ dẫn cho bộ chuẩn hoá khoảng trắng, không sinh ra thuộc tính
+        if b[i] == b'#' && (attrs[i..].starts_with("#foreach") || attrs[i..].starts_with("#key")) && !attrs[i..].starts_with("#foreach-") {
+            let name_end = attrs[i..].find(|c: char| c == '=' || c.is_whitespace()).map_or(attrs.len(), |e| i + e);
+            let name = &attrs[i..name_end];
+            let rest = attrs[name_end..].trim_start();
+            let Some(r) = rest.strip_prefix('=').map(str::trim_start) else {
+                return Err(ViewError::Structure(format!("`{name}` trên <{tag}> thiếu biểu thức")));
+            };
+            let Some(q @ ('"' | '\'')) = r.chars().next() else {
+                return Err(ViewError::Unsupported(format!("`{name}` trên <{tag}> không có nháy")));
+            };
+            let Some(e) = r[1..].find(q) else { return Err(ViewError::Structure("thuộc tính chưa đóng nháy".into())) };
+            let value = r[1..1 + e].to_string();
+            if php::trim(&value).is_empty() {
+                return Err(ViewError::Structure(format!("`{name}` trên <{tag}> thiếu biểu thức")));
+            }
+            if name == "#foreach" {
+                if out.each.is_some() {
+                    return Err(ViewError::Structure(format!("<{tag}> mang hai `#foreach`")));
+                }
+                let head = parse_foreach_head(php::trim(&value)).map_err(|error| ViewError::Expr { source: value.clone(), error })?;
+                if head.key.is_some() {
+                    return Err(ViewError::Unsupported("#foreach với khoá `as k => v`".into()));
+                }
+                out.each = Some((head.source, head.item, None));
+            } else {
+                if each_key.is_some() {
+                    return Err(ViewError::Structure(format!("<{tag}> mang hai `#key`")));
+                }
+                each_key = Some(parse_expr(php::trim(&value)).map_err(|error| ViewError::Expr { source: value.clone(), error })?);
+            }
+            i = attrs.len() - r.len() + 1 + e + 1;
+            continue;
+        }
         if b[i] == b'#' {
             let end = attrs[i..].find(|c: char| c.is_whitespace()).map_or(attrs.len(), |e| i + e);
             match &attrs[i..end] {
@@ -535,6 +617,11 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
             }
         }
         i = after;
+    }
+    match (&mut out.each, each_key) {
+        (Some(e), k) => e.2 = k,
+        (None, Some(_)) => return Err(ViewError::Structure(format!("`#key` trên <{tag}> phải đi kèm `#foreach`"))),
+        (None, None) => {}
     }
     Ok(out)
 }

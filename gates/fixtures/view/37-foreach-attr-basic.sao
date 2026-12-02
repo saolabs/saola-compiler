@@ -1,0 +1,10 @@
+@vars(items: any[] = [], title: string = '')
+<template>
+<div class="list">
+    <h2>{{ title }}</h2>
+    <ul>
+        <li #foreach="items as item" #key="item['id']" class="row">{{ item['name'] }}</li>
+        <li class="tail">end</li>
+    </ul>
+</div>
+</template>

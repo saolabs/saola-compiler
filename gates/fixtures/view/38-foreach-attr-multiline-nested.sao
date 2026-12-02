@@ -1,0 +1,10 @@
+@vars(groups: any[] = [])
+<template>
+<section>
+    <div #foreach="groups as g" #key="g['id']" class="g">
+        <h3>{{ g['title'] }}</h3>
+        <p #foreach="g['rows'] as r">{{ r }}</p>
+    </div>
+    <span>after</span>
+</section>
+</template>
