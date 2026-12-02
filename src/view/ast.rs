@@ -129,6 +129,8 @@ pub struct Foreach {
 pub struct Include {
     pub path: Expr,
     pub data: Vec<(String, Expr)>,
+    /// `on$tên: (đối_số) => …` của dữ liệu: callback của view con, truyền làm đối số thứ sáu của `this.include`.
+    pub listeners: Vec<(String, Expr)>,
 }
 
 /// Một mục của `@class`: tên class (có thể nhiều token) và điều kiện bật (`None` = luôn bật).

@@ -21,6 +21,9 @@ pub(super) struct Emitter<'a> {
     ids: HydrateIdGenerator,
     pub(super) symbols: &'a SymbolTable,
     user_methods: HashSet<String>,
+    /// Method của view (hàm `<script setup>`) dùng cho arrow viết tay của listener `on$…`: PHP phân giải `go(x)` → `this.view.go(x)` ở nhánh này
+    /// (khác nhánh biểu thức → arrow, nơi nó để trần).
+    listener_methods: HashSet<String>,
     asset_prefix: &'a str,
     /// `options` tĩnh đã đưa lên hằng, theo thứ tự xuất hiện.
     hoisted: Vec<(String, String)>,
@@ -49,7 +52,7 @@ pub fn prerender_static_body(view: &View, symbols: &SymbolTable, asset_prefix: &
 /// `pre`: tên section bị `render()` loại (khi `only_pre = false`) hoặc là thứ duy nhất được phát (khi `only_pre = true`). `raw`: không thụt lề.
 #[allow(clippy::too_many_arguments)]
 fn render_inner(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>, pre: &HashSet<String>, only_pre: bool, raw: bool) -> R<String> {
-    let mut e = Emitter { loop_scopes: vec![], legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods, asset_prefix, hoisted: vec![], ts: typescript };
+    let mut e = Emitter { loop_scopes: vec![], legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: user_methods, asset_prefix, hoisted: vec![], ts: typescript };
     let mut body: Vec<String> = Vec::new();
     if let Some(ext) = &view.extends {
         // View kế thừa layout: chỉ `@block/@section` ở gốc được phát (theo thứ tự nguồn); mọi thứ khác ở gốc bị bỏ, như PHP.
@@ -111,7 +114,7 @@ pub fn layout_expr(layout: &Layout) -> String {
 
 /// Hai dòng `this.superViewPath = …; return this.extendView(…)` của view kế thừa (thân `prerender()` khi trang `@await` không có section tĩnh).
 pub fn extends_lines(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool) -> Option<[String; 2]> {
-    let e = Emitter { loop_scopes: vec![], legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), asset_prefix, hoisted: vec![], ts: typescript };
+    let e = Emitter { loop_scopes: vec![], legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), asset_prefix, hoisted: vec![], ts: typescript };
     view.extends.as_ref().map(|x| e.extends_lines(x))
 }
 
@@ -239,6 +242,15 @@ impl<'a> Emitter<'a> {
             .collect()
     }
 
+    /// `(a, b) => thân`: luôn có ngoặc quanh tham số (PHP giữ cách viết của tác giả, thường có ngoặc).
+    fn listener_js(&self, e: &Expr) -> String {
+        let Expr::Arrow { params, body } = e else { unreachable!("parser chỉ nhận arrow") };
+        let ps: Vec<String> = params.iter().map(|p| self.param(p)).collect();
+        let cx = LowerCtx { symbols: self.symbols, user_methods: &self.listener_methods, event: true, asset_prefix: self.asset_prefix };
+        let body_js = print(&lower(body, &cx));
+        format!("({}) => {body_js}", ps.join(", "))
+    }
+
     /// `this.include(id, đường_dẫn, parentElement, khoá, (parentElement) => ({"tên": giá_trị, …}))`. Khoá phản ứng chỉ lấy từ DỮ LIỆU (như PHP), không từ đường dẫn.
     fn include(&mut self, i: &Include, indent: &str) -> String {
         let mut keys = BTreeSet::new();
@@ -249,7 +261,14 @@ impl<'a> Emitter<'a> {
         let data = i.data.iter().map(|(k, v)| format!("{}: {}", json_key(k), self.js_expr(v, false))).collect::<Vec<_>>().join(", ");
         let base = self.ids.next_component();
         let id = self.format_id(&base);
-        format!("{indent}this.include({id}, {path}, parentElement, {}, {} ({{{data}}}))", Self::json_list(&keys), self.arrow_parent())
+        // listener: `{ "tên": (đối_số) => …, … }`; thân arrow giữ như tác giả viết, chỉ `emit`/`__`/`text` được phân giải (như PHP), tham số `: any` ở đầu ra TS
+        let listeners = if i.listeners.is_empty() {
+            String::new()
+        } else {
+            let items: Vec<String> = i.listeners.iter().map(|(n, e)| format!("\"{n}\": {}", self.listener_js(e))).collect();
+            format!(", {{ {} }}", items.join(", "))
+        };
+        format!("{indent}this.include({id}, {path}, parentElement, {}, {} ({{{data}}}){listeners})", Self::json_list(&keys), self.arrow_parent())
     }
 
     fn foreach_block(&mut self, f: &Foreach, indent: &str) -> R<String> {

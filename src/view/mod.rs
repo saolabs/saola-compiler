@@ -318,9 +318,9 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     let has_extends = view.extends.is_some();
     // Với `@await`, section tĩnh (không dùng biến) chuyển từ `render()` sang `prerender()`: trang hiện nội dung ngay khi chờ dữ liệu.
     let pre: std::collections::HashSet<String> = if has_prerender && has_await { sections.iter().filter(|s| !s.use_vars).map(|s| s.name.clone()).collect() } else { Default::default() };
-    // Tên method của view KHÔNG đưa vào bộ phát: PHP chỉ phân giải `this.view.<method>(…)` ở nhánh arrow viết tay (chưa hỗ trợ);
+    // Tên method của view chỉ dùng cho arrow viết tay của listener `on$…` (PHP phân giải `this.view.<method>(…)` ở đó);
     // ở nhánh biểu thức → arrow nó để `go(1)` trần (đúng lúc chạy vì hàm nằm trong phạm vi constructor). Fixture view/53 khoá điều này.
-    let render = render_body_with(&view, &table, asset_prefix, ts, legacy_access_params, Default::default(), &pre)?;
+    let render = render_body_with(&view, &table, asset_prefix, ts, legacy_access_params, script_data.method_names(), &pre)?;
     let prerender = if !has_prerender {
         prerender_function(false)
     } else if has_extends && !pre.is_empty() {

@@ -463,9 +463,7 @@ impl P {
                     self.chain_open = false;
                     if !before.trim().is_empty() {
                         // nội dung đứng trước trên cùng dòng: PHP đặt `@foreach`/`@if` ở dòng mới nên có thêm một xuống dòng
-                        if before.ends_with(|c: char| c.is_whitespace()) {
-                            return Err(ViewError::Unsupported("khoảng trắng giữa nội dung và `#foreach`/`#if` trên cùng dòng".into()));
-                        }
+                        // (dấu cách cuối của nội dung trước vẫn là một phần của chữ)
                         self.add_text("\n");
                     }
                     if let Some((source, item, key)) = &attrs.each {
@@ -1044,9 +1042,6 @@ fn parse_extends(inner: &str) -> R<Extends> {
 }
 
 fn parse_include(inner: &str) -> R<Include> {
-    if rx!(r"(?-u)on\$").is_match(inner.as_bytes()) {
-        return Err(ViewError::Unsupported("@include với listener `on$…`".into()));
-    }
     let parsed = parse_expr(&format!("[{inner}]")).map_err(|error| ViewError::Expr { source: inner.to_string(), error })?;
     let Expr::Array(mut items) = parsed else { unreachable!("bọc trong [] luôn là mảng") };
     if items.is_empty() || items.len() > 2 {
@@ -1054,12 +1049,18 @@ fn parse_include(inner: &str) -> R<Include> {
     }
     let data = if items.len() == 2 { Some(items.remove(1)) } else { None };
     let path = items.remove(0);
-    let mut pairs = Vec::new();
+    let (mut pairs, mut listeners) = (Vec::new(), Vec::new());
     match data {
         None => {}
         Some(Expr::Object(entries)) => {
             for e in entries {
                 match e {
+                    ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) if k.starts_with("on$") && k.len() > 3 => {
+                        if !matches!(v, Expr::Arrow { .. }) {
+                            return Err(ViewError::Unsupported(format!("listener `{k}` không phải arrow `(đối_số) => …`")));
+                        }
+                        listeners.push((k[3..].to_string(), v));
+                    }
                     ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) => pairs.push((k, v)),
                     _ => return Err(ViewError::Unsupported("dữ liệu @include có khoá tính toán/số/mục không giá trị".into())),
                 }
@@ -1067,7 +1068,7 @@ fn parse_include(inner: &str) -> R<Include> {
         }
         Some(_) => return Err(ViewError::Unsupported("dữ liệu @include không phải object literal".into())),
     }
-    Ok(Include { path, data: pairs })
+    Ok(Include { path, data: pairs, listeners })
 }
 
 fn wrapper_count(a: &Attrs) -> usize {

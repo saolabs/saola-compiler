@@ -1,0 +1,9 @@
+@vars(a = 1, b = 2, items: any[] = [])
+<template>
+    <p>hello <b #if="a">x</b></p>
+    <p>{{ a }} <b #if="a">x</b></p>
+    <p><i>k</i> <b #if="a">x</b></p>
+    <p>a   <b #if="a">x</b> tail</p>
+    <p>x <b #if="a">1</b><i #elseif="b">2</i><u #else>3</u> y</p>
+    <h2>{{ a }} <span #if="a" class="c">Máy</span></h2>
+</template>
