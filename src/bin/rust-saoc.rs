@@ -839,7 +839,7 @@ fn str_prefix_helpers(s: &str) -> String {
 fn in_array_to_includes(s: &str) -> String {
     let s = str_prefix_helpers(s);
     let s = s.as_str();
-    let re = regex::Regex::new(r"App\.Helper\.in_array\(((?:[^,()]|\([^()]*\))+), ([^()]+)\)").unwrap();
+    let re = regex::Regex::new(r"App\.Helper\.in_array\(((?:[^,()]|\([^()]*\))+), ((?:[^()]|\((?:[^()]|\([^()]*\))*\))+)\)").unwrap();
     let s = re.replace_all(s, "$2.includes($1)").into_owned();
     // `.length` giữ nguyên thay vì App.Helper.count(…)
     let cnt = regex::Regex::new(r"App\.Helper\.count\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)").unwrap();

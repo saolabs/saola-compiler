@@ -44,6 +44,8 @@ struct P {
     extends: Option<Extends>,
     /// đang đóng `@block` viết cùng dòng với nội dung (`@endblock` không đứng đầu dòng)
     inline_close: bool,
+    /// dòng nguồn của `@block(…)`/`@section(…)` đang xử lý có `@endblock` ngay trên dòng đó (đã bị tách): khối mới mở mang dấu `\u{1}` trong `src`
+    opener_flag: bool,
     stack: Vec<Frame>,
     /// dòng hiện tại đã được thêm xuống dòng (vào TRONG vòng lặp `#foreach` vừa đóng ở cuối dòng)
     newline_done: bool,
@@ -54,12 +56,12 @@ struct P {
 }
 
 pub fn parse_view(template: &str) -> R<View> {
-    let mut p = P { pending: None, extends: None, inline_close: false, stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false };
+    let mut p = P { pending: None, extends: None, inline_close: false, opener_flag: false, stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false };
     // Phần rìa (dòng trống đầu/cuối do cắt @states, <template>) không thuộc nội dung.
     // mặt chữ Jinja: hạ về dòng directive, đồng thời bật phương ngữ biểu thức Jinja cho cả lần parse này
     let lowered = super::jinja::lower(template)?;
     let _dialect = crate::expr::jinja_dialect(lowered.is_some());
-    let joined = split_inline_directives(&join_multiline_open_tags(lowered.as_deref().unwrap_or(template)));
+    let joined = split_inline_directives(&join_multiline_open_tags(&strip_multiline_comments(lowered.as_deref().unwrap_or(template))));
     let template = joined.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
     let all_lines: Vec<&str> = template.split('\n').collect();
     for (idx, line) in all_lines.iter().copied().enumerate() {
@@ -98,7 +100,10 @@ pub fn parse_view(template: &str) -> R<View> {
             }
             // thụt lề TRƯỚC khi chạy directive: directive đóng pop stack nên thụt lề vào cha còn mở.
             p.add_text(indent);
-            p.directive(stripped)?;
+            p.opener_flag = flagged;
+            let r = p.directive(stripped);
+            p.opener_flag = false;
+            r?;
             continue;
         }
         if stripped.contains("{{--") && !stripped.contains("--}}") {
@@ -328,7 +333,8 @@ impl P {
                     let Some(name) = name else {
                         return Err(ViewError::Structure(format!("@block({}): tên block chỉ gồm chữ, số và dấu gạch dưới", inner.trim())));
                     };
-                    self.stack.push(Frame::Block { name, children: Vec::new(), src: String::new() });
+                    let src = if std::mem::take(&mut self.opener_flag) { "\u{1}".to_string() } else { String::new() };
+                    self.stack.push(Frame::Block { name, children: Vec::new(), src });
                     // PHP tách `@block('x')…@endblock` trên cùng dòng thành ba dòng: phần giữa là dòng nội dung thường
                     let (content, closes) = match rest.trim_end().strip_suffix("@endblock") {
                         Some(c) => (c, true),
@@ -368,7 +374,8 @@ impl P {
                     self.push_node(Node::Section { name, value, src });
                 } else {
                     let name = quoted(inner.trim()).ok_or_else(|| ViewError::Unsupported("@section với tên không phải chuỗi".into()))?;
-                    self.stack.push(Frame::LongSection { name, children: Vec::new(), src: String::new() });
+                    let src = if std::mem::take(&mut self.opener_flag) { "\u{1}".to_string() } else { String::new() };
+                    self.stack.push(Frame::LongSection { name, children: Vec::new(), src });
                 }
                 Ok(())
             }
@@ -552,7 +559,8 @@ impl P {
             if rx!(r"(?-u)\A@(?:[A-Za-z][A-Za-z0-9_]*\s*\(|else\b|end[a-z]+\b|empty\b|break\b|continue\b|default\b|children\b)").is_match(rest.as_bytes())
                 && !buf.ends_with(|c: char| c.is_alphanumeric())
             {
-                return Err(ViewError::Unsupported("directive nội dòng (`@tên(…)` hoặc `@else/@end…` cùng dòng với nội dung)".into()));
+                let near: String = rest.chars().take(40).collect();
+                return Err(ViewError::Unsupported(format!("directive nội dòng (`@tên(…)` hoặc `@else/@end…` cùng dòng với nội dung): `{near}`")));
             }
             let c = rest.chars().next().unwrap();
             buf.push(c);
@@ -932,13 +940,28 @@ fn event_name(directive: &str) -> Option<&'static str> {
     EVENT_NAMES.iter().copied().find(|e| *e == d).or_else(|| d.strip_prefix("on").and_then(|r| EVENT_NAMES.iter().copied().find(|e| *e == r)))
 }
 
+/// PHP xoá mọi `{{-- … --}}` trước khi xử lý theo dòng (`preg_replace('/{{--.*?--}}/s', …)`), nên comment trải nhiều dòng biến mất hẳn và chữ hai bên
+/// ghép lại. Comment một dòng đã có đường xử lý riêng (cho cùng kết quả) nên giữ nguyên.
+fn strip_multiline_comments(template: &str) -> String {
+    if !template.contains("{{--") {
+        return template.to_string();
+    }
+    let re = rx!(r"(?-u)\{\{--(?s:.*?)--\}\}");
+    php::to_string(&re.replace_all(template.as_bytes(), |c: &regex::bytes::Captures| if c[0].contains(&b'\n') { Vec::new() } else { c[0].to_vec() }))
+}
+
+/// `cur` có thẻ mở chưa đóng (`<a href="…`): không tách lệnh ở trong thẻ (thuộc tính có lệnh nội dòng vẫn bị từ chối như trước).
+fn in_open_tag(cur: &str) -> bool {
+    cur.rfind('<').is_some_and(|i| cur[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic()) && !cur[i..].contains('>'))
+}
+
 fn inline_pair_line() -> &'static regex::bytes::Regex {
-    rx!(r"(?-u)^\s*@(?:if|elseif|else|foreach|for|while|switch|unless)\b[^\n]*@end(?:if|foreach|for|while|switch|unless)\b")
+    rx!(r"(?-u)^\s*(?:@(?:if|elseif|else|foreach|for|while|switch|unless)\b[^\n]*@end(?:if|foreach|for|while|switch|unless)\b|@(?:block|section)\s*\([^\n]*@end(?:block|section)\b)")
 }
 
 /// PHP tách lệnh khối viết cùng dòng với nội dung (`@if(a)<i>y</i>@endif`, `@else<s>n</s>@endif`, `@foreach(…)@key(k)<li>…</li>@endforeach`,
 /// `<b>x</b>@if(a)…`) thành các dòng riêng: mỗi lệnh một dòng, phần nội dung giữa các lệnh là dòng nội dung thường (không thụt lề).
-/// Chỉ tách khi lệnh đứng đầu dòng, hoặc ngay sau `>` / `}` / một lệnh khác (không đụng chữ thường như `a@else.com` hay nháy thuộc tính).
+/// Chỉ tách khi lệnh đứng đầu dòng, hoặc sau `>` / `}` / dấu cách / một lệnh khác (không đụng chữ dính liền như `a@else.com` hay nháy thuộc tính).
 fn split_inline_directives(template: &str) -> String {
     let head = rx!(r"(?-u)\A@(?:(?:if|elseif|foreach|key|include)\s*\(|(?:else|endif|endforeach)\b)");
     let mut out: Vec<String> = Vec::new();
@@ -951,8 +974,14 @@ fn split_inline_directives(template: &str) -> String {
         let mut segs: Vec<String> = Vec::new();
         let (mut cur, mut i) = (String::new(), 0usize);
         while i < line.len() {
-            if b[i] == b'@' && (cur.trim().is_empty() || cur.ends_with('>') || cur.ends_with('}')) {
-                if let Some(m) = head.find(&b[i..]) {
+            if b[i] == b'@' && !in_open_tag(&cur) {
+                if let Some(m) = head.find(&b[i..]).filter(|m| {
+                    // dạng có ngoặc (`@if(`…) tách ở mọi nơi ngoài thẻ đang mở; dạng trần (`@else`, `@endif`, `@endforeach`) chỉ khi không dính vào chữ (`a@else.com` giữ là chữ)
+                    line[i..i + m.end()].ends_with('(')
+                        || cur.trim().is_empty()
+                        || cur.ends_with(|c: char| c == '>' || c == '}' || c.is_whitespace())
+                        || line[i + m.end()..].chars().next().map_or(true, |c| c.is_whitespace() || c == '<' || c == '{')
+                }) {
                     let mut end = i + m.end();
                     if line[i..end].ends_with('(') {
                         let (inner, close) = extract_parens_at(line, end - 1);

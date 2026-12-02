@@ -662,8 +662,8 @@ mod tests {
         // directive nằm giữa dòng KHÔNG được biến thành chữ thường (lỗ hổng biên dịch sai trong im lặng do phép so khối thật phát hiện)
         // lệnh nội dòng sau `>` được PHP tách thành dòng riêng (cổng `view-render` khoá cách tách)
         assert!(compile("<template><div>@include('x')</div></template>").is_ok());
-        // chữ đứng trước lệnh (`hello @if(a)…`): PHP cũng tách, nhưng ranh giới chưa được kiểm chứng nên bị từ chối
-        assert!(unsupported("@vars(a = 1)\n<template><p>hello @if(a)<i>y</i>@endif tail</p></template>").contains("nội dòng"));
+        // chữ đứng trước lệnh (`hello @if(a)…`): PHP cũng tách (cổng `view-render` khoá cách tách); lệnh nằm trong thẻ đang mở thì vẫn bị từ chối
+        assert!(compile("@vars(a = 1)\n<template><p>hello @if(a)<i>y</i>@endif tail</p></template>").is_ok());
         assert!(compile("@states({ a: [] })\n<template><ul>@foreach(a as i)<li>{{ i }}</li>@endforeach</ul></template>").is_ok());
         // `@` hợp lệ trong văn xuôi (email, nhắc tên) vẫn là chữ thường
         assert!(compile("<template><p>liên hệ a@b.com hoặc @saolabs</p></template>").is_ok());

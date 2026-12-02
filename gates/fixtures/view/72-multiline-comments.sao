@@ -1,0 +1,20 @@
+@vars(a = 1)
+<template>
+    {{-- dòng 1
+         dòng 2 --}}
+    <p>x</p>
+    <b>y</b> {{-- c1
+    c2 --}} <i>z</i>
+    {{-- a
+    b --}}<u>w</u>
+    {{-- một dòng --}}
+    <p>{{-- trong thẻ --}}y</p>
+    @if(a)
+        {{-- đa
+        dòng --}}
+        <i>k</i>
+    @endif
+    <p>x</p>
+    {{-- cuối
+    cùng --}}
+</template>
