@@ -1,0 +1,19 @@
+[package]
+name = "laravel-rust-compiler"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.99"
+description = "Saola .sao compiler in Rust: emits JS/TS, Jinja and Blade from one AST"
+license = "MIT"
+
+[lib]
+name = "laravel_rust_compiler"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rust-saoc"
+path = "src/bin/rust-saoc.rs"
+
+[dependencies]
+regex = "1"
+md5 = "0.7"
