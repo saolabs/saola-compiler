@@ -1,0 +1,2 @@
+@vars(a = 1)
+<template><p>{{ a }}</p><link rel="stylesheet" href="/a.css"></template>

@@ -1,0 +1,9 @@
+@vars(a = 1)
+<template>
+    <p>{{ a }}</p>
+</template>
+<script src="/js/a.js" defer type="module" id="sc"></script>
+<script src="/js/b.js"></script>
+<script>
+console.log("x</y>", 'ü');
+</script>

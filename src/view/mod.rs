@@ -28,10 +28,12 @@ pub use html::to_html;
 pub use emit_js::{extends_lines, layout_expr, prerender_static_body, render_body, render_body_with};
 pub use script::{parse_scripts, ScriptData, ScriptFragments};
 pub use shell::{Decl, FileNames, VarDecl};
+use shell::state_junk_words;
 pub use parser::{parse_view, ViewError};
 
 use crate::preprocessor::{SymbolCollector, SymbolTable};
 use crate::source::SourceParts;
+use crate::support::blade_comment;
 
 /// Từ các phần đã tách của một tệp `.sao` tới thân `render()`. Nơi DUY NHẤT quyết định tệp có nằm trong
 /// phạm vi lát cắt hay không: thứ gì làm đổi đầu ra của PHP mà emitter chưa tái hiện thì phải bị từ chối ở đây
@@ -284,7 +286,7 @@ pub fn compile_file(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, leg
     };
     let decls = shell::parse_decls(&parts.declarations, &lower_src)?;
     let script = c.script.fragments(&format!("{}\n{}", c.render, c.meta.prerender));
-    Ok(shell::compose(names, &decls, &c.meta, &script, &c.render, ts))
+    Ok(shell::compose(names, &decls, &c.meta, &script, &c.render, ts, &c.script.scripts, &c.script.styles))
 }
 
 fn compile_render_opts(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<String, ViewError> {
@@ -299,9 +301,17 @@ struct Compiled {
     meta: ViewMeta,
 }
 
+fn rx_asset_in_template() -> &'static regex::bytes::Regex {
+    crate::rx!(r#"(?-u)(?i)<(?:style|script)\b|<link\b[^>]*\brel\s*=\s*["']?[^"'>]*stylesheet"#)
+}
+
 fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<Compiled, ViewError> {
     check_scope(parts)?;
     let script_data = parse_scripts(&parts.cleaned_content)?;
+    // `<link rel=stylesheet>`/`<style>`/`<script>` nằm TRONG `<template>`: PHP gom vào cấu hình rồi bỏ khỏi `render()`; chưa làm
+    if rx_asset_in_template().is_match(&blade_comment::blank(parts.blade.as_bytes())) {
+        return Err(ViewError::Unsupported("<link rel=stylesheet>/<style>/<script> nằm trong <template> (PHP gom vào cấu hình)".into()));
+    }
     let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
     let mut table: SymbolTable = SymbolCollector::default().collect(&full).clone();
     // `[a, b] = useState(…)`: a là state, b là setter của a, tên do người dùng đặt. Bộ phân loại của PHP (và `SymbolCollector`, bản
@@ -336,7 +346,9 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
         .filter(|(_, s)| matches!(s.ty, crate::preprocessor::SymbolType::Var | crate::preprocessor::SymbolType::State | crate::preprocessor::SymbolType::Setter | crate::preprocessor::SymbolType::Computed))
         .map(|(n, _)| n.clone())
         .collect();
+    var_names.extend(state_junk_words(&parts.declarations));
     var_names.sort();
+    var_names.dedup();
     let sections = section_infos(&view, &var_names, has_await);
     let has_prerender = needs_prerender(has_await, &table, &blade, &parts.declarations, sections.iter().any(|s| s.use_vars));
     let has_extends = view.extends.is_some();
@@ -594,9 +606,6 @@ fn usestate_pair(decl: &str) -> Result<Option<(String, String)>, ViewError> {
 
 fn check_scope(parts: &SourceParts) -> Result<(), ViewError> {
     let no = |what: &str| Err(ViewError::Unsupported(what.to_string()));
-    if !parts.style.is_empty() {
-        return no("<style> (scoped gắn class scope vào mọi phần tử)");
-    }
     for d in &parts.declarations {
         let name = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
         if !matches!(name, "state" | "states" | "useState" | "vars" | "props" | "let" | "const" | "computed") {
@@ -695,8 +704,9 @@ mod tests {
         let out = compile("@states({ a: 1 })\n@computed(b = a * 2)\n<template><p>{{ b }}</p></template>").unwrap();
         assert!(out.contains("[\"b\"], (parentElement) => get$b()"), "{out}");
         assert!(unsupported("@states({ a: 1 })\n@computed(b)\n<template><p>x</p></template>").contains("@computed"));
-        assert!(unsupported("<template><p>x</p></template>\n<style scoped>p{}</style>").contains("<style>"));
-        assert!(unsupported("<script>let a = 1;</script>\n<template><p>x</p></template>").contains("script"));
+        assert!(unsupported("<template><p>x</p></template>\n<style scoped>p{}</style>").contains("<style scoped>"));
+        // `<script>` thường nay thành `scripts[]` của cấu hình (khung tệp); `render()` không đổi
+        assert!(compile("<script>let a = 1;</script>\n<template><p>x</p></template>").is_ok());
         assert!(compile("<script setup>\nfunction f(){}\n</script>\n<template><p>x</p></template>").is_ok());
         assert!(unsupported("<template>\n@switch(x)\n@endswitch\n</template>").contains("@switch"));
         assert!(unsupported("<template><Foo /></template>").contains("component"));

@@ -1,0 +1,5 @@
+@vars(a = 1)
+<template><p>{{ a }}</p></template>
+<style scoped>
+.x{color:red}
+</style>

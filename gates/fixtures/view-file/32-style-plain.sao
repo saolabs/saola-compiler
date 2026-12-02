@@ -1,0 +1,8 @@
+@vars(a = 1)
+<template>
+    <p class="x">{{ a }}</p>
+</template>
+<style>
+.x { color: red; }
+.y > p { margin: 0 }
+</style>

@@ -26,6 +26,31 @@ pub struct ScriptData {
     pub setup_functions: Vec<String>,
     /// Phần ruột của `export default { … }` (dạng cũ), gộp nhiều script bằng `,\n    `.
     pub object_body: Option<String>,
+    /// `scripts[]` của cấu hình: `<script src>` và `<script>` thường có nội dung.
+    pub scripts: Vec<ScriptAsset>,
+    /// `styles[]` của cấu hình: `<style>` thường (có nội dung) rồi `<link rel="stylesheet">`.
+    pub styles: Vec<StyleAsset>,
+}
+
+/// Thuộc tính của thẻ `<script>`/`<style>`/`<link>` ngoài `src`, `href`, `rel`, `scoped`, `lang`: `id`, `class`, và phần còn lại theo thứ tự nguồn.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AssetAttrs {
+    pub id: String,
+    pub class_name: String,
+    /// `None` = thuộc tính không giá trị (`defer`).
+    pub attributes: Vec<(String, Option<String>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptAsset {
+    Code { content: String, attrs: AssetAttrs },
+    Src { src: String, attrs: AssetAttrs },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StyleAsset {
+    Code { content: String, attrs: AssetAttrs },
+    Href { href: String, attrs: AssetAttrs },
 }
 
 /// Ba mảnh PHP chèn vào khung tệp.
@@ -100,7 +125,13 @@ pub fn parse_scripts(content: &str) -> Result<ScriptData, ViewError> {
         let attrs_text = &bytes[attrs.start()..attrs.end()];
         let is_setup = setup_re.is_match(attrs_text);
         if src_re.is_match(attrs_text) {
-            return Err(ViewError::Unsupported("<script src=…> (PHP đưa vào `scripts[]` của cấu hình)".into()));
+            let attrs_str = php::to_string(attrs_text);
+            let src = asset_attr(&attrs_str, "src").ok_or_else(|| ViewError::Unsupported("<script src=…> không đọc được giá trị".into()))?;
+            if src.contains("{{") {
+                return Err(ViewError::Unsupported("<script src> có `{{ }}` (PHP dựng template literal)".into()));
+            }
+            data.scripts.push(ScriptAsset::Src { src, attrs: parse_asset_attrs(&attrs_str, &["src"]) });
+            continue;
         }
         let script = php::to_string(&bytes[inner.start()..inner.end()]);
         let script = script.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\0' | '\x0B')).to_string();
@@ -108,7 +139,11 @@ pub fn parse_scripts(content: &str) -> Result<ScriptData, ViewError> {
             continue;
         }
         if !is_setup {
-            return Err(ViewError::Unsupported("<script> không có `setup` (PHP đưa vào `scripts[]` của cấu hình)".into()));
+            if find_export_object(&script).is_some() {
+                return Err(ViewError::Unsupported("<script> thường có `export default {…}` (PHP gộp vào userDefined)".into()));
+            }
+            data.scripts.push(ScriptAsset::Code { content: script, attrs: parse_asset_attrs(&php::to_string(attrs_text), &[]) });
+            continue;
         }
         if let Some(object) = find_export_object(&script) {
             if exports.insert(object.clone()) {
@@ -127,11 +162,101 @@ pub fn parse_scripts(content: &str) -> Result<ScriptData, ViewError> {
             }
         }
     }
+    parse_styles(content, &mut data)?;
     let dup: Vec<String> = data.object_body.as_deref().map(object_method_names).unwrap_or_default().into_iter().filter(|n| data.setup_functions.contains(n)).collect();
     if let Some(name) = dup.first() {
         return Err(ViewError::Structure(format!("Duplicate setup method \"{name}\" in export object and top-level function.")));
     }
     Ok(data)
+}
+
+/// Giá trị của thuộc tính `name="…"` / `name='…'`.
+fn asset_attr(attrs: &str, name: &str) -> Option<String> {
+    let re = regex::bytes::Regex::new(&format!(r#"(?-u)(?i)\b{name}\s*=\s*(?:"([^"]*)"|'([^']*)')"#)).ok()?;
+    let c = re.captures(attrs.as_bytes())?;
+    c.get(1).or_else(|| c.get(2)).map(|m| php::to_string(m.as_bytes()))
+}
+
+/// `RegisterParser::parseAttributes`: regex `(\w+(?:-\w+)*)(?:=(["'])([^"']*?)\2|(?==|\s|$))` quét liên tiếp; `id` và `class` tách riêng,
+/// thuộc tính không giá trị (hoặc giá trị không nháy, mà PHP hiểu thành thuộc tính rời) là `None`. `exclude` (chữ thường) bị bỏ.
+fn parse_asset_attrs(attrs: &str, exclude: &[&str]) -> AssetAttrs {
+    let name = rx!(r"(?-u)\w+(?:-\w+)*");
+    let b = attrs.as_bytes();
+    let mut out = AssetAttrs::default();
+    let mut pos = 0usize;
+    while let Some(m) = name.find_at(b, pos) {
+        let nm = php::to_string(m.as_bytes()).to_ascii_lowercase();
+        let end = m.end();
+        let (value, next) = match (b.get(end), b.get(end + 1)) {
+            (Some(b'='), Some(&q)) if q == b'"' || q == b'\'' => {
+                // `[^"']*?` rồi đúng ký tự nháy mở: nội dung không được chứa nháy nào
+                match b[end + 2..].iter().position(|&c| c == b'"' || c == b'\'') {
+                    Some(k) if b[end + 2 + k] == q => (Some(php::to_string(&b[end + 2..end + 2 + k])), end + 2 + k + 1),
+                    _ => {
+                        pos = end;
+                        continue;
+                    }
+                }
+            }
+            (None, _) | (Some(b'='), _) => (None, end),
+            (Some(c), _) if php::is_space(*c) => (None, end),
+            _ => {
+                pos = end;
+                continue;
+            }
+        };
+        pos = next;
+        if exclude.contains(&nm.as_str()) {
+            continue;
+        }
+        let v = value.filter(|v| !v.is_empty());
+        match nm.as_str() {
+            "id" => out.id = v.unwrap_or_default(),
+            "class" => out.class_name = v.unwrap_or_default(),
+            _ => out.attributes.push((nm, v)),
+        }
+    }
+    out
+}
+
+/// `RegisterParser::parseStyles`: `<style>` (nội dung không rỗng) rồi `<link rel="stylesheet" href>`. `scoped` và `lang` khác css chưa nhận.
+fn parse_styles(content: &str, data: &mut ScriptData) -> Result<(), ViewError> {
+    let scan = blade_comment::blank(content.as_bytes());
+    let bytes = content.as_bytes();
+    let style = rx!(r"(?-u)(?i)<style\b([^>]*?)>((?s:.)*?)</style>");
+    for m in style.captures_iter(&scan) {
+        let (attrs, inner) = (m.get(1).unwrap(), m.get(2).unwrap());
+        let css = php::to_string(&bytes[inner.start()..inner.end()]);
+        let css = css.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\0' | '\x0B')).to_string();
+        if css.is_empty() {
+            continue;
+        }
+        let a = php::to_string(&bytes[attrs.start()..attrs.end()]);
+        if let Some(lang) = asset_attr(&a, "lang") {
+            let l = lang.trim().to_ascii_lowercase();
+            if !l.is_empty() && l != "css" {
+                return Err(ViewError::Unsupported(format!("<style lang=\"{lang}\">: PHP báo lỗi (chỉ nhận CSS thuần)")));
+            }
+        }
+        if rx!(r"(?-u)(?i)\bscoped\b").is_match(a.as_bytes()) {
+            return Err(ViewError::Unsupported("<style scoped> (gắn class scope vào mọi phần tử và viết lại selector)".into()));
+        }
+        data.styles.push(StyleAsset::Code { content: css, attrs: parse_asset_attrs(&a, &["scoped", "lang"]) });
+    }
+    let link = rx!(r"(?-u)(?i)<link\b([^>]*)>");
+    for m in link.captures_iter(bytes) {
+        let a = php::to_string(m.get(1).unwrap().as_bytes());
+        let Some(rel) = asset_attr(&a, "rel") else { continue };
+        if !rel.to_ascii_lowercase().split_whitespace().any(|t| t == "stylesheet") {
+            continue;
+        }
+        let Some(href) = asset_attr(&a, "href") else { continue };
+        if href.contains("{{") {
+            return Err(ViewError::Unsupported("<link href> có `{{ }}` (PHP dựng template literal)".into()));
+        }
+        data.styles.push(StyleAsset::Href { href, attrs: parse_asset_attrs(&a, &["href", "rel"]) });
+    }
+    Ok(())
 }
 
 /// `{ … }` đầu tiên sau `export` hoặc `export default`, đếm ngoặc thô như PHP (không biết chuỗi).
@@ -332,9 +457,17 @@ mod tests {
     }
 
     #[test]
-    fn plain_script_and_src_are_unsupported() {
-        assert!(matches!(parse_scripts("<script>let a = 1;</script>"), Err(ViewError::Unsupported(_))));
-        assert!(matches!(parse_scripts("<script src=\"/a.js\"></script>"), Err(ViewError::Unsupported(_))));
+    fn plain_scripts_styles_and_links_become_assets() {
+        let d = parse_scripts("<script>let a = 1;</script>").unwrap();
+        assert_eq!(d.scripts, vec![ScriptAsset::Code { content: "let a = 1;".into(), attrs: AssetAttrs::default() }]);
+        let d = parse_scripts("<script src=\"/a.js\" defer id=\"x\"></script>").unwrap();
+        let ScriptAsset::Src { src, attrs } = &d.scripts[0] else { panic!("{d:?}") };
+        assert_eq!((src.as_str(), attrs.id.as_str(), attrs.attributes.clone()), ("/a.js", "x", vec![("defer".to_string(), None)]));
+        let d = parse_scripts("<style>.a{b:c}</style><link rel=\"stylesheet\" href=\"/x.css\"><link rel=\"icon\" href=\"/i.ico\">").unwrap();
+        assert!(matches!(&d.styles[..], [StyleAsset::Code { .. }, StyleAsset::Href { href, .. }] if href == "/x.css"));
+        assert!(parse_scripts("<style scoped>.a{}</style>").is_err());
+        assert!(parse_scripts("<style lang=\"scss\">.a{}</style>").is_err());
+        assert!(parse_scripts("<script>export default { a() {} }</script>").is_err());
         assert!(parse_scripts("<script setup>\n</script>").unwrap().setup_content.is_empty());
     }
 

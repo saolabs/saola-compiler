@@ -1,0 +1,10 @@
+@vars(a = 1)
+<template>
+    <p>{{ a }}</p>
+</template>
+<style id="s1" class="c" media="print">
+.x { color: red; }
+</style>
+<link rel="stylesheet" href="/css/a.css" id="l1">
+<link rel="stylesheet" href="/css/b.css" media="screen">
+<link rel="icon" href="/favicon.ico">

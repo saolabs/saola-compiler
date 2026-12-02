@@ -4,7 +4,7 @@
 //! PHẠM VI: view chỉ có `@vars`/`@props` (có kiểu hoặc không). State, `let/const`, `computed`, `useState`, `@fetch`, `<style>`/`<link>`, wrapper
 //! `<blade>` chưa làm (bị từ chối trước khi tới đây). Đầu ra TS dùng các dấu `[TYPE:x]` của mẫu PHP rồi mở/bỏ ở cuối, như PHP.
 
-use super::script::{reindent_base, ScriptFragments};
+use super::script::{reindent_base, AssetAttrs, ScriptAsset, ScriptFragments, StyleAsset};
 use super::{ViewError, ViewMeta};
 
 /// Một biến của `@vars/@props`.
@@ -232,7 +232,7 @@ fn top_colon(s: &str) -> Option<usize> {
     None
 }
 
-fn decl_kind(d: &str) -> &str {
+pub(super) fn decl_kind(d: &str) -> &str {
     d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("")
 }
 
@@ -245,7 +245,7 @@ fn translate(raw: &str, lower: &dyn Fn(&str) -> Result<String, ViewError>) -> Re
 }
 
 /// `(tên, kiểu, giá_trị)` của từng mục: dạng hiện đại `a: T = v, b = w, c`, hoặc dạng cũ `{ a: 1, b: [2] }` (chỉ state).
-fn entries(body: &str, kind: &str) -> Result<Vec<(String, Option<String>, Option<String>)>, ViewError> {
+pub(super) fn entries(body: &str, kind: &str) -> Result<Vec<(String, Option<String>, Option<String>)>, ViewError> {
     use crate::support::{find_assignment, split_top_level};
     let legacy = body.starts_with('{');
     if body.starts_with('[') {
@@ -486,6 +486,86 @@ fn props_interface(decls: &[Decl], component: &str) -> String {
     format!("/**\n * Props của view — sinh tự động từ @props/@vars, không sửa tay.\n * Optional hết vì khai báo nào cũng có default.\n */\nexport interface {component}Props {{\n{body}    /** viewId server gán khi hydrate */\n    __SSR_VIEW_ID__?: string;\n    [key: string]: any;\n}}\n")
 }
 
+fn json_str(s: &str) -> String {
+    serde_json::to_string(s).expect("chuỗi luôn mã hoá được")
+}
+
+/// `"id":"…","className":"…","attributes":{…}` (chỉ phần không rỗng), như `buildAssets`.
+fn asset_extra(a: &AssetAttrs) -> Vec<String> {
+    let mut out = Vec::new();
+    if !a.id.is_empty() {
+        out.push(format!("\"id\":\"{}\"", a.id));
+    }
+    if !a.class_name.is_empty() {
+        out.push(format!("\"className\":\"{}\"", a.class_name));
+    }
+    if !a.attributes.is_empty() {
+        let items: Vec<String> = a.attributes.iter().map(|(k, v)| format!("{}:{}", json_str(k), v.as_deref().map(json_str).unwrap_or_else(|| "true".into()))).collect();
+        out.push(format!("\"attributes\":{{{}}}", items.join(",")));
+    }
+    out
+}
+
+/// `scripts: […]`, `styles: […]`, `resources: […]` của `setup({…})` (dòng đầu không thụt, như `buildAssets`).
+fn assets_lines(scripts: &[ScriptAsset], styles: &[StyleAsset]) -> (String, String, String) {
+    let mut sc = Vec::new();
+    let mut resources = Vec::new();
+    for sa in scripts {
+        match sa {
+            ScriptAsset::Code { content, attrs } => {
+                let mut parts = vec!["\"type\":\"code\"".to_string(), format!("\"content\":{}", json_str(content))];
+                parts.extend(asset_extra(attrs));
+                sc.push(format!("{{{}}}", parts.join(",")));
+            }
+            ScriptAsset::Src { src, attrs } => {
+                let mut parts = vec!["\"type\":\"src\"".to_string(), format!("\"src\":\"{src}\"")];
+                parts.extend(asset_extra(attrs));
+                sc.push(format!("{{{}}}", parts.join(",")));
+            }
+        }
+    }
+    // resources: script src rồi link href, `uuid` đánh số theo số resource đã có
+    for sa in scripts {
+        if let ScriptAsset::Src { src, attrs } = sa {
+            resources.push(resource("script", resources.len(), vec![("src".into(), Some(src.clone()))], attrs));
+        }
+    }
+    let mut st = Vec::new();
+    for sa in styles {
+        match sa {
+            StyleAsset::Code { content, attrs } => {
+                let mut parts = vec!["\"type\":\"code\"".to_string(), format!("\"content\":{}", json_str(content))];
+                parts.extend(asset_extra(attrs));
+                st.push(format!("{{{}}}", parts.join(",")));
+            }
+            StyleAsset::Href { href, attrs } => {
+                let mut parts = vec!["\"type\":\"href\"".to_string(), format!("\"href\":\"{href}\"")];
+                parts.extend(asset_extra(attrs));
+                st.push(format!("{{{}}}", parts.join(",")));
+            }
+        }
+    }
+    for sa in styles {
+        if let StyleAsset::Href { href, attrs } = sa {
+            resources.push(resource("link", resources.len(), vec![("rel".into(), Some("stylesheet".into())), ("href".into(), Some(href.clone()))], attrs));
+        }
+    }
+    (format!("scripts: [{}]", sc.join(",")), format!("styles: [{}]", st.join(",")), format!("resources: [{}]", resources.join(",")))
+}
+
+fn resource(tag: &str, n: usize, head: Vec<(String, Option<String>)>, a: &AssetAttrs) -> String {
+    let mut attrs = head;
+    attrs.extend(a.attributes.iter().cloned());
+    if !a.id.is_empty() {
+        attrs.push(("id".into(), Some(a.id.clone())));
+    }
+    if !a.class_name.is_empty() {
+        attrs.push(("class".into(), Some(a.class_name.clone())));
+    }
+    let items: Vec<String> = attrs.iter().map(|(k, v)| format!("{}:{}", json_str(k), v.as_deref().map(json_str).unwrap_or_else(|| "true".into()))).collect();
+    format!("{{\"tag\":\"{tag}\",\"uuid\":\"{tag}-{n}\",\"attrs\":{{{}}}}}", items.join(","))
+}
+
 /// `__VIEW_CONFIG__` với thụt lề của PHP (đoạn sau `    ` đầu tiên).
 fn config_text(meta: &ViewMeta) -> String {
     let b = |v: bool| if v { "true" } else { "false" };
@@ -522,7 +602,8 @@ fn config_text(meta: &ViewMeta) -> String {
 }
 
 /// Lắp tệp đầy đủ. `render` là thân `render()` ở dạng cuối (từ `let parentElement…` đến `]);`, đã thụt 12).
-pub fn compose(names: &FileNames, decls: &[Decl], meta: &ViewMeta, script: &ScriptFragments, render: &str, ts: bool) -> String {
+pub fn compose(names: &FileNames, decls: &[Decl], meta: &ViewMeta, script: &ScriptFragments, render: &str, ts: bool, scripts: &[ScriptAsset], styles: &[StyleAsset]) -> String {
+    let (scripts_line, styles_line, resources_line) = assets_lines(scripts, styles);
     let decl_lines = declare_lines(decls, ts);
     let has_states = states_of(decls).next().is_some();
     let (commit, data_updates, lock) = (state_updates(decls), data_state_updates(decls), if has_states { "lockUpdateRealState();" } else { "" });
@@ -534,7 +615,7 @@ pub fn compose(names: &FileNames, decls: &[Decl], meta: &ViewMeta, script: &Scri
     let item_params = if ts { "this: ViewConfigThis, key: string, value: any" } else { "key, value" };
     // phần cố định của `setup({…})` viết với gốc thụt 8 như PHP rồi `reindentBase(…, 8, 12)`
     let head = format!(
-        "        superView: {},\n        subscribe: true,\n        fetch: null,\n        data: __data__,\n        viewId: __VIEW_ID__,\n        path: __VIEW_PATH__,\n        scripts: [],\n        styles: [],\n        resources: [],\n        commitConstructorData: function({config_this}) {{\n            // Then update states from data\n            {commit}\n            // Finally lock state updates\n            {lock}\n        }},\n        updateVariableData: function({update_params}) {{\n            // Update all variables first\n            for (const key in data) {{\n                if (data.hasOwnProperty(key)) {{\n                    // Call updateVariableItemData directly from config\n                    if (typeof this.config.updateVariableItemData === 'function') {{\n                        this.config.updateVariableItemData.call(this, key, data[key]);\n                    }}\n                }}\n            }}\n            // Re-derive CHỈ state phụ thuộc data — state literal của instance KHÔNG reset\n            {data_updates}\n            // Finally lock state updates\n            {lock}\n        }},\n        updateVariableItemData: function({item_params}) {{\n            (this.data ??= {{}})[key] = value;\n            if (typeof __UPDATE_DATA_TRAIT__[key] === \"function\") {{\n                __UPDATE_DATA_TRAIT__[key](value);\n            }}\n        }},\n        prerender: ",
+        "        superView: {},\n        subscribe: true,\n        fetch: null,\n        data: __data__,\n        viewId: __VIEW_ID__,\n        path: __VIEW_PATH__,\n        {scripts_line},\n        {styles_line},\n        {resources_line},\n        commitConstructorData: function({config_this}) {{\n            // Then update states from data\n            {commit}\n            // Finally lock state updates\n            {lock}\n        }},\n        updateVariableData: function({update_params}) {{\n            // Update all variables first\n            for (const key in data) {{\n                if (data.hasOwnProperty(key)) {{\n                    // Call updateVariableItemData directly from config\n                    if (typeof this.config.updateVariableItemData === 'function') {{\n                        this.config.updateVariableItemData.call(this, key, data[key]);\n                    }}\n                }}\n            }}\n            // Re-derive CHỈ state phụ thuộc data — state literal của instance KHÔNG reset\n            {data_updates}\n            // Finally lock state updates\n            {lock}\n        }},\n        updateVariableItemData: function({item_params}) {{\n            (this.data ??= {{}})[key] = value;\n            if (typeof __UPDATE_DATA_TRAIT__[key] === \"function\") {{\n                __UPDATE_DATA_TRAIT__[key](value);\n            }}\n        }},\n        prerender: ",
         meta.super_view
     );
     let setup = format!("{},\n            render: function () {{\n{render}\n            }}", reindent_base(&format!("{head}{}", meta.prerender), 8, 12));
@@ -584,4 +665,33 @@ fn type_markers(code: &str, ts: bool) -> String {
         cast.replace_all(&r, &b""[..]).into_owned()
     };
     crate::support::php::to_string(&r)
+}
+
+/// Từ rác mà `extractUseStateVariables` của PHP đưa vào danh sách "biến state" (nên cũng vào phép tính `useVars` của section): giá trị đầu của
+/// `@state/@states` khi nó chỉ là MỘT từ trần (`null`, `false`, `true`, `undefined`, `this`…), và `setState` khi có ít nhất một state.
+pub fn state_junk_words(declarations: &[String]) -> Vec<String> {
+    use crate::support::extract_parens;
+    let mut out = Vec::new();
+    let mut any = false;
+    for d in declarations {
+        let kind = decl_kind(d);
+        if !matches!(kind, "state" | "states") {
+            continue;
+        }
+        let Some(inner) = d.find('(').and_then(|o| extract_parens(d, o)) else { continue };
+        let Ok(es) = entries(inner.trim(), kind) else { continue };
+        for (_, _, default) in es {
+            any = true;
+            if let Some(v) = default {
+                let v = v.trim();
+                if v.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$') && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
+                    out.push(v.to_string());
+                }
+            }
+        }
+    }
+    if any {
+        out.push("setState".into());
+    }
+    out
 }

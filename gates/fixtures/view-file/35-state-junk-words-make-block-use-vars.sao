@@ -1,0 +1,17 @@
+@await
+@state(info: any = null, busy: boolean = false, n: number = 1)
+<template>
+    @extends(__layout__ + "agents")
+    @block('topbar')
+        <p>value is false here</p>
+    @endblock
+    @block('plain')
+        <p>no keywords at all</p>
+    @endblock
+    @block('keyword')
+        <p>call setState when needed</p>
+    @endblock
+    @block('main')
+        <p>{{ busy }}</p>
+    @endblock
+</template>

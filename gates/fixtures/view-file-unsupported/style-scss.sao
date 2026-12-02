@@ -1,0 +1,5 @@
+@vars(a = 1)
+<template><p>{{ a }}</p></template>
+<style lang="scss">
+.x{ .y{color:red} }
+</style>
