@@ -1,0 +1,14 @@
+<script setup lang="ts">
+    import type {Foo} from '@web/foo';
+    import {bar} from '@web/bar';
+
+    @vars(n: number = 1)
+
+    const editor = getEditor();
+    function go(x) { return x + n; }
+    async function load() { await fetch('/x'); }
+</script>
+
+<template>
+    <button @click(go(1))>{{ n }}</button>
+</template>

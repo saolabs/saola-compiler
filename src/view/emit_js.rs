@@ -31,7 +31,12 @@ pub(super) struct Emitter<'a> {
 /// Thân `render()` ở dạng CUỐI CÙNG (đã thụt lề như khi PHP nhúng vào khung): từ `let parentElement…`
 /// đến `]);`, mỗi dòng cách nhau `\n`, không có `\n` cuối.
 pub fn render_body(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool) -> R<String> {
-    let mut e = Emitter { loop_scopes: vec![], legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), asset_prefix, hoisted: vec![], ts: typescript };
+    render_body_with(view, symbols, asset_prefix, typescript, legacy_access_params, HashSet::new())
+}
+
+/// Như `render_body`; `user_methods` là tên method của view (hàm cấp ngoài cùng của `<script setup>`, method của `export default`).
+pub fn render_body_with(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>) -> R<String> {
+    let mut e = Emitter { loop_scopes: vec![], legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods, asset_prefix, hoisted: vec![], ts: typescript };
     let children = e.children_list(&view.children, "    ")?;
     let arrow = e.arrow_parent();
     let mut lines: Vec<String> = vec!["let parentElement = this.parentElement;".into(), "let parentReactive = null;".into()];

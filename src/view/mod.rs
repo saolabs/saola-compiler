@@ -18,12 +18,14 @@ mod html;
 mod memo;
 mod jinja;
 mod parser;
+mod script;
 
 pub use ast::*;
 pub use condense::{condense, CondenseReport};
 pub use css::CssFacts;
 pub use html::to_html;
-pub use emit_js::render_body;
+pub use emit_js::{render_body, render_body_with};
+pub use script::{parse_scripts, ScriptData, ScriptFragments};
 pub use parser::{parse_view, ViewError};
 
 use crate::preprocessor::{SymbolCollector, SymbolTable};
@@ -54,8 +56,27 @@ pub fn compile_render_with(parts: &SourceParts, asset_prefix: &str, ws: Whitespa
     compile_render_opts(parts, asset_prefix, ws, false)
 }
 
+/// Kết quả biên dịch một view: thân `render()` và ba mảnh từ `<script setup>`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ViewOutput {
+    pub render: String,
+    pub script: ScriptFragments,
+}
+
+/// Như `compile_render` nhưng trả cả các mảnh script (import, thân constructor, `setUserDefinedConfig`).
+pub fn compile_view(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<ViewOutput, ViewError> {
+    let (render, data) = compile_render_data(parts, asset_prefix, ws, legacy_access_params)?;
+    let script = data.fragments(&render);
+    Ok(ViewOutput { render, script })
+}
+
 fn compile_render_opts(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<String, ViewError> {
+    compile_render_data(parts, asset_prefix, ws, legacy_access_params).map(|(r, _)| r)
+}
+
+fn compile_render_data(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<(String, ScriptData), ViewError> {
     check_scope(parts)?;
+    let script_data = parse_scripts(&parts.cleaned_content)?;
     let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
     let mut table: SymbolTable = SymbolCollector::default().collect(&full).clone();
     // `[a, b] = useState(…)`: a là state, b là setter của a, tên do người dùng đặt. Bộ phân loại của PHP (và `SymbolCollector`, bản
@@ -80,7 +101,10 @@ fn compile_render_opts(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, 
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
     }
-    render_body(&view, &table, asset_prefix, is_typescript(&parts.declarations), legacy_access_params)
+    // Tên method của view KHÔNG đưa vào bộ phát: PHP chỉ phân giải `this.view.<method>(…)` ở nhánh arrow viết tay (chưa hỗ trợ);
+    // ở nhánh biểu thức → arrow nó để `go(1)` trần (đúng lúc chạy vì hàm nằm trong phạm vi constructor). Fixture view/53 khoá điều này.
+    let render = render_body(&view, &table, asset_prefix, is_typescript(&parts.declarations), legacy_access_params)?;
+    Ok((render, script_data))
 }
 
 /// Khai báo có kiểu (`@vars(a: string = 'x')`, `@states(n: number = 0)`) đưa cả đầu ra sang TypeScript;
@@ -250,9 +274,6 @@ fn usestate_pair(decl: &str) -> Result<Option<(String, String)>, ViewError> {
 
 fn check_scope(parts: &SourceParts) -> Result<(), ViewError> {
     let no = |what: &str| Err(ViewError::Unsupported(what.to_string()));
-    if !parts.script.is_empty() {
-        return no("<script> / <script setup> (method của view đổi cách phát handler)");
-    }
     if !parts.style.is_empty() {
         return no("<style> (scoped gắn class scope vào mọi phần tử)");
     }
@@ -352,7 +373,8 @@ mod tests {
     fn out_of_scope_features_are_rejected_not_miscompiled() {
         assert!(unsupported("@states({ a: 1 })\n@computed(b = a * 2)\n<template><p>{{ b }}</p></template>").contains("@computed"));
         assert!(unsupported("<template><p>x</p></template>\n<style scoped>p{}</style>").contains("<style>"));
-        assert!(unsupported("<script setup>\nfunction f(){}\n</script>\n<template><p>x</p></template>").contains("script"));
+        assert!(unsupported("<script>let a = 1;</script>\n<template><p>x</p></template>").contains("script"));
+        assert!(compile("<script setup>\nfunction f(){}\n</script>\n<template><p>x</p></template>").is_ok());
         assert!(unsupported("<template>\n@switch(x)\n@endswitch\n</template>").contains("@switch"));
         assert!(unsupported("<template><Foo /></template>").contains("component"));
         assert!(compile("<template><p style=\"color:red\">x</p></template>").is_ok());

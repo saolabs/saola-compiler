@@ -1,0 +1,7 @@
+@vars(page: string = '')
+<script setup>
+    App.Admin.controllers.page($view, () => page);
+</script>
+<template>
+    <p>{{ page }}</p>
+</template>

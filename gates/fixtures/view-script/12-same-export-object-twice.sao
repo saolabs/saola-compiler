@@ -1,0 +1,15 @@
+<script setup>
+export default {
+    mounted() { console.log('a'); }
+}
+const first = 1;
+</script>
+<script setup>
+export default {
+    mounted() { console.log('a'); }
+}
+const second = 2;
+</script>
+<template>
+    <p>x</p>
+</template>

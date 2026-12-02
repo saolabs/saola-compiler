@@ -12,6 +12,7 @@ fn main() {
         [cmd, file] if cmd == "expr-census" => expr_census(file),
         [cmd, file, rest @ ..] if cmd == "view-render" => view_render(file, rest, false),
         [cmd, file, rest @ ..] if cmd == "view-html" => view_render(file, rest, true),
+        [cmd, file] if cmd == "view-script" => view_script(file),
         [cmd, file] if cmd == "handler-diff" => handler_diff(file),
         [cmd] if cmd == "normalize-js" => {
             let mut s = String::new();
@@ -928,4 +929,22 @@ fn norm_js(s: &str) -> String {
         i += 1;
     }
     res
+}
+
+/// Ba mảnh sinh từ `<script setup>` (bỏ dòng chỉ có khoảng trắng): cùng khuôn với `tools/php_script_frags.php`.
+fn view_script(file: &str) {
+    use saola_compiler::source::SourceSplitter;
+    use saola_compiler::view::{compile_view, Whitespace};
+    let text = std::fs::read_to_string(file).expect("đọc được tệp");
+    let parts = SourceSplitter::default().split(&text).expect("tách được");
+    match compile_view(&parts, "static/saola/web/assets/", Whitespace::Php, true) {
+        Ok(o) => {
+            let keep = |s: &str| s.split('\n').filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n");
+            println!("---IMPORTS---\n{}\n---BODY---\n{}\n---USER---\n{}", keep(&o.script.imports), keep(&o.script.body), keep(&o.script.user_defined));
+        }
+        Err(e) => {
+            println!("UNSUPPORTED: {e}");
+            std::process::exit(3);
+        }
+    }
 }
