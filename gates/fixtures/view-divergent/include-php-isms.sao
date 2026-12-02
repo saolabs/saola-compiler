@@ -1,0 +1,8 @@
+@vars(a: string = '', b: any[] = [])
+@state(count: number = 0)
+<template>
+@include('x.one', {total: count + b.length, label: 'n' + a})
+<section>
+    @include('x.two', {})
+</section>
+</template>

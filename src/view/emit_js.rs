@@ -91,6 +91,7 @@ impl<'a> Emitter<'a> {
             Node::Echo { expr, escaped } => self.echo(expr, *escaped, indent),
             Node::If(block) => self.if_block(block, indent),
             Node::Foreach(f) => self.foreach_block(f, indent),
+            Node::Include(i) => Ok(self.include(i, indent)),
         }
     }
 
@@ -106,6 +107,19 @@ impl<'a> Emitter<'a> {
             .filter(|(_, s)| matches!(s.ty, SymbolType::State | SymbolType::Var | SymbolType::Setter))
             .map(|(n, _)| n.clone())
             .collect()
+    }
+
+    /// `this.include(id, đường_dẫn, parentElement, khoá, (parentElement) => ({"tên": giá_trị, …}))`. Khoá phản ứng chỉ lấy từ DỮ LIỆU (như PHP), không từ đường dẫn.
+    fn include(&mut self, i: &Include, indent: &str) -> String {
+        let mut keys = BTreeSet::new();
+        for (_, v) in &i.data {
+            self.state_vars(v, &mut keys);
+        }
+        let path = self.js_expr(&i.path, false);
+        let data = i.data.iter().map(|(k, v)| format!("{}: {}", json_key(k), self.js_expr(v, false))).collect::<Vec<_>>().join(", ");
+        let base = self.ids.next_component();
+        let id = self.format_id(&base);
+        format!("{indent}this.include({id}, {path}, parentElement, {}, {} ({{{data}}}))", Self::json_list(&keys), self.arrow_parent())
     }
 
     fn foreach_block(&mut self, f: &Foreach, indent: &str) -> R<String> {
@@ -429,4 +443,9 @@ pub(super) fn walk_idents(e: &Expr, f: &mut dyn FnMut(&str)) {
         }
         _ => {}
     }
+}
+
+/// Khoá object theo kiểu JSON (PHP phát `{"tên": …}`).
+fn json_key(k: &str) -> String {
+    format!("\"{}\"", k.replace('\\', "\\\\").replace('"', "\\\""))
 }

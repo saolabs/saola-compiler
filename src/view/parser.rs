@@ -2,7 +2,7 @@
 //! nguồn (biểu thức đi qua parser IR, không qua dạng PHP).
 
 use super::ast::*;
-use crate::expr::{parse_expr, parse_foreach_head, parse_handler_items, Expr, ParseError, TemplatePart};
+use crate::expr::{parse_expr, parse_foreach_head, parse_handler_items, Expr, ObjectEntry, ObjectKey, ParseError, TemplatePart};
 use crate::rx;
 use crate::support::{extract_parens_at, php};
 
@@ -179,6 +179,10 @@ impl P {
                 return Err(ViewError::Structure("@endif ngoài @if".into()));
             }
             self.pop_frame();
+        } else if rx!(r"(?-u)\A@include\s*\(").is_match(b) {
+            let inner = arg("@include")?;
+            let include = parse_include(&inner)?;
+            self.push_node(Node::Include(include));
         } else if rx!(r"(?-u)\A@foreach\s*\(").is_match(b) {
             let inner = arg("@foreach")?;
             let head = parse_foreach_head(&inner).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
@@ -624,4 +628,32 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
         (None, None) => {}
     }
     Ok(out)
+}
+
+/// `@include(đường_dẫn[, {dữ_liệu}])`. Dữ liệu phải là object literal với khoá tĩnh; `on$sự_kiện` (kênh listener) chưa hỗ trợ.
+fn parse_include(inner: &str) -> R<Include> {
+    if rx!(r"(?-u)on\$").is_match(inner.as_bytes()) {
+        return Err(ViewError::Unsupported("@include với listener `on$…`".into()));
+    }
+    let parsed = parse_expr(&format!("[{inner}]")).map_err(|error| ViewError::Expr { source: inner.to_string(), error })?;
+    let Expr::Array(mut items) = parsed else { unreachable!("bọc trong [] luôn là mảng") };
+    if items.is_empty() || items.len() > 2 {
+        return Err(ViewError::Unsupported(format!("@include với {} tham số", items.len())));
+    }
+    let data = if items.len() == 2 { Some(items.remove(1)) } else { None };
+    let path = items.remove(0);
+    let mut pairs = Vec::new();
+    match data {
+        None => {}
+        Some(Expr::Object(entries)) => {
+            for e in entries {
+                match e {
+                    ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) => pairs.push((k, v)),
+                    _ => return Err(ViewError::Unsupported("dữ liệu @include có khoá tính toán/số/mục không giá trị".into())),
+                }
+            }
+        }
+        Some(_) => return Err(ViewError::Unsupported("dữ liệu @include không phải object literal".into())),
+    }
+    Ok(Include { path, data: pairs })
 }

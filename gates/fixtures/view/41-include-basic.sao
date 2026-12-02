@@ -1,0 +1,12 @@
+@vars(items: any[] = [], row: any = {}, kind: string = 'a')
+<template>
+<div class="wrap">
+    @include('partials.card')
+    @include('partials.card', {title: row['t'], n: 1, flag: true})
+    @include(kind, {row: row})
+    @foreach(items as it)
+        @include('partials.item', {it: it, idx: row['id']})
+    @endforeach
+    <p>after</p>
+</div>
+</template>

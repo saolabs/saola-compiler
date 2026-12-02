@@ -14,3 +14,5 @@ Cổng khẳng định đầu ra Rust == PHP sau `sed` (khác biệt chỉ đún
   PHP đưa chúng vào dưới dạng GIÁ TRỊ lúc gắn (lỗi thời nếu dữ liệu đổi mà phần tử không vẽ lại). Hằng và `$event` không đổi.
 - `foreach-statekeys-strings`: khoá phản ứng (stateKeys) của `@foreach(shareDlg['rows'] …)` chỉ gồm biến thật đọc (`shareDlg`). PHP quét bằng regex nên đếm cả tên thuộc tính/chữ
   trong chuỗi trùng tên state (`rows`) — thừa khoá làm vẽ lại không cần; Rust duyệt cây biểu thức.
+- `include-php-isms`: trong dữ liệu của `@include` PHP đổi `.length` thành `App.Helper.count(…)`, nối chuỗi `'n' + a` thành `'n' . a` (toán tử PHP, JS sai nghĩa) và `{}` rỗng thành `({[]})` (JS hỏng).
+  Rust giữ biểu thức JS nguyên bản: `b.length`, `'n' + a`, `({})`.

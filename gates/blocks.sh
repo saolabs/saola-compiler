@@ -30,4 +30,5 @@ check() {
 rc=0
 check '@foreach' foreach BLOCK_ORACLE 230 || rc=1
 check '#foreach' '#foreach' BLOCK_ORACLE_ATTR 100 || rc=1
+check '@include' include BLOCK_ORACLE_INCLUDE 45 || rc=1
 exit $rc

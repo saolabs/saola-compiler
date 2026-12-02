@@ -44,6 +44,12 @@ foreach ($files as $abs) {
                 if ($depth <= 0) break;
             }
             if ($j >= count($lines) || $depth !== 0) continue;
+        } elseif ($dir === 'include') {
+            // directive một dòng (hoặc nhiều dòng tới khi cân ngoặc), không có @end
+            if (!preg_match('/^\s*@include\s*\(/', $lines[$i])) continue;
+            $j = $i; $bal = substr_count($lines[$j], '(') - substr_count($lines[$j], ')');
+            while ($bal > 0 && $j + 1 < count($lines)) { $j++; $bal += substr_count($lines[$j], '(') - substr_count($lines[$j], ')'); }
+            if ($bal !== 0) continue;
         } else {
         if (!preg_match('/^\s*@' . $dir . '\s*\(/', $lines[$i])) continue;
         $depth = 0; $j = $i;

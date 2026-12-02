@@ -101,6 +101,16 @@ pub struct CondenseReport {
     pub text_nodes_after: usize,
 }
 
+fn has_include(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Include(_) => true,
+        Node::Element(e) => has_include(&e.children),
+        Node::If(b) => b.branches.iter().any(|(_, c)| has_include(c)),
+        Node::Foreach(f) => has_include(&f.children),
+        _ => false,
+    })
+}
+
 fn count_text(nodes: &[Node]) -> usize {
     nodes
         .iter()
@@ -109,7 +119,7 @@ fn count_text(nodes: &[Node]) -> usize {
             Node::Element(e) => count_text(&e.children),
             Node::If(b) => b.branches.iter().map(|(_, c)| count_text(c)).sum(),
             Node::Foreach(f) => count_text(&f.children),
-            Node::Echo { .. } => 0,
+            Node::Echo { .. } | Node::Include(_) => 0,
         })
         .sum()
 }
@@ -117,6 +127,10 @@ fn count_text(nodes: &[Node]) -> usize {
 /// Chuẩn hoá khoảng trắng của view. Nếu CSS của dự án khiến không thể bảo đảm an toàn, KHÔNG làm gì và nói rõ vì sao.
 pub fn condense(view: &mut View, facts: &CssFacts) -> CondenseReport {
     let before = count_text(&view.children);
+    // nội dung của view con không biết lúc biên dịch (có thể là khối) nên không thể chắc khoảng trắng quanh nó có an toàn để gộp
+    if has_include(&view.children) {
+        return CondenseReport { applied: false, disabled_reason: Some("view chứa @include: nội dung view con không biết lúc biên dịch".into()), text_nodes_before: before, text_nodes_after: before };
+    }
     if let Some(reason) = facts.blocks_condensing() {
         return CondenseReport { applied: false, disabled_reason: Some(reason.into()), text_nodes_before: before, text_nodes_after: before };
     }
