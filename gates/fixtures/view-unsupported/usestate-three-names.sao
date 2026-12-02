@@ -1,0 +1,4 @@
+@const([a, b, c] = useState(0))
+<template>
+    <p>{{ a }}</p>
+</template>
