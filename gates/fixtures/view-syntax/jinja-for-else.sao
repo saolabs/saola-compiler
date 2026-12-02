@@ -1,0 +1,10 @@
+@vars(items: any[] = [])
+<template>
+<div>
+    {% for it in items %}
+        <li>{{ it }}</li>
+    {% else %}
+        <p>empty</p>
+    {% endfor %}
+</div>
+</template>

@@ -49,7 +49,10 @@ struct P {
 pub fn parse_view(template: &str) -> R<View> {
     let mut p = P { stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false };
     // Phần rìa (dòng trống đầu/cuối do cắt @states, <template>) không thuộc nội dung.
-    let joined = join_multiline_open_tags(template);
+    // mặt chữ Jinja: hạ về dòng directive, đồng thời bật phương ngữ biểu thức Jinja cho cả lần parse này
+    let lowered = super::jinja::lower(template)?;
+    let _dialect = crate::expr::jinja_dialect(lowered.is_some());
+    let joined = join_multiline_open_tags(lowered.as_deref().unwrap_or(template));
     let template = joined.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
     let all_lines: Vec<&str> = template.split('\n').collect();
     for (idx, line) in all_lines.iter().copied().enumerate() {

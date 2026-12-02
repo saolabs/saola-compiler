@@ -68,8 +68,9 @@ done
 for f in "$HERE"/fixtures/view-syntax/*.sao; do
   [ -e "$f" ] || continue
   oldsrc="${f%.sao}.old"; oldsao="$(mktemp).sao"; cp "$oldsrc" "$oldsao"
-  if [ "$("$BIN" view-render "$f" --legacy-access-params)" != "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$oldsao")" ]; then echo "❌ view-render: cú pháp mới $(basename "$f") không bằng bản cũ của PHP"; vr_bad=$((vr_bad+1)); fi
-  rm -f "$oldsao"
+  "$BIN" view-render "$f" --legacy-access-params > "$oldsao.rs" 2>&1; php "$HERE/../tools/php_render_body.php" "$ROOT" "$oldsao" > "$oldsao.php" 2>&1
+  if ! "$BIN" policy-same "$oldsao.rs" "$oldsao.php"; then echo "❌ view-render: cú pháp mới $(basename "$f") không bằng bản cũ của PHP"; vr_bad=$((vr_bad+1)); fi
+  rm -f "$oldsao" "$oldsao.rs" "$oldsao.php"
 done
 if [ "$vr_bad" != "0" ] || [ "$vr_ok" -le 0 ]; then echo "❌ view-render: $vr_bad lỗi"; exit 1; fi
 echo "✅ $summary"

@@ -1,0 +1,6 @@
+@vars(xs: any[] = [])
+<template>
+{% for k, v in xs %}
+<p>x</p>
+{% endfor %}
+</template>

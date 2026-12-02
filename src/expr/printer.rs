@@ -12,8 +12,8 @@ fn prec(e: &Expr) -> u8 {
         Expr::Logical { op: LogicalOp::Or, .. } => 3,
         Expr::Logical { op: LogicalOp::And, .. } => 4,
         Expr::Binary { op: BinaryOp::Eq | BinaryOp::Ne, .. } => 5,
-        Expr::Binary { op: BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge, .. } => 6,
-        Expr::Binary { op: BinaryOp::Add | BinaryOp::Sub, .. } => 7,
+        Expr::Binary { op: BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::In | BinaryOp::NotIn, .. } => 6,
+        Expr::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Concat, .. } => 7,
         Expr::Binary { .. } => 8,
         Expr::Unary { .. } => 9,
         _ => 10,
@@ -105,6 +105,19 @@ fn write(out: &mut String, e: &Expr) {
                 wrap(out, expr, 9);
             }
         }
+        // `**` kết hợp PHẢI và JS cấm toán hạng trái là phép đơn ngôi (`-2 ** 2` là lỗi cú pháp): luôn ngoặc nếu trái là `**` hoặc đơn ngôi
+        Expr::Binary { op: BinaryOp::Pow, left, right } => {
+            let p = prec(e);
+            if matches!(&**left, Expr::Unary { .. }) {
+                out.push('(');
+                write(out, left);
+                out.push(')');
+            } else {
+                wrap(out, left, p + 1);
+            }
+            out.push_str(" ** ");
+            wrap(out, right, p);
+        }
         Expr::Binary { op, left, right } => {
             let p = prec(e);
             wrap(out, left, p);
@@ -120,6 +133,11 @@ fn write(out: &mut String, e: &Expr) {
                 BinaryOp::Ge => " >= ",
                 BinaryOp::Eq => " === ",
                 BinaryOp::Ne => " !== ",
+                BinaryOp::Concat => " ~ ",
+                BinaryOp::FloorDiv => " // ",
+                BinaryOp::Pow => " ** ",
+                BinaryOp::In => " in ",
+                BinaryOp::NotIn => " not in ",
             });
             wrap(out, right, p + 1);
         }

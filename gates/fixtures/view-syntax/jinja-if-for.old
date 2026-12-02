@@ -1,0 +1,18 @@
+@vars(items: any[] = [], on: boolean = false, n: number = 0, name: string = '')
+<template>
+<div>
+    {{-- một chú thích --}}
+    @if(on && n === 1)
+        <p>a</p>
+    @elseif(!on)
+        <p>b</p>
+    @else
+        <p>c</p>
+    @endif
+    @foreach(items as it)
+        <li>{{ it }}</li>
+    @endforeach
+    <p>{{ on ? name : 'x' }}</p>
+    <p>{{ n !== 2 ? 'a' : 'b' }}</p>
+</div>
+</template>

@@ -1,0 +1,7 @@
+@vars(name: string = '')
+<template>
+<div>
+    <p>&#123;{ name }} &#123;% if %}</p>
+    <p>{{ name }}</p>
+</div>
+</template>

@@ -16,6 +16,7 @@ mod emit_js;
 mod handler;
 mod html;
 mod memo;
+mod jinja;
 mod parser;
 
 pub use ast::*;

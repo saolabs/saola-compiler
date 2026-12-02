@@ -1,0 +1,5 @@
+@vars(on: boolean = false)
+<template>
+{% set x = 1 %}
+<p>x</p>
+</template>

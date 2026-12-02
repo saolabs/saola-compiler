@@ -72,6 +72,16 @@ pub enum BinaryOp {
     Eq,
     /// `!==`
     Ne,
+    /// Jinja `a ~ b` (nối chuỗi)
+    Concat,
+    /// Jinja `a // b` (chia lấy phần nguyên, làm tròn xuống)
+    FloorDiv,
+    /// Jinja `a ** b`
+    Pow,
+    /// Jinja `a in b`
+    In,
+    /// Jinja `a not in b`
+    NotIn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

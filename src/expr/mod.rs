@@ -11,6 +11,28 @@ mod parser;
 mod printer;
 
 pub use ast::*;
+
+thread_local! {
+    static JINJA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Bật phương ngữ biểu thức Jinja cho các lần `parse_expr` trong phạm vi của guard (theo luồng hiện tại).
+/// Phương ngữ là TẬP CHA của cú pháp Saola: thêm `== !=`, `and or not`, `in`/`not in`, `~`, `//`, `**`, `a if c else b`, `none/True/False/None`.
+pub fn jinja_dialect(on: bool) -> JinjaGuard {
+    JinjaGuard(JINJA.with(|j| j.replace(on)))
+}
+
+pub struct JinjaGuard(bool);
+
+impl Drop for JinjaGuard {
+    fn drop(&mut self) {
+        JINJA.with(|j| j.set(self.0));
+    }
+}
+
+pub(crate) fn is_jinja() -> bool {
+    JINJA.with(|j| j.get())
+}
 pub use parser::{parse_expr, parse_foreach_head, parse_handler, parse_handler_items, ParseError, ParseErrorKind};
 pub use lower_js::{lower, LowerCtx};
 pub use printer::print;
@@ -21,6 +43,44 @@ mod tests {
 
     fn rt(src: &str) -> String {
         print(&parse_expr(src).unwrap_or_else(|e| panic!("{src}: {e}")))
+    }
+
+    fn jr(src: &str) -> String {
+        let _g = jinja_dialect(true);
+        print(&parse_expr(src).unwrap_or_else(|e| panic!("{src}: {e}")))
+    }
+
+    #[test]
+    fn jinja_dialect_operators() {
+        assert_eq!(jr("a == b and not c"), "a === b && !c");
+        assert_eq!(jr("a != b or c"), "a !== b || c");
+        assert_eq!(jr("x in [1, 2]"), "x in [1, 2]");
+        assert_eq!(jr("x not in y"), "x not in y");
+        assert_eq!(jr("'a' ~ b ~ 'c'"), "'a' ~ b ~ 'c'");
+        assert_eq!(jr("7 // 2 + 1"), "7 // 2 + 1");
+        assert_eq!(jr("2 ** 3 ** 2"), "2 ** 3 ** 2");
+        assert_eq!(jr("(2 ** 3) ** 2"), "(2 ** 3) ** 2");
+        assert_eq!(jr("-2 ** 2"), "-(2 ** 2)");
+        assert_eq!(jr("a if c else b"), "c ? a : b");
+        assert_eq!(jr("a if c else b if d else e"), "c ? a : d ? b : e");
+        assert_eq!(jr("none"), "null");
+        assert_eq!(jr("True and False"), "true && false");
+        // `not` lỏng hơn so sánh: `not a == b` là `not (a == b)`
+        assert_eq!(jr("not a == b"), "!(a === b)");
+        // ngoài phương ngữ Jinja các dạng này vẫn bị từ chối
+        for bad in ["a == b", "a and b", "a ~ b", "a // b", "a if c else b", "none"] {
+            let r = parse_expr(bad);
+            assert!(r.is_err() || bad == "none", "{bad} phải bị từ chối ngoài Jinja");
+        }
+    }
+
+    #[test]
+    fn jinja_guard_restores_dialect() {
+        {
+            let _g = jinja_dialect(true);
+            assert!(parse_expr("a == b").is_ok());
+        }
+        assert!(parse_expr("a == b").is_err());
     }
 
     #[test]

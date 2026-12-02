@@ -83,6 +83,7 @@ struct Parser<'a> {
     toks: Vec<Token>,
     i: usize,
     allow_assign: bool,
+    jinja: bool,
 }
 
 pub fn parse_expr(src: &str) -> R<Expr> {
@@ -181,7 +182,7 @@ pub fn parse_foreach_head(src: &str) -> R<ForeachHead> {
 
 impl<'a> Parser<'a> {
     fn new(src: &'a str, allow_assign: bool) -> R<Self> {
-        Ok(Self { src, toks: lex(src)?, i: 0, allow_assign })
+        Ok(Self { src, toks: lex(src)?, i: 0, allow_assign, jinja: super::is_jinja() })
     }
 
     fn peek(&self) -> &Tok {
@@ -263,6 +264,17 @@ impl<'a> Parser<'a> {
 
     fn ternary(&mut self) -> R<Expr> {
         let cond = self.binary(1)?;
+        // Jinja: `a if c else b`
+        if self.jinja && matches!(self.peek(), Tok::Ident(n) if n == "if") {
+            self.bump();
+            let test = self.binary(1)?;
+            if !matches!(self.peek(), Tok::Ident(n) if n == "else") {
+                return Err(self.err_here(ParseErrorKind::Unexpected, "`a if c` thiếu `else` (Jinja trả undefined)"));
+            }
+            self.bump();
+            let otherwise = self.ternary()?;
+            return Ok(Expr::Ternary { cond: Box::new(test), then: Box::new(cond), otherwise: Box::new(otherwise) });
+        }
         if self.eat_punct("?") {
             let then = self.ternary()?;
             self.expect(":")?;
@@ -283,12 +295,19 @@ impl<'a> Parser<'a> {
                     "===" | "!==" | "==" | "!=" => 4,
                     "<" | ">" | "<=" | ">=" => 5,
                     "+" | "-" => 6,
+                    "~" if self.jinja => 6,
                     "*" | "/" | "%" => 7,
+                    "//" if self.jinja => 7,
                     "**" | "&" | "|" | "^" => 8,
                     _ => return None,
                 };
                 Some((prec, p))
             }
+            Tok::Ident(n) if self.jinja && n == "and" => Some((3, "&&")),
+            Tok::Ident(n) if self.jinja && n == "or" => Some((2, "||")),
+            Tok::Ident(n) if self.jinja && n == "in" => Some((5, "in")),
+            Tok::Ident(n) if self.jinja && n == "not" && matches!(self.peek_at(1), Tok::Ident(m) if m == "in") => Some((5, "not in")),
+            Tok::Ident(n) if self.jinja && n == "is" => Some((5, "is")),
             Tok::Ident(n) if n == "in" || n == "instanceof" => Some((5, if n == "in" { "in" } else { "instanceof" })),
             Tok::Ident(n) if n == "as" => Some((5, "as")),
             _ => None,
@@ -304,21 +323,34 @@ impl<'a> Parser<'a> {
             let at = self.tok().clone();
             let bad = |kind, msg: &str| ParseError { kind, pos: at.pos, message: msg.to_string() };
             match op {
-                "==" | "!=" => return Err(bad(ParseErrorKind::LooseEq, "dùng === / !==")),
-                "**" => return Err(bad(ParseErrorKind::Exponent, "toán tử **")),
+                "is" => return Err(bad(ParseErrorKind::Keyword, "test `is` của Jinja (lát J3)")),
+                "==" | "!=" if !self.jinja => return Err(bad(ParseErrorKind::LooseEq, "dùng === / !==")),
+                "**" if !self.jinja => return Err(bad(ParseErrorKind::Exponent, "toán tử **")),
                 "&" | "^" => return Err(bad(ParseErrorKind::Bitwise, "toán tử bit")),
                 "|" => return Err(bad(ParseErrorKind::Pipe, "filter `|` không thuộc cú pháp Saola")),
+                "in" | "not in" if self.jinja => {}
                 "in" | "instanceof" => return Err(bad(ParseErrorKind::Keyword, "`in`/`instanceof`")),
                 _ => {}
             }
             self.bump();
+            if op == "not in" {
+                self.bump(); // token `in`
+            }
             if op == "as" {
                 let ty = self.type_name()?;
                 left = Expr::Cast { expr: Box::new(left), ty };
                 continue;
             }
-            let right = self.binary(prec + 1)?;
+            // `**` kết hợp phải (2 ** 3 ** 2 = 2 ** 9); còn lại kết hợp trái
+            let right = self.binary(if op == "**" { prec } else { prec + 1 })?;
             left = match op {
+                "~" => Expr::Binary { op: BinaryOp::Concat, left: Box::new(left), right: Box::new(right) },
+                "//" => Expr::Binary { op: BinaryOp::FloorDiv, left: Box::new(left), right: Box::new(right) },
+                "**" => Expr::Binary { op: BinaryOp::Pow, left: Box::new(left), right: Box::new(right) },
+                "in" => Expr::Binary { op: BinaryOp::In, left: Box::new(left), right: Box::new(right) },
+                "not in" => Expr::Binary { op: BinaryOp::NotIn, left: Box::new(left), right: Box::new(right) },
+                "==" => Expr::Binary { op: BinaryOp::Eq, left: Box::new(left), right: Box::new(right) },
+                "!=" => Expr::Binary { op: BinaryOp::Ne, left: Box::new(left), right: Box::new(right) },
                 "??" => Expr::Logical { op: LogicalOp::Nullish, left: Box::new(left), right: Box::new(right) },
                 "||" => Expr::Logical { op: LogicalOp::Or, left: Box::new(left), right: Box::new(right) },
                 "&&" => Expr::Logical { op: LogicalOp::And, left: Box::new(left), right: Box::new(right) },
@@ -371,9 +403,15 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Ok(Expr::Unary { op: UnaryOp::Not, expr: Box::new(self.unary()?) })
             }
+            // Jinja `not x`: ràng buộc LỎNG hơn so sánh (`not a == b` là `not (a == b)`)
+            Tok::Ident(n) if self.jinja && n == "not" => {
+                self.bump();
+                Ok(Expr::Unary { op: UnaryOp::Not, expr: Box::new(self.binary(4)?) })
+            }
             Tok::Punct("-") => {
                 self.bump();
-                Ok(Expr::Unary { op: UnaryOp::Neg, expr: Box::new(self.unary()?) })
+                let operand = self.unary_operand()?;
+                Ok(Expr::Unary { op: UnaryOp::Neg, expr: Box::new(operand) })
             }
             Tok::Punct("+") => {
                 self.bump();
@@ -385,6 +423,17 @@ impl<'a> Parser<'a> {
             }
             _ => self.postfix(),
         }
+    }
+
+    /// Toán hạng của `-`: trong Jinja/Python `**` ràng buộc CHẶT hơn dấu trừ đơn ngôi (`-2 ** 2` là `-(2 ** 2)` = -4).
+    fn unary_operand(&mut self) -> R<Expr> {
+        let operand = self.unary()?;
+        if self.jinja && self.is_punct("**") {
+            self.bump();
+            let right = self.binary(8)?;
+            return Ok(Expr::Binary { op: BinaryOp::Pow, left: Box::new(operand), right: Box::new(right) });
+        }
+        Ok(operand)
     }
 
     fn postfix(&mut self) -> R<Expr> {
@@ -486,6 +535,9 @@ impl<'a> Parser<'a> {
                     "true" => Expr::Bool(true),
                     "false" => Expr::Bool(false),
                     "null" => Expr::Null,
+                    "True" if self.jinja => Expr::Bool(true),
+                    "False" if self.jinja => Expr::Bool(false),
+                    "none" | "None" if self.jinja => Expr::Null,
                     _ => Expr::Ident(name),
                 })
             }

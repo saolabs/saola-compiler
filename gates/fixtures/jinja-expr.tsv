@@ -1,0 +1,43 @@
+a ~ b	{"a":"x","b":1}	"x1"
+'n=' ~ n ~ '!'	{"n":5}	"n=5!"
+7 // 2	{}	3
+-7 // 2	{}	-4
+7 // 2 + 1	{}	4
+10 // 3 * 3	{}	9
+2 ** 3 ** 2	{}	512
+(2 ** 3) ** 2	{}	64
+2 ** 3 ** 2 + 1	{}	513
+1 ~ 2	{}	"12"
+(-2) ** 2	{}	4
+-2 ** 2	{}	-4
+2 ** 10	{}	1024
+x in [1, 2]	{"x":2}	true
+x in [1, 2]	{"x":3}	false
+x not in [1, 2]	{"x":3}	true
+'an' in s	{"s":"banana"}	true
+'z' in s	{"s":"banana"}	false
+k in d	{"d":{"a":1},"k":"a"}	true
+k not in d	{"d":{"a":1},"k":"b"}	true
+x in xs	{"xs":[1,2],"x":2}	true
+x not in xs	{"xs":[1,2],"x":2}	false
+a == b	{"a":1,"b":1}	true
+a != b	{"a":1,"b":2}	true
+'1' == 1	{}	false
+not a == b	{"a":1,"b":2}	true
+not a and b	{"a":false,"b":true}	true
+not (a and b)	{"a":true,"b":false}	true
+a and b or c	{"a":0,"b":1,"c":"z"}	"z"
+a or b	{"a":"","b":"y"}	"y"
+a and b	{"a":"x","b":"y"}	"y"
+a if c else b	{"a":1,"b":2,"c":true}	1
+a if c else b	{"a":1,"b":2,"c":false}	2
+a if c else b if d else e	{"a":1,"b":2,"c":false,"d":true,"e":3}	2
+a if c else b if d else e	{"a":1,"b":2,"c":false,"d":false,"e":3}	3
+x == none	{"x":null}	true
+x != none	{"x":3}	true
+True and not False	{}	true
+n % 3 == 0	{"n":9}	true
+n + 1 > 3 and n < 10	{"n":5}	true
+(a + b) * 2	{"a":1,"b":2}	6
+items | length	{"items":[1]}	ERROR
+a is defined	{}	ERROR

@@ -1,0 +1,11 @@
+@vars(name: string = '')
+<template>
+<div>
+    {% raw %}
+    <p>{{ name }} {% if %}</p>
+    {% endraw %}
+    <p>
+        {{- name -}}
+    </p>
+</div>
+</template>

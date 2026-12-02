@@ -1,0 +1,4 @@
+@vars(on: boolean = false)
+<template>
+<p>{% if on %}x{% endif %}</p>
+</template>

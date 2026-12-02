@@ -71,7 +71,7 @@ pub fn lower(e: &Expr, cx: &LowerCtx) -> Expr {
         }
         Expr::Paren(inner) => Expr::Paren(l(inner)),
         Expr::Unary { op, expr } => Expr::Unary { op: *op, expr: l(expr) },
-        Expr::Binary { op, left, right } => Expr::Binary { op: *op, left: l(left), right: l(right) },
+        Expr::Binary { op, left, right } => lower_jinja_binary(*op, l(left), l(right)),
         Expr::Logical { op, left, right } => Expr::Logical { op: *op, left: l(left), right: l(right) },
         Expr::Ternary { cond, then, otherwise } => Expr::Ternary { cond: l(cond), then: l(then), otherwise: l(otherwise) },
         Expr::Array(xs) => Expr::Array(xs.iter().map(|x| lower(x, cx)).collect()),
@@ -223,5 +223,32 @@ mod tests {
     fn loop_and_event_renaming() {
         assert_eq!(js("loop.index + 1", false, &[]), "__loop.index + 1");
         assert_eq!(js("'loop'", false, &[]), "'loop'");
+    }
+}
+
+/// Toán tử Jinja → dạng JS. `a ~ b` → `String(a) + String(b)`; `a // b` → `Math.floor(a / b)`; `a in b` → `b.includes(a)` (mảng/chuỗi literal)
+/// hoặc `App.Helper.contains(b, a)` (kiểu chưa biết: mảng, chuỗi hay khoá của đối tượng — helper chạy ở client); `not in` là phủ định của `in`.
+/// Lệch Python/Jinja ở rìa (có chủ đích): `none ~ 'x'` cho `nullx` thay vì `Nonex`.
+fn lower_jinja_binary(op: BinaryOp, left: Box<Expr>, right: Box<Expr>) -> Expr {
+    let call = |callee: Expr, args: Vec<Expr>| Expr::Call { callee: Box::new(callee), args, optional: false };
+    let ident = |n: &str| Expr::Ident(n.to_string());
+    let member = |o: Expr, n: &str| Expr::Member { obj: Box::new(o), name: n.to_string(), optional: false };
+    match op {
+        BinaryOp::Concat => Expr::Binary {
+            op: BinaryOp::Add,
+            left: Box::new(call(ident("String"), vec![*left])),
+            right: Box::new(call(ident("String"), vec![*right])),
+        },
+        BinaryOp::FloorDiv => call(member(ident("Math"), "floor"), vec![Expr::Binary { op: BinaryOp::Div, left, right }]),
+        BinaryOp::In | BinaryOp::NotIn => {
+            let literal = matches!(&*right, Expr::Array(_) | Expr::Str(_));
+            let test = if literal {
+                call(member(*right, "includes"), vec![*left])
+            } else {
+                call(member(member(ident("App"), "Helper"), "contains"), vec![*right, *left])
+            };
+            if op == BinaryOp::NotIn { Expr::Unary { op: UnaryOp::Not, expr: Box::new(test) } } else { test }
+        }
+        other => Expr::Binary { op: other, left, right },
     }
 }

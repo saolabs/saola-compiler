@@ -1,0 +1,12 @@
+@vars(items: any[] = [])
+<template>
+<div>
+    @if((items).length)
+@foreach(items as it)
+        <li>{{ it }}</li>
+    @endforeach
+@else
+        <p>empty</p>
+    @endif
+</div>
+</template>

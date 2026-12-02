@@ -23,6 +23,22 @@ fn main() {
             let (r, p) = (std::fs::read_to_string(rust).unwrap(), std::fs::read_to_string(php).unwrap());
             std::process::exit(if norm_js(&r) == norm_js(&p) || keys_subset(&r, &p) { 0 } else { 1 });
         }
+        // `jinja-js`: mỗi dòng stdin là một biểu thức Jinja → in biểu thức JS đã hạ (mỗi dòng một kết quả, `ERROR: …` nếu bị từ chối)
+        [cmd] if cmd == "jinja-js" => {
+            use laravel_rust_compiler::expr::{jinja_dialect, lower, parse_expr, print, LowerCtx};
+            use laravel_rust_compiler::preprocessor::SymbolTable;
+            let mut input = String::new();
+            io::Read::read_to_string(&mut io::stdin(), &mut input).unwrap();
+            let (table, methods) = (SymbolTable::default(), std::collections::HashSet::new());
+            let cx = LowerCtx { symbols: &table, user_methods: &methods, event: false, asset_prefix: "" };
+            let _g = jinja_dialect(true);
+            for line in input.lines() {
+                match parse_expr(line) {
+                    Ok(e) => println!("{}", print(&lower(&e, &cx))),
+                    Err(err) => println!("ERROR: {err}"),
+                }
+            }
+        }
         [cmd, rust, php] if cmd == "policy-same" => {
             let (r, p) = (std::fs::read_to_string(rust).unwrap(), std::fs::read_to_string(php).unwrap());
             if std::env::var("DEBUG_POLICY").is_ok() {

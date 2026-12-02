@@ -1,0 +1,18 @@
+@vars(items: any[] = [], on: boolean = false, n: number = 0, name: string = '')
+<template>
+<div>
+    {# một chú thích #}
+    {% if on and n == 1 %}
+        <p>a</p>
+    {% elif not on %}
+        <p>b</p>
+    {% else %}
+        <p>c</p>
+    {% endif %}
+    {% for it in items %}
+        <li>{{ it }}</li>
+    {% endfor %}
+    <p>{{ name if on else 'x' }}</p>
+    <p>{{ 'a' if n != 2 else 'b' }}</p>
+</div>
+</template>

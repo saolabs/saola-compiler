@@ -87,6 +87,9 @@ if "$HERE/view.sh"; then :; else FAILED=$((FAILED+1)); fi
 # handler: xem gates/handler.sh
 if "$HERE/handler.sh"; then :; else FAILED=$((FAILED+1)); fi
 
+# jinja-expr: biểu thức Jinja hạ sang JS và chạy bằng Node (cần node)
+if node "$HERE/jinja_expr.mjs" "$BIN"; then :; else FAILED=$((FAILED+1)); fi
+
 # blocks: xem gates/blocks.sh (khối @foreach thật)
 if "$HERE/blocks.sh"; then :; else FAILED=$((FAILED+1)); fi
 
