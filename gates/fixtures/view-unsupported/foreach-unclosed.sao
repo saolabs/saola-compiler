@@ -1,0 +1,7 @@
+@states({ items: [] })
+<template>
+<ul>
+@foreach(items as item)
+<li>{{ item }}</li>
+</ul>
+</template>

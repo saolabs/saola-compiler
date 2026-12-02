@@ -15,6 +15,7 @@ mod css;
 mod emit_js;
 mod handler;
 mod html;
+mod memo;
 mod parser;
 
 pub use ast::*;
@@ -343,7 +344,7 @@ mod tests {
         assert!(unsupported("@states({ a: 1 })\n@computed(b = a * 2)\n<template><p>{{ b }}</p></template>").contains("@computed"));
         assert!(unsupported("<template><p>x</p></template>\n<style scoped>p{}</style>").contains("<style>"));
         assert!(unsupported("<script setup>\nfunction f(){}\n</script>\n<template><p>x</p></template>").contains("script"));
-        assert!(unsupported("<template>\n@foreach(xs as x)\n<p>{{ x }}</p>\n@endforeach\n</template>").contains("@foreach"));
+        assert!(unsupported("<template>\n@switch(x)\n@endswitch\n</template>").contains("@switch"));
         assert!(unsupported("<template><Foo /></template>").contains("component"));
         assert!(unsupported("<template><p style=\"color:red\">x</p></template>").contains("style"));
         assert!(unsupported("<template><input type=text></template>").contains("không có nháy"));
@@ -355,6 +356,11 @@ mod tests {
         assert!(unsupported("<template><button @click(go([1,2]))>x</button></template>").contains("mảng"));
         assert!(unsupported("<template><button @click(go(value(event)))>x</button></template>").contains("@EVENT"));
         assert!(unsupported("<template><p>&copy;</p></template>").contains("entity"));
+        // directive nằm giữa dòng KHÔNG được biến thành chữ thường (lỗ hổng biên dịch sai trong im lặng do phép so khối thật phát hiện)
+        assert!(unsupported("<template><div>@include('x')</div></template>").contains("nội dòng"));
+        assert!(unsupported("@states({ a: [] })\n<template><ul>@foreach(a as i)<li>{{ i }}</li>@endforeach</ul></template>").contains("nội dòng"));
+        // `@` hợp lệ trong văn xuôi (email, nhắc tên) vẫn là chữ thường
+        assert!(compile("<template><p>liên hệ a@b.com hoặc @saolabs</p></template>").is_ok());
         assert!(unsupported("@props(a: string = 'x', b?: number)\n<template><p>{{ a }}</p></template>").contains("optional"));
         assert!(compile("@vars(o: Record<string, any> = {})\n<template><p>x</p></template>").is_ok());
     }

@@ -69,6 +69,7 @@ pub fn lower(e: &Expr, cx: &LowerCtx) -> Expr {
             };
             Expr::Call { callee: Box::new(callee), args, optional: *optional }
         }
+        Expr::Paren(inner) => Expr::Paren(l(inner)),
         Expr::Unary { op, expr } => Expr::Unary { op: *op, expr: l(expr) },
         Expr::Binary { op, left, right } => Expr::Binary { op: *op, left: l(left), right: l(right) },
         Expr::Logical { op, left, right } => Expr::Logical { op: *op, left: l(left), right: l(right) },

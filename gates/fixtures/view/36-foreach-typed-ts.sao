@@ -1,0 +1,9 @@
+@states(items: any[] = [], n: number = 0)
+<template>
+    <ul>
+    @foreach(items as item)
+        @key(item['id'])
+        <li @click(setN(n + 1))>{{ item['name'] }}</li>
+    @endforeach
+    </ul>
+</template>

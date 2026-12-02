@@ -1,0 +1,6 @@
+@state(shareDlg: any = {rows: []}, rows: any[] = [])
+<template>
+    @foreach(shareDlg['rows'] as x)
+        <p>{{ x }}</p>
+    @endforeach
+</template>

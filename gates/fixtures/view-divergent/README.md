@@ -12,3 +12,5 @@ Cổng khẳng định đầu ra Rust == PHP sau `sed` (khác biệt chỉ đún
   (`setCount(setCount(count + 1))`); Rust coi đó là lời gọi method `setCount` của view (descriptor), tức không làm gì nếu view không định nghĩa nó.
 - `access-params-lazy`: tham số descriptor dạng truy cập thuần (`a.b`, `row.id`, `field['k']`, `items[0]`) được tính LÚC BẤM (`() => …`), theo quyết định của tác giả 02/12.
   PHP đưa chúng vào dưới dạng GIÁ TRỊ lúc gắn (lỗi thời nếu dữ liệu đổi mà phần tử không vẽ lại). Hằng và `$event` không đổi.
+- `foreach-statekeys-strings`: khoá phản ứng (stateKeys) của `@foreach(shareDlg['rows'] …)` chỉ gồm biến thật đọc (`shareDlg`). PHP quét bằng regex nên đếm cả tên thuộc tính/chữ
+  trong chuỗi trùng tên state (`rows`) — thừa khoá làm vẽ lại không cần; Rust duyệt cây biểu thức.

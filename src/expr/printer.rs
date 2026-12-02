@@ -207,6 +207,11 @@ fn write(out: &mut String, e: &Expr) {
             out.push_str(" as ");
             out.push_str(ty);
         }
+        Expr::Paren(inner) => {
+            out.push('(');
+            write(out, inner);
+            out.push(')');
+        }
         Expr::Assign { target, value } => {
             write(out, target);
             out.push_str(" = ");

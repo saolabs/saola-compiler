@@ -1,0 +1,6 @@
+@states({ items: [] })
+<template>
+@foreach(items as k => v)
+<p>{{ v }}</p>
+@endforeach
+</template>

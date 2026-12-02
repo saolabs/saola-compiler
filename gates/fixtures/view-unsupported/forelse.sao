@@ -1,0 +1,8 @@
+@states({ items: [] })
+<template>
+@forelse(items as item)
+<p>{{ item }}</p>
+@empty
+<p>x</p>
+@endforelse
+</template>

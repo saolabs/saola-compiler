@@ -246,7 +246,7 @@ fn expr_census(file: &str) {
                 ObjectEntry::Pair(k, v) => { if let ObjectKey::Computed(c) = k { walk(c, f) } walk(v, f) }
             }),
             Expr::Arrow { body, .. } => walk(body, f),
-            Expr::Cast { expr, .. } => walk(expr, f),
+            Expr::Cast { expr, .. } | Expr::Paren(expr) => walk(expr, f),
             Expr::Assign { target, value } => { walk(target, f); walk(value, f) }
             _ => {}
         }
@@ -377,6 +377,7 @@ fn expr_diff(args: &[String]) {
             ),
             Expr::Arrow { params, body } => Expr::Arrow { params, body: b(body) },
             Expr::Cast { expr, ty } => Expr::Cast { expr: b(expr), ty },
+            Expr::Paren(expr) => Expr::Paren(b(expr)),
             Expr::Assign { target, value } => Expr::Assign { target: b(target), value: b(value) },
             Expr::Template(ps) => Expr::Template(ps.into_iter().map(|p| match p { TemplatePart::Expr(x) => TemplatePart::Expr(norm_keys(x)), t => t }).collect()),
             other => other,
@@ -435,6 +436,7 @@ fn expr_diff(args: &[String]) {
             ),
             Expr::Arrow { params, body } => Expr::Arrow { params, body: r(body, used) },
             Expr::Cast { expr, ty } => Expr::Cast { expr: r(expr, used), ty },
+            Expr::Paren(expr) => Expr::Paren(r(expr, used)),
             Expr::Assign { target, value } => Expr::Assign { target: r(target, used), value: r(value, used) },
             Expr::Template(ps) => Expr::Template(ps.into_iter().map(|p| match p { TemplatePart::Expr(x) => TemplatePart::Expr(php_policy(x, used)), t => t }).collect()),
             other => other,
@@ -604,7 +606,7 @@ fn handler_diff(file: &str) {
     use laravel_rust_compiler::source::SourceSplitter;
     use laravel_rust_compiler::view::{compile_render, compile_render_legacy, Whitespace};
     use std::collections::BTreeMap;
-    let (mut total, mut same, mut same_fmt, mut php_err, mut policy, mut lazy_access) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut total, mut same, mut same_fmt, mut php_err, mut policy, mut lazy_access, mut policy_keys) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let mut rejected: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut differ: Vec<(String, String, String)> = Vec::new();
     for line in std::fs::read_to_string(file).expect("đọc oracle").lines() {
@@ -632,7 +634,18 @@ fn handler_diff(file: &str) {
             Ok(body) if norm_js(&body) == norm_js(&php) => same_fmt += 1,
             // chính sách đã chốt: PHP đổi object rỗng `{}` thành mảng `[]`, Rust giữ `{}`
             Ok(body) if body.contains("{}") && norm_js(&body.replace("{}", "[]")) == norm_js(&php) => policy += 1,
-            Ok(body) => differ.push((handler, php, body)),
+            // chính sách: PHP quét stateKeys bằng regex nên đếm cả chữ trong chuỗi/tên thuộc tính; Rust chỉ liệt kê biến thật (tập con)
+            Ok(body) if keys_subset(&body, &php) => policy_keys += 1,
+            // chính sách: `.includes` giữ nguyên thay vì App.Helper.in_array
+            Ok(body) if norm_js(&body) == norm_js(&in_array_to_includes(&php)) || keys_subset(&body, &in_array_to_includes(&php)) => policy += 1,
+            Ok(body) => {
+                if let Ok(dir) = std::env::var("HANDLER_DUMP") {
+                    let n = differ.len();
+                    let _ = std::fs::write(format!("{dir}/hd_{n}.php.js"), &php);
+                    let _ = std::fs::write(format!("{dir}/hd_{n}.rs.js"), &body);
+                }
+                differ.push((handler, php, body))
+            }
             Err(e) => {
                 let why = e.to_string();
                 let key: String = why.chars().take(90).collect();
@@ -642,7 +655,7 @@ fn handler_diff(file: &str) {
         }
     }
     let rej: usize = rejected.values().map(|v| v.0).sum();
-    println!("handler thật (khác nhau theo tệp): {total}; PHP lỗi: {php_err}; KHỚP từng byte: {same}; KHỚP khi bỏ khác biệt hình thức (khoảng cách/kiểu nháy): {same_fmt}; Rust từ chối: {rej}; KHÁC DO CHÍNH SÁCH ({{}} giữ nguyên): {policy}; CHƯA GIẢI THÍCH: {}; (mặc định tính lúc bấm khác chế độ PHP ở {lazy_access} handler)", differ.len());
+    println!("handler thật (khác nhau theo tệp): {total}; PHP lỗi: {php_err}; KHỚP từng byte: {same}; KHỚP khi bỏ khác biệt hình thức (khoảng cách/kiểu nháy): {same_fmt}; Rust từ chối: {rej}; KHÁC DO CHÍNH SÁCH ({{}} và .includes giữ nguyên): {policy}; stateKeys PHP rộng hơn (đếm cả chuỗi): {policy_keys}; CHƯA GIẢI THÍCH: {}; (mặc định tính lúc bấm khác chế độ PHP ở {lazy_access} handler)", differ.len());
     let mut r: Vec<_> = rejected.into_iter().collect();
     r.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
     println!("--- lý do từ chối");
@@ -696,6 +709,30 @@ fn handler_diff(file: &str) {
     }
 }
 
+fn in_array_to_includes(s: &str) -> String {
+    let re = regex::Regex::new(r"App\.Helper\.in_array\(([^,()]+), ([^()]+)\)").unwrap();
+    let s = re.replace_all(s, "$2.includes($1)").into_owned();
+    // `.length` giữ nguyên thay vì App.Helper.count(…)
+    let cnt = regex::Regex::new(r"App\.Helper\.count\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)").unwrap();
+    cnt.replace_all(&s, "$1.length").into_owned()
+}
+
+/// Hai đầu ra giống hệt nhau ngoài các mảng khoá `["a", "b"]` (stateKeys), và mảng của Rust luôn là tập con của PHP.
+fn keys_subset(rust: &str, php: &str) -> bool {
+    // chỉ mảng ở vị trí khoá phản ứng (sau `stateKeys: ` hoặc tham số liền trước của callback), không đụng mảng dữ liệu
+    let re = regex::Regex::new(r#"(?:stateKeys: |parentElement, |true, |false, )(\[(?:"[^"]*"(?:, ?"[^"]*")*)?\])"#).unwrap();
+    let skel = |s: &str| re.replace_all(s, |c: &regex::Captures| c[0].replace(&c[1], "[]")).into_owned();
+    if norm_js(&skel(rust)) != norm_js(&skel(php)) {
+        return false;
+    }
+    let (a, b): (Vec<_>, Vec<_>) = (re.captures_iter(rust).map(|c| c.get(1).unwrap().as_str()).collect(), re.captures_iter(php).map(|c| c.get(1).unwrap().as_str()).collect());
+    a.len() == b.len() && a.iter().zip(&b).all(|(r, p)| {
+        let items = |x: &str| x.trim_matches(|c| c == '[' || c == ']').split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>();
+        let pk = items(p);
+        items(r).iter().all(|k| pk.contains(k))
+    })
+}
+
 /// Chuẩn hoá hình thức của JS để so ngữ nghĩa cấu trúc: bỏ khoảng trắng ngoài chuỗi, thống nhất nháy chuỗi (nội dung giữ nguyên).
 /// Dùng khi so với PHP vì PHP giữ nguyên cách viết của tác giả (khoảng cách, kiểu nháy) còn IR in dạng chuẩn.
 fn norm_js(s: &str) -> String {
@@ -730,8 +767,34 @@ fn norm_js(s: &str) -> String {
         } else if c == '`' {
             let mut lit = String::from("`");
             i += 1;
-            while i < b.len() && b[i] != '`' {
-                lit.push(b[i]);
+            // chữ của template giữ nguyên; phần trong `${…}` là biểu thức nên bỏ khoảng trắng thừa như ngoài chuỗi
+            let mut depth = 0usize;
+            let mut quote: Option<char> = None;
+            while i < b.len() && !(b[i] == '`' && depth == 0) {
+                let ch = b[i];
+                if depth == 0 {
+                    if ch == '$' && b.get(i + 1) == Some(&'{') {
+                        depth = 1;
+                        lit.push_str("${");
+                        i += 2;
+                        continue;
+                    }
+                    lit.push(ch);
+                } else if let Some(q) = quote {
+                    lit.push(ch);
+                    if ch == q { quote = None; }
+                } else if ch == '\'' || ch == '"' {
+                    quote = Some(ch);
+                    lit.push(ch);
+                } else if ch == '{' {
+                    depth += 1;
+                    lit.push(ch);
+                } else if ch == '}' {
+                    depth -= 1;
+                    lit.push(ch);
+                } else if !ch.is_whitespace() {
+                    lit.push(ch);
+                }
                 i += 1;
             }
             lit.push('`');

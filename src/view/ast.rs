@@ -12,6 +12,7 @@ pub enum Node {
     Text(String),
     Echo { expr: Expr, escaped: bool },
     If(IfBlock),
+    Foreach(Foreach),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,4 +74,14 @@ pub enum AttrValue {
 pub struct PropBinding {
     pub name: String,
     pub expr: Expr,
+}
+
+/// `@foreach(nguồn as item)` … `@endforeach`, kèm `@key(biểu thức)` tuỳ chọn ở đầu thân.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Foreach {
+    pub source: Expr,
+    pub item: String,
+    /// `@key(…)`: khoá nhận diện dòng (thay `__loopIdentity` trong id và đưa vào tham số khoá của `__foreach`).
+    pub key: Option<Expr>,
+    pub children: Vec<Node>,
 }

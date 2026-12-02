@@ -2,7 +2,7 @@
 //! nguồn (biểu thức đi qua parser IR, không qua dạng PHP).
 
 use super::ast::*;
-use crate::expr::{parse_expr, parse_handler_items, Expr, ParseError, TemplatePart};
+use crate::expr::{parse_expr, parse_foreach_head, parse_handler_items, Expr, ParseError, TemplatePart};
 use crate::rx;
 use crate::support::{extract_parens_at, php};
 
@@ -33,6 +33,7 @@ enum Frame {
     Root(Vec<Node>),
     Elem { tag: String, void: bool, attrs: Attrs, children: Vec<Node> },
     If(Vec<(Option<Expr>, Vec<Node>)>),
+    Foreach { source: Expr, item: String, key: Option<Expr>, children: Vec<Node> },
 }
 
 struct P {
@@ -56,8 +57,10 @@ pub fn parse_view(template: &str) -> R<View> {
             continue;
         }
         if stripped.starts_with('@') {
+            // `@key` là metadata biên dịch: dòng này bị xoá hẳn khỏi đầu ra (không thụt lề, không xuống dòng)
             if rx!(r"(?-u)(?i)\A@key\b").is_match(stripped.as_bytes()) {
-                return Err(ViewError::Unsupported("@key".into()));
+                p.key(stripped)?;
+                continue;
             }
             // thụt lề TRƯỚC khi chạy directive: directive đóng pop stack nên thụt lề vào cha còn mở.
             p.add_text(indent);
@@ -74,6 +77,7 @@ pub fn parse_view(template: &str) -> R<View> {
     while p.stack.len() > 1 {
         match p.stack.last() {
             Some(Frame::If(_)) => return Err(ViewError::Structure("@if chưa có @endif".into())),
+            Some(Frame::Foreach { .. }) => return Err(ViewError::Structure("@foreach chưa có @endforeach".into())),
             _ => p.pop_frame(),
         }
     }
@@ -89,6 +93,7 @@ impl P {
             Frame::Root(c) => c.push(node),
             Frame::Elem { children, .. } => children.push(node),
             Frame::If(branches) => branches.last_mut().expect("có nhánh").1.push(node),
+            Frame::Foreach { children, .. } => children.push(node),
         }
     }
 
@@ -105,6 +110,7 @@ impl P {
                 self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children }));
             }
             Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { branches })),
+            Some(Frame::Foreach { source, item, key, children }) => self.push_node(Node::Foreach(Foreach { source, item, key, children })),
             Some(Frame::Root(c)) => self.stack.push(Frame::Root(c)),
             None => {}
         }
@@ -145,7 +151,7 @@ impl P {
         } else if rx!(r"(?-u)\A@endif\s*\z").is_match(b) {
             // đóng các phần tử mở dở trong nhánh, rồi chính khối if
             while !matches!(self.stack.last(), Some(Frame::If(_)) | None) {
-                if self.stack.len() <= 1 {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::Foreach { .. })) {
                     return Err(ViewError::Structure("@endif ngoài @if".into()));
                 }
                 self.pop_frame();
@@ -154,8 +160,39 @@ impl P {
                 return Err(ViewError::Structure("@endif ngoài @if".into()));
             }
             self.pop_frame();
+        } else if rx!(r"(?-u)\A@foreach\s*\(").is_match(b) {
+            let inner = arg("@foreach")?;
+            let head = parse_foreach_head(&inner).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
+            if head.key.is_some() {
+                return Err(ViewError::Unsupported("@foreach với khoá `as k => v`".into()));
+            }
+            self.stack.push(Frame::Foreach { source: head.source, item: head.item, key: None, children: Vec::new() });
+        } else if rx!(r"(?-u)\A@endforeach\b").is_match(b) {
+            // đóng các phần tử mở dở trong thân, rồi chính vòng lặp
+            while !matches!(self.stack.last(), Some(Frame::Foreach { .. }) | None) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_))) {
+                    return Err(ViewError::Structure("@endforeach không khớp @foreach (còn @if mở)".into()));
+                }
+                self.pop_frame();
+            }
+            if !matches!(self.stack.last(), Some(Frame::Foreach { .. })) {
+                return Err(ViewError::Structure("@endforeach ngoài @foreach".into()));
+            }
+            self.pop_frame();
         } else {
             return Err(ViewError::Unsupported(format!("directive `{}`", line.split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or(line))));
+        }
+        Ok(())
+    }
+
+    /// `@key(expr)`: gán khoá cho vòng lặp gần nhất đang mở; không có vòng lặp thì bỏ qua (như PHP).
+    fn key(&mut self, line: &str) -> R<()> {
+        let open = line.find('(').ok_or_else(|| ViewError::Structure("@key thiếu ngoặc".into()))?;
+        let (inner, _) = extract_parens_at(line, open);
+        let inner = inner.ok_or_else(|| ViewError::Structure("@key chưa đóng ngoặc".into()))?;
+        let expr = parse_expr(php::trim(&inner)).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
+        if let Some(Frame::Foreach { key, .. }) = self.stack.iter_mut().rev().find(|f| matches!(f, Frame::Foreach { .. })) {
+            *key = Some(expr);
         }
         Ok(())
     }
@@ -217,7 +254,7 @@ impl P {
     fn close_tag(&mut self, tag: &str) {
         let found = self.stack.iter().rposition(|f| matches!(f, Frame::Elem { tag: t, .. } if t == tag));
         // không đóng xuyên qua khối @if đang mở
-        let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_))));
+        let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_) | Frame::Foreach { .. })));
         if let (Some(i), false) = (found, blocked) {
             while self.stack.len() > i {
                 self.pop_frame();
@@ -257,8 +294,12 @@ impl P {
                     continue;
                 }
             }
-            if rx!(r"(?-u)\A@(lang|choice|children|if)\b").is_match(rest.as_bytes()) {
-                return Err(ViewError::Unsupported("directive nội dòng (@lang/@choice/@children/@if)".into()));
+            // directive nằm GIỮA dòng (`<div>@include(…)</div>`): PHP tách chúng ra dòng riêng rồi xử lý; ở đây KHÔNG được coi là chữ thường.
+            // Nhận diện: `@tên(` hoặc các từ khoá điều khiển (`@else`, `@endif`, `@endforeach`…) đứng sau ranh giới từ.
+            if rx!(r"(?-u)\A@(?:[A-Za-z][A-Za-z0-9_]*\s*\(|else\b|end[a-z]+\b|empty\b|break\b|continue\b|default\b|children\b)").is_match(rest.as_bytes())
+                && !buf.ends_with(|c: char| c.is_alphanumeric())
+            {
+                return Err(ViewError::Unsupported("directive nội dòng (`@tên(…)` hoặc `@else/@end…` cùng dòng với nội dung)".into()));
             }
             let c = rest.chars().next().unwrap();
             buf.push(c);

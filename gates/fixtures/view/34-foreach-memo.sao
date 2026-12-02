@@ -1,0 +1,21 @@
+@states({ items: [], n: 1, sel: 0 })
+<template>
+    @foreach(items as a)
+        <p>{{ a }} {{ n }}</p>
+    @endforeach
+    @foreach(items as b)
+        <p @click(setN(n + 1))>x</p>
+    @endforeach
+    @foreach(items as c)
+        <p class="x {{ sel === c ? 'on' : '' }}">{{ loop.index }}</p>
+    @endforeach
+    @foreach(items as d)
+        <p>{{ unknownVar }}</p>
+    @endforeach
+    @foreach(other as e)
+        <p>{{ e }}</p>
+    @endforeach
+    @foreach(items as f)
+        <p>{{ trans('k') }}</p>
+    @endforeach
+</template>

@@ -13,6 +13,8 @@ pub enum Expr {
     Index { obj: Box<Expr>, key: Box<Expr>, optional: bool },
     /// `callee` là `Ident` (hàm tự do/helper) hoặc `Member` (method).
     Call { callee: Box<Expr>, args: Vec<Expr>, optional: bool },
+    /// Ngoặc do người viết đặt (`(a ? b : c)`): giữ lại để đầu ra giống cách viết của tác giả, như compiler PHP.
+    Paren(Box<Expr>),
     Unary { op: UnaryOp, expr: Box<Expr> },
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr> },
     Logical { op: LogicalOp, left: Box<Expr>, right: Box<Expr> },

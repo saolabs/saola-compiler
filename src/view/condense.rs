@@ -108,6 +108,7 @@ fn count_text(nodes: &[Node]) -> usize {
             Node::Text(_) => 1,
             Node::Element(e) => count_text(&e.children),
             Node::If(b) => b.branches.iter().map(|(_, c)| count_text(c)).sum(),
+            Node::Foreach(f) => count_text(&f.children),
             Node::Echo { .. } => 0,
         })
         .sum()
@@ -142,6 +143,11 @@ fn children(nodes: Vec<Node>, parent_block: bool, preserve: bool, facts: &CssFac
                     *body = children(std::mem::take(body), parent_block, preserve, facts);
                 }
                 Node::If(b)
+            }
+            // thân vòng lặp cũng nằm trong cùng cha
+            Node::Foreach(mut f) => {
+                f.children = children(std::mem::take(&mut f.children), parent_block, preserve, facts);
+                Node::Foreach(f)
             }
             other => other,
         };

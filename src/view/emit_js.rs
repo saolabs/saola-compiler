@@ -4,6 +4,7 @@
 use super::ast::*;
 use super::parser::ViewError;
 use crate::expr::{lower, print, Expr, LowerCtx, ObjectEntry, TemplatePart};
+use super::memo::foreach_memo_mode;
 use crate::hydration::{hash, HydrateIdGenerator, IdMode};
 use crate::preprocessor::{SymbolTable, SymbolType};
 use crate::rx;
@@ -12,6 +13,8 @@ use std::collections::{BTreeSet, HashSet};
 type R<T> = Result<T, ViewError>;
 
 pub(super) struct Emitter<'a> {
+    /// Khoá của từng vòng lặp đang mở (`__loopIdentity` hoặc biểu thức `@key`): mọi id trong vòng lặp có hậu tố `-${khoá}`.
+    loop_scopes: Vec<String>,
     /// `true` = hành vi cũ của PHP: tham số descriptor là chuỗi truy cập (`items[0]`, `row.id`) được đưa vào dưới dạng GIÁ TRỊ lúc gắn.
     /// `false` (mặc định, quyết định 02/12): bọc hàm để tính LÚC BẤM. Cờ này chỉ để đo độ khớp với PHP.
     pub(super) legacy_access_params: bool,
@@ -28,7 +31,7 @@ pub(super) struct Emitter<'a> {
 /// Thân `render()` ở dạng CUỐI CÙNG (đã thụt lề như khi PHP nhúng vào khung): từ `let parentElement…`
 /// đến `]);`, mỗi dòng cách nhau `\n`, không có `\n` cuối.
 pub fn render_body(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool) -> R<String> {
-    let mut e = Emitter { legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), asset_prefix, hoisted: vec![], ts: typescript };
+    let mut e = Emitter { loop_scopes: vec![], legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), asset_prefix, hoisted: vec![], ts: typescript };
     let children = e.children_list(&view.children, "    ")?;
     let arrow = e.arrow_parent();
     let mut lines: Vec<String> = vec!["let parentElement = this.parentElement;".into(), "let parentReactive = null;".into()];
@@ -69,7 +72,8 @@ impl<'a> Emitter<'a> {
     }
 
     fn format_id(&self, base: &str) -> String {
-        format!("`{}`", hash(base, IdMode::Terse))
+        let suffix: String = self.loop_scopes.iter().map(|k| format!("-${{{k}}}")).collect();
+        format!("`{}{suffix}`", hash(base, IdMode::Terse))
     }
 
     fn children_list(&mut self, nodes: &[Node], indent: &str) -> R<String> {
@@ -86,12 +90,54 @@ impl<'a> Emitter<'a> {
             Node::Text(t) => Ok(format!("{indent}this.text('{}')", js_text_literal(t)?)),
             Node::Echo { expr, escaped } => self.echo(expr, *escaped, indent),
             Node::If(block) => self.if_block(block, indent),
+            Node::Foreach(f) => self.foreach_block(f, indent),
         }
     }
 
     pub(super) fn js_expr(&self, e: &Expr, event: bool) -> String {
         let cx = LowerCtx { symbols: self.symbols, user_methods: &self.user_methods, event, asset_prefix: self.asset_prefix };
         print(&lower(e, &cx))
+    }
+
+    /// Mọi tên mà bộ quét memo coi là state: state, biến dữ liệu và setter (đúng `stateVariables` của PHP).
+    fn state_names(&self) -> std::collections::HashSet<String> {
+        self.symbols
+            .root_entries()
+            .filter(|(_, s)| matches!(s.ty, SymbolType::State | SymbolType::Var | SymbolType::Setter))
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+
+    fn foreach_block(&mut self, f: &Foreach, indent: &str) -> R<String> {
+        let base = self.ids.push_reactive("foreach");
+        let mut keys = BTreeSet::new();
+        self.state_vars(&f.source, &mut keys);
+        let key_js = f.key.as_ref().map(|k| self.js_expr(k, false));
+        self.loop_scopes.push(key_js.clone().unwrap_or_else(|| "__loopIdentity".to_string()));
+        let params = if self.ts {
+            format!("({}: any, __loopKey: any, __loopIndex: any, __loop: any, __loopIdentity: any)", f.item)
+        } else {
+            format!("({}, __loopKey, __loopIndex, __loop, __loopIdentity)", f.item)
+        };
+        let children = self.children_list(&f.children, &format!("{indent}        "))?;
+        let memo = foreach_memo_mode(&children, &f.item, false, &keys, &self.state_names());
+        self.loop_scopes.pop();
+        self.ids.pop_scope();
+        let id = self.format_id(&base);
+        let array = self.js_expr(&f.source, false);
+        let key_fn = match &key_js {
+            Some(k) => format!(", ({}) => {k}", self.param(&f.item)),
+            None => ", undefined".to_string(),
+        };
+        let tail = format!("{key_fn}, true, \"{base}\", {memo}");
+        if keys.is_empty() {
+            return Ok(format!("{indent}...this.__foreach({array}, {params} => [\n{children}\n{indent}]{tail})"));
+        }
+        Ok(format!(
+            "{indent}this.reactive({id}, \"foreach\", parentReactive, parentElement, {}, {} {{\n{indent}    return this.__foreach({array}, {params} => [\n{children}\n{indent}    ]{tail})\n{indent}}})",
+            Self::json_list(&keys),
+            self.arrow_reactive()
+        ))
     }
 
     /// Tên state mà biểu thức đọc (đã sắp xếp, không trùng).
@@ -112,7 +158,8 @@ impl<'a> Emitter<'a> {
         let mut keys = BTreeSet::new();
         self.state_vars(expr, &mut keys);
         let js = self.js_expr(expr, false);
-        if escaped && keys.is_empty() {
+        // trong vòng lặp mọi echo đều là `output` (id phải mang hậu tố theo dòng)
+        if escaped && keys.is_empty() && self.loop_scopes.is_empty() {
             return Ok(format!("{indent}this.text(String({js} ?? ''))"));
         }
         let base = self.ids.next_output();
@@ -350,7 +397,7 @@ pub(super) fn walk_idents(e: &Expr, f: &mut dyn FnMut(&str)) {
             walk_idents(callee, f);
             args.iter().for_each(|a| walk_idents(a, f));
         }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => walk_idents(expr, f),
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::Paren(expr) => walk_idents(expr, f),
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
             walk_idents(left, f);
             walk_idents(right, f);

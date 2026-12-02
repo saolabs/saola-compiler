@@ -37,7 +37,7 @@ fn contains_call(e: &Expr) -> bool {
         Expr::Call { .. } => true,
         Expr::Member { obj, .. } => contains_call(obj),
         Expr::Index { obj, key, .. } => contains_call(obj) || contains_call(key),
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => contains_call(expr),
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::Paren(expr) => contains_call(expr),
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => contains_call(left) || contains_call(right),
         Expr::Ternary { cond, then, otherwise } => contains_call(cond) || contains_call(then) || contains_call(otherwise),
         Expr::Array(xs) => xs.iter().any(contains_call),
@@ -229,7 +229,7 @@ fn visit_calls(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             visit_calls(obj, f);
             visit_calls(key, f);
         }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => visit_calls(expr, f),
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::Paren(expr) => visit_calls(expr, f),
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
             visit_calls(left, f);
             visit_calls(right, f);

@@ -25,6 +25,8 @@ fn nodes(out: &mut String, ns: &[Node], branch: usize) {
                     nodes(out, body, branch);
                 }
             }
+            // dựng thân vòng lặp MỘT lần để kiểm bố cục
+            Node::Foreach(f) => nodes(out, &f.children, branch),
             Node::Element(e) => {
                 out.push('<');
                 out.push_str(&e.tag);

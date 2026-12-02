@@ -487,7 +487,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let e = self.ternary()?;
                 self.expect(")")?;
-                Ok(e)
+                Ok(Expr::Paren(Box::new(e)))
             }
             Tok::Punct("[") => {
                 self.bump();
