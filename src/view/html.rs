@@ -47,6 +47,12 @@ fn nodes(out: &mut String, ns: &[Node], branch: usize) {
                 out.push('>');
                 if !e.void {
                     nodes(out, &e.children, branch);
+                    for c in e.content.iter().flatten() {
+                        match c {
+                            Content::Text(t) => out.push_str(t),
+                            Content::Echo { expr, .. } => out.push_str(&format!("⟦{}⟧", esc(&print(expr)))),
+                        }
+                    }
                     out.push_str(&format!("</{}>", e.tag));
                 }
             }

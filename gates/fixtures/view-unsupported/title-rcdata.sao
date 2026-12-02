@@ -1,0 +1,4 @@
+@vars(v = 1)
+<template>
+    <title>{{ v }}</title>
+</template>

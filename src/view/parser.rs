@@ -39,6 +39,8 @@ enum Frame {
 }
 
 struct P {
+    /// lỗi phát hiện lúc đóng khung (hàm đóng không trả `Result`), báo ngay sau dòng hiện tại
+    pending: Option<ViewError>,
     extends: Option<Extends>,
     /// đang đóng `@block` viết cùng dòng với nội dung (`@endblock` không đứng đầu dòng)
     inline_close: bool,
@@ -52,7 +54,7 @@ struct P {
 }
 
 pub fn parse_view(template: &str) -> R<View> {
-    let mut p = P { extends: None, inline_close: false, stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false };
+    let mut p = P { pending: None, extends: None, inline_close: false, stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false };
     // Phần rìa (dòng trống đầu/cuối do cắt @states, <template>) không thuộc nội dung.
     // mặt chữ Jinja: hạ về dòng directive, đồng thời bật phương ngữ biểu thức Jinja cho cả lần parse này
     let lowered = super::jinja::lower(template)?;
@@ -96,6 +98,9 @@ pub fn parse_view(template: &str) -> R<View> {
         if !p.newline_done {
             p.add_text("\n");
         }
+        if let Some(e) = p.pending.take() {
+            return Err(e);
+        }
     }
     // đóng các phần tử còn mở (HTML lỏng lẻo)
     while p.stack.len() > 1 {
@@ -106,6 +111,9 @@ pub fn parse_view(template: &str) -> R<View> {
             Some(Frame::LongSection { .. }) => return Err(ViewError::Structure("@section chưa có @endsection".into())),
             _ => p.pop_frame(),
         }
+    }
+    if let Some(e) = p.pending.take() {
+        return Err(e);
     }
     match p.stack.pop() {
         Some(Frame::Root(children)) => Ok(View { children, extends: p.extends }),
@@ -140,7 +148,15 @@ impl P {
         match self.stack.pop() {
             Some(Frame::Elem { tag, void, attrs, children }) => {
                 let (n, chain) = (wrapper_count(&attrs), chainable(&attrs));
-                self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children }));
+                // `<textarea>`: nội dung là chữ + `{{ }}` (RCDATA), không phải cây con
+                let (children, content) = if tag == "textarea" { match textarea_content(children) {
+                    Some(c) => (Vec::new(), Some(c)),
+                    None => {
+                        self.pending.get_or_insert(ViewError::Unsupported("<textarea> chứa phần tử/khối con (RCDATA: PHP coi là chữ)".into()));
+                        (Vec::new(), Some(Vec::new()))
+                    }
+                } } else { (children, None) };
+                self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children, content }));
                 self.close_wrappers(n, chain, end_of_line, cont);
             }
             Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { branches })),
@@ -415,7 +431,7 @@ impl P {
                 pos = end;
                 let void = VOID_ELEMENTS.contains(&tag.as_str()) || self_closing;
                 let attrs = parse_attrs(&attrs, &tag)?;
-                if matches!(tag.as_str(), "textarea" | "title" | "pre" | "code" | "script" | "style") {
+                if (void && tag == "textarea") || matches!(tag.as_str(), "title" | "script" | "style") {
                     return Err(ViewError::Unsupported(format!("<{tag}> (nội dung rawtext/RCDATA)")));
                 }
                 let before = &line[seg_start..tag_start];
@@ -452,7 +468,7 @@ impl P {
                 }
                 if void {
                     let (n, chain) = (wrapper_count(&attrs), chainable(&attrs));
-                    self.push_node(Node::Element(Element { tag, void: true, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children: vec![] }));
+                    self.push_node(Node::Element(Element { tag, void: true, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children: vec![], content: None }));
                     if n > 0 {
                         let cont = self.chain_continues(&line[pos..])?;
                         self.close_wrappers(n, chain, pos == line.len(), cont);
@@ -867,6 +883,18 @@ fn legacy_registers(src: &str) -> bool {
     let hash_attr = rx!(r#"(?-u)[\s"']#(?:if|elseif|else|foreach|for|while|key)\b"#);
     // (PHP còn bỏ khối có `@if … @endif` viết cùng một dòng; parser này đã từ chối dạng đó nên không cần kiểm ở đây.)
     !hash_attr.is_match(src.as_bytes())
+}
+
+/// Nội dung `<textarea>` từ các nút con parser đã dựng: chỉ chữ và `{{ }}` (mọi thứ khác → `None`).
+fn textarea_content(children: Vec<Node>) -> Option<Vec<Content>> {
+    children
+        .into_iter()
+        .map(|n| match n {
+            Node::Text(t) => Some(Content::Text(t)),
+            Node::Echo { expr, escaped } => Some(Content::Echo { expr, escaped }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `(@tên)(nội dung)phần_còn_lại` → `(nội dung, phần_còn_lại)`.

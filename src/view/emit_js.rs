@@ -406,7 +406,41 @@ impl<'a> Emitter<'a> {
         if !el.events.is_empty() {
             parts.push(format!("events: {{ {} }}", self.events_js(&el.events)?));
         }
+        if let Some(content) = &el.content {
+            parts.push(self.textarea_content_js(content)?);
+        }
         Ok(if parts.is_empty() { "{}".into() } else { format!("{{ {} }}", parts.join(", ")) })
+    }
+
+    /// `content: { factory: () => 'chữ' + String(x ?? '') + '\n' …, stateKeys: […] }` của `<textarea>`: văn bản tách ở mỗi xuống dòng, nối bằng ` + `.
+    /// `{!! !!}` đi qua `this.decodeTextContent`.
+    fn textarea_content_js(&self, content: &[Content]) -> R<String> {
+        let (mut pieces, mut keys) = (Vec::new(), BTreeSet::new());
+        for c in content {
+            match c {
+                Content::Text(t) => {
+                    for line in t.split_inclusive('\n') {
+                        let (body, nl) = match line.strip_suffix('\n') {
+                            Some(b) => (b, true),
+                            None => (line, false),
+                        };
+                        if !body.is_empty() {
+                            pieces.push(format!("'{}'", js_text_literal(body)?));
+                        }
+                        if nl {
+                            pieces.push("'\\n'".to_string());
+                        }
+                    }
+                }
+                Content::Echo { expr, escaped } => {
+                    self.state_vars(expr, &mut keys);
+                    let s = format!("String({} ?? '')", self.js_expr(expr, false));
+                    pieces.push(if *escaped { s } else { format!("this.decodeTextContent({s})") });
+                }
+            }
+        }
+        let factory = if pieces.is_empty() { "''".to_string() } else { pieces.join(" + ") };
+        Ok(format!("content: {{ factory: () => {factory}, stateKeys: {} }}", Self::json_list(&keys)))
     }
 
     /// Config chỉ gồm class/attr/style/prop tĩnh được đưa lên hằng `__scN` (dùng chung giữa các lần render).
@@ -428,12 +462,14 @@ impl<'a> Emitter<'a> {
     }
 
     fn html(&mut self, el: &Element, indent: &str) -> R<String> {
-        let base = if el.void { self.ids.next_element(&el.tag) } else { self.ids.push_element(&el.tag) };
+        // `<textarea>` không có cây con nên không mở phạm vi id (như phần tử void)
+        let scoped = !el.void && el.content.is_none();
+        let base = if scoped { self.ids.push_element(&el.tag) } else { self.ids.next_element(&el.tag) };
         let id = self.format_id(&base);
         let options = self.options(el)?;
         let options = self.hoist(options);
-        if el.void || el.children.is_empty() {
-            if !el.void {
+        if !scoped || el.children.is_empty() {
+            if scoped {
                 self.ids.pop_scope();
             }
             return Ok(format!("{indent}this.html({id}, \"{}\", parentElement, {options})", el.tag));

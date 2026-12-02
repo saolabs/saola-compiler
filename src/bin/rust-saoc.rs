@@ -744,13 +744,40 @@ fn handler_diff(file: &str) {
 
 /// So Rust với PHP sau khi áp MỌI chính sách đã chốt cùng lúc (rewrite helper, `{}`, khoá phản ứng rộng hơn, `output` thừa do khoá sai).
 fn composed_policy(rust: &str, php: &str) -> bool {
-    let php = spurious_foreach_to_spread(&spurious_output_to_text(&in_array_to_includes(php)));
+    // PHP cấp id cho `output` giả (xem `spurious_output_to_text`) nên các id `o<N>` sau đó trong cùng phần tử lệch; đánh số lại cả hai phía
+    // theo thứ tự xuất hiện (không đổi gì khi không có `output` giả vì số đã liên tục)
+    let php = renumber_outputs(&spurious_foreach_to_spread(&spurious_output_to_text(&in_array_to_includes(php))));
+    let rust = renumber_outputs(rust);
+    let rust = rust.as_str();
+    // PHP đếm tên state nằm trong chuỗi (`trans('y360.profile.x')` → khoá `profile`) nên đánh dấu section `reactive` oan; so tiêu đề section
+    // không kể `type`/`stateKeys` (fixture `view-extends/` vẫn khoá chúng từng byte khi không dính lỗi đó)
+    let php = section_headers_loose(&php);
+    let rust = section_headers_loose(rust);
+    let (php, rust) = (php.as_str(), rust.as_str());
     // PHP đổi `{}` rỗng thành `[]` trong biểu thức, nhưng giữ `{}` của tham số config phần tử (`parentElement, {}`)
     // các phép viết lại được áp ở CẢ HAI phía: ở chế độ tương thích Rust có thể đã phát `App.Helper.count(…)` giống PHP
     let rust = &in_array_to_includes(rust);
     let rust_arr = rust.replace("{}", "[]").replace("parentElement, []", "parentElement, {}").replace("parentElement: any, []", "parentElement: any, {}");
     let same = |a: &str, b: &str| norm_js(a) == norm_js(b) || keys_subset(a, b);
     same(rust, &php) || same(&rust_arr, &php)
+}
+
+/// `this.section('x', { type: 'reactive', contentType: 'text', stateKeys: ["a"] }, …` → `this.section('x', { contentType: 'text' }, …`.
+fn section_headers_loose(s: &str) -> String {
+    let re = regex::Regex::new(r"(this\.section\('[^']*', )\{ type: '(?:static|reactive)', (contentType: '[a-z]+'), stateKeys: \[[^\]]*\] \}").unwrap();
+    re.replace_all(s, "$1{ $2 }").into_owned()
+}
+
+/// Đánh số lại hậu tố `o<N>` của id `this.output(…)` theo thứ tự xuất hiện, riêng cho từng tiền tố phần tử.
+fn renumber_outputs(s: &str) -> String {
+    let re = regex::Regex::new(r"this\.output\(`([^`]*?)o([0-9]+)((?:-\$\{[^`]*?\})*)`").unwrap();
+    let mut next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    re.replace_all(s, |c: &regex::Captures| {
+        let n = next.entry(c[1].to_string()).or_insert(0);
+        *n += 1;
+        format!("this.output(`{}o{}{}`", &c[1], n, &c[3])
+    })
+    .into_owned()
 }
 
 /// Như trên, cho `@foreach`: khoá sai (`g['sets']` trùng tên state `sets`) làm PHP bọc vòng lặp trong `reactive`; Rust phát dạng spread `...this.__foreach(`.

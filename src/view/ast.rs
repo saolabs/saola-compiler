@@ -59,6 +59,16 @@ pub struct Element {
     /// `#inline`: coi phần tử là inline-level dù thẻ mặc định là khối (khi CSS đổi `display`).
     pub inline: bool,
     pub children: Vec<Node>,
+    /// `<textarea>`: nội dung là văn bản có nội suy, không có phần tử con. Bộ phát đưa nó vào tùy chọn `content` thay vì mảng con.
+    pub content: Option<Vec<Content>>,
+}
+
+/// Mảnh nội dung của `<textarea>`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Content {
+    /// Văn bản nguyên văn (còn entity), có thể chứa xuống dòng.
+    Text(String),
+    Echo { expr: Expr, escaped: bool },
 }
 
 /// `@click(setCount(count + 1))` → `name: "click"`, `handler` là các lệnh của handler.

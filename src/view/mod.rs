@@ -142,7 +142,18 @@ fn section_infos(view: &View, var_names: &[String], has_await: bool) -> Vec<Sect
             Node::Section { name, src, .. } => (name, src.contains('`'), src),
             _ => continue,
         };
-        let stripped = quoted.replace_all(src.as_bytes(), &b""[..]).into_owned();
+        // Biểu thức trong `{{ }}`, `{!! !!}` và thuộc tính `#if="…"` nằm NGOÀI nháy trong chuỗi cũ của PHP (vd `render: () => csrfToken`),
+        // dù trong nguồn chúng nằm giữa cặp nháy của thuộc tính: tách ra quét như mã; phần còn lại bỏ chuỗi nháy.
+        let code = crate::rx!(r#"(?-u)(?s)\{\{(.*?)\}\}|\{!!(.*?)!!\}|\s#(?:if|elseif|foreach|key|for|while)="([^"]*)""#);
+        let mut exprs: Vec<u8> = Vec::new();
+        for c in code.captures_iter(src.as_bytes()) {
+            let e = c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)).map(|m| m.as_bytes()).unwrap_or_default();
+            exprs.push(b'\n');
+            exprs.extend(quoted.replace_all(e, &b""[..]).iter());
+        }
+        let rest = code.replace_all(src.as_bytes(), &b" "[..]).into_owned();
+        let mut stripped = quoted.replace_all(&rest, &b""[..]).into_owned();
+        stripped.extend(exprs);
         let use_vars = var_names.iter().any(|v| {
             let q = regex::escape(v.trim_start_matches('$'));
             regex::bytes::Regex::new(&format!(r"(?-u)\b{q}\b")).expect("regex hợp lệ").is_match(&stripped)

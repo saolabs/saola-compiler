@@ -1,0 +1,4 @@
+@vars(v = 1)
+<template>
+    <textarea><b>{{ v }}</b></textarea>
+</template>

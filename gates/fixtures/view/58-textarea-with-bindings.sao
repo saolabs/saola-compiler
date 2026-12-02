@@ -1,0 +1,4 @@
+@vars(v = 'x', rows = 3)
+<template>
+    <textarea rows="{{ rows }}" id="t-{{ v }}" placeholder="Nhập" maxlength="10">{{ v }}</textarea>
+</template>
