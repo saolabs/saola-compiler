@@ -1,0 +1,8 @@
+@vars(v = 1)
+<template>
+    <form @submit.prevent(save())><button @click.stop(go(v))>x</button></form>
+    <div @drop.prevent(a()) @dragover.prevent.stop(b()) @click(c())>x</div>
+    <div @click.stop(a()) @click.prevent.stop(b()) @mouseenter(c())>x</div>
+    <div @onclick(a()) @CLICK.Prevent(b()) @click.passive.once(c())>x</div>
+    <div @scroll(a()) @pointerdown(b()) @keypress(c())>x</div>
+</template>

@@ -18,3 +18,4 @@ Cổng khẳng định đầu ra Rust == PHP sau `sed` (khác biệt chỉ đún
   Rust giữ biểu thức JS nguyên bản: `b.length`, `'n' + a`, `({})`.
 - `if-attr-trailing-content`: nội dung đứng NGAY SAU thẻ có `#if` trên cùng dòng (`<u #if="on">a</u>after`). PHP đặt `@endif` dính liền chữ phía sau và không tách dòng nên
   `@endifafter` trở thành VĂN BẢN trong nhánh (SSR ≠ CSR, lặng lẽ). Rust đóng nhánh trước rồi để `after` ở ngoài.
+- `computed-in-handler`: `@computed(double = …)` đọc qua `get$double()`. Trong tham số descriptor PHP phát `() => double` (định danh không tồn tại lúc chạy: ReferenceError khi bấm); trong handler biểu thức nó bọc nhầm `(event) => setDouble(console.log(double))` (không có setter của computed). Rust phát `() => get$double()` và `() => console.log(get$double())`.

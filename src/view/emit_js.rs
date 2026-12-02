@@ -287,7 +287,7 @@ impl<'a> Emitter<'a> {
     /// Tên state mà biểu thức đọc (đã sắp xếp, không trùng).
     fn state_vars(&self, e: &Expr, out: &mut BTreeSet<String>) {
         let mut visit = |name: &str| {
-            if self.symbols.get(name).is_some_and(|s| matches!(s.ty, SymbolType::State | SymbolType::Var)) {
+            if self.symbols.get(name).is_some_and(|s| matches!(s.ty, SymbolType::State | SymbolType::Var | SymbolType::Computed)) {
                 out.insert(name.to_string());
             }
         };
@@ -405,6 +405,25 @@ impl<'a> Emitter<'a> {
 
         if !el.events.is_empty() {
             parts.push(format!("events: {{ {} }}", self.events_js(&el.events)?));
+            let mut mods: Vec<(&str, Vec<&str>)> = Vec::new();
+            for ev in &el.events {
+                for m in &ev.modifiers {
+                    match mods.iter_mut().find(|(n, _)| *n == ev.name) {
+                        Some((_, l)) => {
+                            if !l.contains(&m.as_str()) {
+                                l.push(m);
+                            }
+                        }
+                        None => mods.push((&ev.name, vec![m])),
+                    }
+                }
+            }
+            if !mods.is_empty() {
+                // `jsonList` của PHP sắp xếp theo chữ cái
+                mods.iter_mut().for_each(|(_, l)| l.sort_unstable());
+                let items = mods.iter().map(|(n, l)| format!("{n}: [{}]", l.iter().map(|m| format!("\"{m}\"")).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join(", ");
+                parts.push(format!("eventModifiers: {{ {items} }}"));
+            }
         }
         if let Some(content) = &el.content {
             parts.push(self.textarea_content_js(content)?);

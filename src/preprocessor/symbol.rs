@@ -10,6 +10,8 @@ pub enum SymbolType {
     Func,
     LoopVar,
     Asset,
+    /// `@computed(tên = biểu_thức)`: đọc thành `get$tên()`; tính như state ở `stateKeys`.
+    Computed,
 }
 
 impl SymbolType {
@@ -23,6 +25,7 @@ impl SymbolType {
             Self::Func => "function",
             Self::LoopVar => "loop_var",
             Self::Asset => "asset",
+            Self::Computed => "computed",
         }
     }
 }

@@ -270,6 +270,9 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     for name in typed_var_names(&parts.declarations)? {
         table.add(&name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Var, "@vars"));
     }
+    for name in computed_names(&parts.declarations)? {
+        table.add(&name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Computed, "@computed"));
+    }
     let (blade, has_await) = strip_await(&parts.blade);
     let mut view = parse_view(&blade)?;
     if let Whitespace::Html(facts) = &ws {
@@ -278,7 +281,7 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     let ts = is_typescript(&parts.declarations);
     let mut var_names: Vec<String> = table
         .root_entries()
-        .filter(|(_, s)| matches!(s.ty, crate::preprocessor::SymbolType::Var | crate::preprocessor::SymbolType::State | crate::preprocessor::SymbolType::Setter))
+        .filter(|(_, s)| matches!(s.ty, crate::preprocessor::SymbolType::Var | crate::preprocessor::SymbolType::State | crate::preprocessor::SymbolType::Setter | crate::preprocessor::SymbolType::Computed))
         .map(|(n, _)| n.clone())
         .collect();
     var_names.sort();
@@ -321,6 +324,27 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
         sections,
     };
     Ok(Compiled { render, script: script_data, meta })
+}
+
+/// Tên khai báo bởi `@computed(tên[: kiểu] = biểu_thức)`. Phần biểu thức (giá trị được bộ nhớ đệm trong runtime) không đi vào `render()`.
+fn computed_names(declarations: &[String]) -> Result<Vec<String>, ViewError> {
+    use crate::support::extract_parens;
+    let mut names = Vec::new();
+    for d in declarations {
+        let kind = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
+        if kind != "computed" {
+            continue;
+        }
+        let inner = d.find('(').and_then(|o| extract_parens(d, o)).ok_or_else(|| ViewError::Structure(format!("khai báo `{d}` chưa đóng ngoặc")))?;
+        for entry in split_decl_entries(inner.trim()) {
+            let name: String = entry.trim().trim_start_matches('$').chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if name.is_empty() || !entry.contains('=') {
+                return Err(ViewError::Unsupported(format!("`@computed({entry})`: cần dạng `tên[: kiểu] = biểu_thức`")));
+            }
+            names.push(name);
+        }
+    }
+    Ok(names)
 }
 
 /// Khai báo có kiểu (`@vars(a: string = 'x')`, `@states(n: number = 0)`) đưa cả đầu ra sang TypeScript;
@@ -495,7 +519,7 @@ fn check_scope(parts: &SourceParts) -> Result<(), ViewError> {
     }
     for d in &parts.declarations {
         let name = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
-        if !matches!(name, "state" | "states" | "useState" | "vars" | "props" | "let" | "const") {
+        if !matches!(name, "state" | "states" | "useState" | "vars" | "props" | "let" | "const" | "computed") {
             return no(&format!("khai báo @{name} (đổi cách đọc biến, vd @computed → get$x())"));
         }
         usestate_pair(d)?; // kiểm cấu trúc sớm; việc đăng ký ký hiệu làm ở `compile_render`
@@ -587,7 +611,10 @@ mod tests {
 
     #[test]
     fn out_of_scope_features_are_rejected_not_miscompiled() {
-        assert!(unsupported("@states({ a: 1 })\n@computed(b = a * 2)\n<template><p>{{ b }}</p></template>").contains("@computed"));
+        // `@computed` đã hỗ trợ: đọc qua `get$b()` và tính như state ở `stateKeys`
+        let out = compile("@states({ a: 1 })\n@computed(b = a * 2)\n<template><p>{{ b }}</p></template>").unwrap();
+        assert!(out.contains("[\"b\"], (parentElement) => get$b()"), "{out}");
+        assert!(unsupported("@states({ a: 1 })\n@computed(b)\n<template><p>x</p></template>").contains("@computed"));
         assert!(unsupported("<template><p>x</p></template>\n<style scoped>p{}</style>").contains("<style>"));
         assert!(unsupported("<script>let a = 1;</script>\n<template><p>x</p></template>").contains("script"));
         assert!(compile("<script setup>\nfunction f(){}\n</script>\n<template><p>x</p></template>").is_ok());

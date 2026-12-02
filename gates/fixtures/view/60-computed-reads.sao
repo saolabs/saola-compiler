@@ -1,0 +1,15 @@
+@vars(a: number = 1, b: number = 2, items: any[] = [])
+@computed(total: number = a + b)
+@computed(count: number = items.length)
+<template>
+    <p>{{ total }}</p>
+    <b class="x-{{ total }}">{{ a }}</b>
+    <input value="{{ total }}">
+    @if(total > 2)
+        <i>grande</i>
+    @endif
+    <p #if="total > 5">z</p>
+    @foreach(items as it)
+        <li>{{ it }} / {{ count }}</li>
+    @endforeach
+</template>

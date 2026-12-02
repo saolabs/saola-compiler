@@ -147,6 +147,10 @@ impl<'a> Emitter<'a> {
         if matches!(e, Expr::Ident(n) if n == "$event") {
             return Ok("\"@EVENT\"".into());
         }
+        // `@computed`: PHP phát `() => tên` (định danh không tồn tại lúc chạy); đúng là hàm đọc `get$tên()` lúc bấm (view-divergent/computed-in-handler)
+        if matches!(e, Expr::Ident(n) if self.symbols.get(n).is_some_and(|s| s.ty == SymbolType::Computed)) {
+            return Ok(format!("() => {}", self.js_expr(e, true)));
+        }
         // object literal: PHP coi là biểu thức (có `:`) nên thành hàm `(event) => ({…})`; chỉ khác kiểu viết khoá/nháy
         if matches!(e, Expr::Object(_)) {
             return Ok(format!("({}) => {}", self.param("event"), arrow_body(&self.js_expr(e, true))));

@@ -76,6 +76,8 @@ pub enum Content {
 pub struct EventBinding {
     pub name: String,
     pub handler: Vec<Expr>,
+    /// `@submit.prevent(…)`: chỉ nhận `prevent`, `stop`, `self`, `once` (tên khác bị PHP bỏ qua lặng lẽ), theo thứ tự nguồn.
+    pub modifiers: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

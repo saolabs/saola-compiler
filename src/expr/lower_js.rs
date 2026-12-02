@@ -117,6 +117,8 @@ fn lower_ident(name: &str, cx: &LowerCtx) -> Expr {
                 args: vec![Expr::Str(format!("{}{}", cx.asset_prefix, s.asset_path.as_deref().unwrap_or(""))) ],
                 optional: false,
             },
+            // `@computed(total = …)`: giá trị đọc qua hàm `get$total()` (bộ nhớ đệm của runtime)
+            Some(s) if s.ty == SymbolType::Computed => Expr::Call { callee: Box::new(ident(&format!("get${name}"))), args: vec![], optional: false },
             _ => ident(name),
         },
     }

@@ -1,0 +1,6 @@
+@vars(a = 1)
+@computed(double = a * 2)
+<template>
+    <p @click(go(double))>x</p>
+    <p @click(console.log(double))>y</p>
+</template>

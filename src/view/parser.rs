@@ -720,6 +720,14 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
         if b[i] == b'@' {
             let name_end = attrs[i + 1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(attrs.len(), |e| i + 1 + e);
             let name = &attrs[i + 1..name_end];
+            // `.modifier` liền sau tên (`@submit.prevent(…)`)
+            let mut mods_end = name_end;
+            while attrs[mods_end..].starts_with('.') {
+                mods_end += 1 + attrs[mods_end + 1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(attrs.len() - mods_end - 1);
+            }
+            let modifiers: Vec<String> = attrs[name_end..mods_end].split('.').filter(|m| !m.is_empty()).map(|m| m.to_ascii_lowercase()).filter(|m| matches!(m.as_str(), "prevent" | "stop" | "self" | "once")).collect();
+            let has_dots = mods_end > name_end;
+            let name_end = mods_end;
             if name.is_empty() || !attrs[name_end..].starts_with('(') {
                 return Err(ViewError::Unsupported(format!("thuộc tính `{}` trên <{tag}>", &attrs[i..])));
             }
@@ -740,9 +748,11 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
             } else if let Some(prop) = bool_prop(name) {
                 let expr = parse_expr(inner.trim()).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
                 out.props.push(PropBinding { name: prop.to_string(), expr });
-            } else if matches!(name, "click" | "dblclick" | "change" | "input" | "submit" | "keyup" | "keydown" | "focus" | "blur") {
+            } else if let Some(event) = event_name(name) {
                 let handler = parse_handler_items(&inner).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
-                out.events.push(EventBinding { name: name.to_string(), handler });
+                out.events.push(EventBinding { name: event.to_string(), handler, modifiers });
+            } else if has_dots {
+                return Err(ViewError::Unsupported(format!("`@{name}` với modifier trên <{tag}> (không phải sự kiện)")));
             } else {
                 return Err(ViewError::Unsupported(format!("directive thuộc tính `@{name}` trên <{tag}>")));
             }
@@ -895,6 +905,21 @@ fn textarea_content(children: Vec<Node>) -> Option<Vec<Content>> {
             _ => None,
         })
         .collect()
+}
+
+/// `EVENT_NAMES` của `Ast/Parser.php`; PHP cũng nhận dạng `@onclick`.
+const EVENT_NAMES: &[&str] = &[
+    "click", "dblclick", "mousedown", "mouseup", "mouseover", "mouseout", "mousemove", "mouseenter", "mouseleave", "wheel", "keydown", "keyup",
+    "keypress", "input", "change", "submit", "reset", "invalid", "focus", "blur", "focusin", "focusout", "touchstart", "touchmove", "touchend",
+    "touchcancel", "dragstart", "drag", "dragend", "dragenter", "dragleave", "dragover", "drop", "scroll", "resize", "contextmenu", "copy", "cut",
+    "paste", "select", "load", "error", "abort", "animationstart", "animationend", "animationiteration", "transitionstart", "transitionend",
+    "transitionrun", "transitioncancel", "pointerdown", "pointerup", "pointermove", "pointerover", "pointerout", "pointerenter", "pointerleave",
+    "pointercancel",
+];
+
+fn event_name(directive: &str) -> Option<&'static str> {
+    let d = directive.to_ascii_lowercase();
+    EVENT_NAMES.iter().copied().find(|e| *e == d).or_else(|| d.strip_prefix("on").and_then(|r| EVENT_NAMES.iter().copied().find(|e| *e == r)))
 }
 
 /// `(@tên)(nội dung)phần_còn_lại` → `(nội dung, phần_còn_lại)`.
