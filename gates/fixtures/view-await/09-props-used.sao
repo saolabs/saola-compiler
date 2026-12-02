@@ -1,0 +1,5 @@
+@await
+@props(row)
+<template>
+    <p>{{ row['id'] }}</p>
+</template>

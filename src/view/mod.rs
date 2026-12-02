@@ -56,25 +56,97 @@ pub fn compile_render_with(parts: &SourceParts, asset_prefix: &str, ws: Whitespa
     compile_render_opts(parts, asset_prefix, ws, false)
 }
 
-/// Kết quả biên dịch một view: thân `render()` và ba mảnh từ `<script setup>`.
+/// Kết quả biên dịch một view: thân `render()`, ba mảnh từ `<script setup>` và siêu dữ liệu cấu hình.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ViewOutput {
     pub render: String,
     pub script: ScriptFragments,
+    pub meta: ViewMeta,
+}
+
+/// Cờ cấu hình và hàm `prerender()` (phần PHP ghép vào `__VIEW_CONFIG__` và `setup({…})`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ViewMeta {
+    pub has_await: bool,
+    pub has_prerender: bool,
+    /// Văn bản hàm `prerender`, từ `function() {` tới `}`; thụt lề do khung tệp quyết định nên không so ở đây.
+    pub prerender: String,
+}
+
+/// `MainCompiler::calculatePrerenderNeed` (chưa tính section dùng biến, chờ `@extends`): view có `@await` chỉ cần `prerender()` khi
+/// template DÙNG một biến `@vars/@props` (khớp theo từ trong toàn bộ mã, kể cả chữ thường trong văn xuôi) hoặc khai báo state/let/const
+/// nhắc tới tên đó. Không dùng biến nào thì không có gì để “chờ dữ liệu”, nên `prerender()` trả `null`.
+fn needs_prerender(has_await: bool, table: &SymbolTable, template: &str, declarations: &[String]) -> bool {
+    use crate::preprocessor::SymbolType;
+    if !has_await {
+        return false;
+    }
+    let names: Vec<&String> = table.root_entries().filter(|(_, s)| s.ty == SymbolType::Var).map(|(n, _)| n).collect();
+    let decl_re = crate::rx!(r"(?-u)(?i)@(?:vars|useState|state|states|let|const|props|computed)\s*\([^)]*\)");
+    let scan = decl_re.replace_all(template.as_bytes(), &b""[..]).into_owned();
+    let uses = names.iter().any(|n| {
+        let q = regex::escape(n.trim_start_matches('$'));
+        let word = regex::bytes::Regex::new(&format!(r"(?-u)\b{q}\b")).expect("regex hợp lệ");
+        word.is_match(&scan) // PHP có thêm nhánh `\$tên`; thừa vì `\b` đã khớp sau dấu `$`
+    });
+    let state_like: Vec<&String> = declarations
+        .iter()
+        .filter(|d| {
+            let k = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
+            matches!(k, "state" | "states" | "useState" | "let" | "const")
+        })
+        .collect();
+    let declares = names.iter().any(|n| state_like.iter().any(|d| d.contains(n.trim_start_matches('$'))));
+    uses || declares
+}
+
+/// `FunctionGenerators::generatePrerenderFunction` cho view không có `@extends`/section: `null` khi không `@await`,
+/// ngược lại khung “đang tải” (id luôn `pr-div-1`, port nguyên văn từ PHP).
+fn prerender_function(has_prerender: bool) -> String {
+    if !has_prerender {
+        return "function() {\n    return null;\n}".into();
+    }
+    [
+        "function() {",
+        "let parentElement = this.parentElement;",
+        "let parentReactive = null;",
+        "return this.wrapper((parentElement) => [",
+        "this.html('pr-div-1', 'div', parentElement, { classes: [{ type: 'static', value: 'data-preloader' }], attributes: [{ name: 'ref', value: __VIEW_ID__ }, { name: 'data-view-name', value: __VIEW_PATH__ }] }, (parentElement) => [",
+        "this.text(this.__text ? this.__text('loading') : 'Loading...')",
+        "])",
+        "]);",
+        "}",
+    ]
+    .join("\n")
+}
+
+/// Bỏ các dòng chỉ có `@await` (cờ, không sinh nút nào) và trả cờ. `@await` trong chú thích hay giữa dòng không bị đụng.
+fn strip_await(blade: &str) -> (String, bool) {
+    let mut found = false;
+    let kept: Vec<&str> = blade
+        .split('\n')
+        .filter(|l| {
+            let is = l.trim() == "@await";
+            found |= is;
+            !is
+        })
+        .collect();
+    (kept.join("\n"), found)
 }
 
 /// Như `compile_render` nhưng trả cả các mảnh script (import, thân constructor, `setUserDefinedConfig`).
 pub fn compile_view(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<ViewOutput, ViewError> {
-    let (render, data) = compile_render_data(parts, asset_prefix, ws, legacy_access_params)?;
+    let (render, data, has_await, has_prerender) = compile_render_data(parts, asset_prefix, ws, legacy_access_params)?;
     let script = data.fragments(&render);
-    Ok(ViewOutput { render, script })
+    let meta = ViewMeta { has_await, has_prerender, prerender: prerender_function(has_prerender) };
+    Ok(ViewOutput { render, script, meta })
 }
 
 fn compile_render_opts(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<String, ViewError> {
-    compile_render_data(parts, asset_prefix, ws, legacy_access_params).map(|(r, _)| r)
+    compile_render_data(parts, asset_prefix, ws, legacy_access_params).map(|(r, ..)| r)
 }
 
-fn compile_render_data(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<(String, ScriptData), ViewError> {
+fn compile_render_data(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<(String, ScriptData, bool, bool), ViewError> {
     check_scope(parts)?;
     let script_data = parse_scripts(&parts.cleaned_content)?;
     let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
@@ -97,14 +169,16 @@ fn compile_render_data(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, 
     for name in typed_var_names(&parts.declarations)? {
         table.add(&name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Var, "@vars"));
     }
-    let mut view = parse_view(&parts.blade)?;
+    let (blade, has_await) = strip_await(&parts.blade);
+    let mut view = parse_view(&blade)?;
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
     }
     // Tên method của view KHÔNG đưa vào bộ phát: PHP chỉ phân giải `this.view.<method>(…)` ở nhánh arrow viết tay (chưa hỗ trợ);
     // ở nhánh biểu thức → arrow nó để `go(1)` trần (đúng lúc chạy vì hàm nằm trong phạm vi constructor). Fixture view/53 khoá điều này.
     let render = render_body(&view, &table, asset_prefix, is_typescript(&parts.declarations), legacy_access_params)?;
-    Ok((render, script_data))
+    let has_prerender = needs_prerender(has_await, &table, &blade, &parts.declarations);
+    Ok((render, script_data, has_await, has_prerender))
 }
 
 /// Khai báo có kiểu (`@vars(a: string = 'x')`, `@states(n: number = 0)`) đưa cả đầu ra sang TypeScript;
@@ -416,7 +490,8 @@ mod tests {
 /// Dựng view đã (hoặc chưa) chuẩn hoá thành HTML tĩnh để kiểm bố cục. Cùng đường đi và kiểm phạm vi với `compile_render_with`.
 pub fn view_html(parts: &SourceParts, ws: Whitespace, branch: usize) -> Result<String, ViewError> {
     check_scope(parts)?;
-    let mut view = parse_view(&parts.blade)?;
+    let (blade, _has_await) = strip_await(&parts.blade);
+    let mut view = parse_view(&blade)?;
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
     }

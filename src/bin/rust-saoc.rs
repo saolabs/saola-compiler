@@ -13,6 +13,7 @@ fn main() {
         [cmd, file, rest @ ..] if cmd == "view-render" => view_render(file, rest, false),
         [cmd, file, rest @ ..] if cmd == "view-html" => view_render(file, rest, true),
         [cmd, file] if cmd == "view-script" => view_script(file),
+        [cmd, file] if cmd == "view-meta" => view_meta(file),
         [cmd, file] if cmd == "handler-diff" => handler_diff(file),
         [cmd] if cmd == "normalize-js" => {
             let mut s = String::new();
@@ -941,6 +942,26 @@ fn view_script(file: &str) {
         Ok(o) => {
             let keep = |s: &str| s.split('\n').filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n");
             println!("---IMPORTS---\n{}\n---BODY---\n{}\n---USER---\n{}", keep(&o.script.imports), keep(&o.script.body), keep(&o.script.user_defined));
+        }
+        Err(e) => {
+            println!("UNSUPPORTED: {e}");
+            std::process::exit(3);
+        }
+    }
+}
+
+/// Cờ cấu hình và `prerender()`; cùng khuôn với `tools/php_view_meta.php` (bỏ thụt lề và dòng trống).
+fn view_meta(file: &str) {
+    use saola_compiler::source::SourceSplitter;
+    use saola_compiler::view::{compile_view, Whitespace};
+    let text = std::fs::read_to_string(file).expect("đọc được tệp");
+    let parts = SourceSplitter::default().split(&text).expect("tách được");
+    match compile_view(&parts, "static/saola/web/assets/", Whitespace::Php, true) {
+        Ok(o) => {
+            println!("hasAwaitData: {}\nhasPrerender: {}\n---PRERENDER---", o.meta.has_await, o.meta.has_prerender);
+            for l in o.meta.prerender.split('\n').map(str::trim).filter(|l| !l.is_empty()) {
+                println!("{l}");
+            }
         }
         Err(e) => {
             println!("UNSUPPORTED: {e}");

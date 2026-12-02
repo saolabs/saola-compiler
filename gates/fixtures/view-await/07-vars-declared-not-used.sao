@@ -1,0 +1,5 @@
+@await
+@vars(n = 1, m = 2)
+<template>
+    <p>không dùng biến</p>
+</template>
