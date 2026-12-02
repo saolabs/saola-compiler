@@ -1,0 +1,10 @@
+@vars(n = 1)
+<template>
+    @extends(__layout__ + "public")
+    <p>bị bỏ</p>
+    {{ n }}
+    @block('content')
+        <b>k</b>
+    @endblock
+    đuôi
+</template>

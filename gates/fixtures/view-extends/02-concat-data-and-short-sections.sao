@@ -1,0 +1,10 @@
+@vars(page: string = 'a', n: number = 1)
+<template>
+    @extends(__base__ + 'layouts.shell', {page: page, side: true, label: 'x', list: [1, 'y']})
+    @section('meta:title', text('admin.title'))
+    @section('meta:count', n)
+    @block('content')
+        <h1>{{ page }}</h1>
+        <b>{{ n }}</b>
+    @endblock
+</template>

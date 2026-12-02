@@ -1,0 +1,8 @@
+@vars(n = 1)
+<template>
+    @extends(__layout__ + "public")
+    @block('heading')<h1 id="t">{{ n }}</h1>@endblock
+    @block('content')
+        <p>x</p>
+    @endblock
+</template>

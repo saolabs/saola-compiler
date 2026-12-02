@@ -950,7 +950,7 @@ fn view_script(file: &str) {
     }
 }
 
-/// Cờ cấu hình và `prerender()`; cùng khuôn với `tools/php_view_meta.php` (bỏ thụt lề và dòng trống).
+/// Cấu hình (`__VIEW_CONFIG__`, `superView`) và `prerender()`; cùng khuôn với `tools/php_view_meta.php` (bỏ thụt lề và dòng trống).
 fn view_meta(file: &str) {
     use saola_compiler::source::SourceSplitter;
     use saola_compiler::view::{compile_view, Whitespace};
@@ -958,7 +958,11 @@ fn view_meta(file: &str) {
     let parts = SourceSplitter::default().split(&text).expect("tách được");
     match compile_view(&parts, "static/saola/web/assets/", Whitespace::Php, true) {
         Ok(o) => {
-            println!("hasAwaitData: {}\nhasPrerender: {}\n---PRERENDER---", o.meta.has_await, o.meta.has_prerender);
+            println!("---CONFIG---");
+            for l in o.meta.config_lines() {
+                println!("{l}");
+            }
+            println!("superView: {}\n---PRERENDER---", o.meta.super_view);
             for l in o.meta.prerender.split('\n').map(str::trim).filter(|l| !l.is_empty()) {
                 println!("{l}");
             }

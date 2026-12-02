@@ -3,7 +3,7 @@
 
 use super::ast::*;
 use super::parser::ViewError;
-use crate::expr::{lower, print, Expr, LowerCtx, ObjectEntry, TemplatePart};
+use crate::expr::{lower, print, Expr, LowerCtx, ObjectEntry, ObjectKey, TemplatePart};
 use super::memo::foreach_memo_mode;
 use crate::hydration::{hash, HydrateIdGenerator, IdMode};
 use crate::preprocessor::{SymbolTable, SymbolType};
@@ -31,22 +31,88 @@ pub(super) struct Emitter<'a> {
 /// Thân `render()` ở dạng CUỐI CÙNG (đã thụt lề như khi PHP nhúng vào khung): từ `let parentElement…`
 /// đến `]);`, mỗi dòng cách nhau `\n`, không có `\n` cuối.
 pub fn render_body(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool) -> R<String> {
-    render_body_with(view, symbols, asset_prefix, typescript, legacy_access_params, HashSet::new())
+    render_body_with(view, symbols, asset_prefix, typescript, legacy_access_params, HashSet::new(), &HashSet::new())
 }
 
-/// Như `render_body`; `user_methods` là tên method của view (hàm cấp ngoài cùng của `<script setup>`, method của `export default`).
-pub fn render_body_with(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>) -> R<String> {
+/// Như `render_body`; `user_methods` là tên method của view (hàm cấp ngoài cùng của `<script setup>`, method của `export default`);
+/// `pre` là tên section của view kế thừa mà `render()` bỏ ra vì chúng được phát ở `prerender()`.
+pub fn render_body_with(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>, pre: &HashSet<String>) -> R<String> {
+    render_inner(view, symbols, asset_prefix, typescript, legacy_access_params, user_methods, pre, false, false)
+}
+
+/// Phần TĨNH của view kế thừa mà `render()` bỏ ra khi trang có `@await`: các section trong `pre` cùng lời gọi `extendView`, ở dạng thô
+/// (chưa thụt lề). Đây là thân của `prerender()`; sinh bằng một bộ phát MỚI nên id và hằng `__scN` đánh số lại từ đầu.
+pub fn prerender_static_body(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, pre: &HashSet<String>) -> R<String> {
+    render_inner(view, symbols, asset_prefix, typescript, legacy_access_params, HashSet::new(), pre, true, true)
+}
+
+/// `pre`: tên section bị `render()` loại (khi `only_pre = false`) hoặc là thứ duy nhất được phát (khi `only_pre = true`). `raw`: không thụt lề.
+#[allow(clippy::too_many_arguments)]
+fn render_inner(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>, pre: &HashSet<String>, only_pre: bool, raw: bool) -> R<String> {
     let mut e = Emitter { loop_scopes: vec![], legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods, asset_prefix, hoisted: vec![], ts: typescript };
-    let children = e.children_list(&view.children, "    ")?;
-    let arrow = e.arrow_parent();
+    let mut body: Vec<String> = Vec::new();
+    if let Some(ext) = &view.extends {
+        // View kế thừa layout: chỉ `@block/@section` ở gốc được phát (theo thứ tự nguồn); mọi thứ khác ở gốc bị bỏ, như PHP.
+        for n in &view.children {
+            let wanted = |name: &str| pre.contains(name) == only_pre;
+            match n {
+                Node::Block { name, children, .. } if wanted(name) => body.push(e.block(name, children)?),
+                Node::Section { name, value, .. } if wanted(name) => body.push(e.section(name, value)),
+                Node::LongSection { name, children, .. } if wanted(name) => body.push(e.long_section(name, children)?),
+                _ => {}
+            }
+        }
+        body.extend(e.extends_lines(ext));
+    } else {
+        let children = e.children_list(&view.children, "    ")?;
+        body.push(format!("return this.wrapper({} [", e.arrow_parent()));
+        body.push(children);
+        body.push("]);".into());
+    }
     let mut lines: Vec<String> = vec!["let parentElement = this.parentElement;".into(), "let parentReactive = null;".into()];
     for (opts, name) in &e.hoisted {
         lines.push(format!("const {name} = {opts};"));
     }
-    lines.push(format!("return this.wrapper({arrow} ["));
-    lines.push(children);
-    lines.push("]);".into());
-    Ok(reindent(&lines.join("\n")))
+    lines.extend(body);
+    let text = lines.join("\n");
+    Ok(if raw { text } else { reindent(&text) })
+}
+
+/// Giá trị chỉ gồm literal (chuỗi, số, bool, null, mảng/object của chúng) → JSON `, ` / `: ` như `json_encode` của PHP
+/// (chuỗi nháy kép, khoá object có nháy). `None` nếu có thành phần động; khi đó dùng đường biểu thức thường.
+fn json_literal(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Null => Some("null".into()),
+        Expr::Bool(b) => Some(b.to_string()),
+        Expr::Num(n) => Some(n.clone()),
+        Expr::Str(s) => Some(serde_json::to_string(s).ok()?),
+        Expr::Array(items) => Some(format!("[{}]", items.iter().map(json_literal).collect::<Option<Vec<_>>>()?.join(", "))),
+        Expr::Object(entries) => {
+            let mut out = Vec::new();
+            for entry in entries {
+                match entry {
+                    ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) => out.push(format!("{}: {}", serde_json::to_string(k).ok()?, json_literal(v)?)),
+                    _ => return None,
+                }
+            }
+            Some(format!("{{{}}}", out.join(", ")))
+        }
+        _ => None,
+    }
+}
+
+/// Biểu thức tên layout: chuỗi thuần → `__layout__ + 'x'`; nối `+` → template literal bọc cả biểu thức như PHP.
+pub fn layout_expr(layout: &Layout) -> String {
+    match layout {
+        Layout::Literal(v) => format!("__layout__ + '{v}'"),
+        Layout::Concat(pieces) => format!("`${{{}}}`", pieces.join("+")),
+    }
+}
+
+/// Hai dòng `this.superViewPath = …; return this.extendView(…)` của view kế thừa (thân `prerender()` khi trang `@await` không có section tĩnh).
+pub fn extends_lines(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool) -> Option<[String; 2]> {
+    let e = Emitter { loop_scopes: vec![], legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), asset_prefix, hoisted: vec![], ts: typescript };
+    view.extends.as_ref().map(|x| e.extends_lines(x))
 }
 
 /// Cách PHP nhúng thân render vào khung: dòng không rỗng có thụt lề `raw` → `12 + max(0, raw - 4)`.
@@ -97,6 +163,65 @@ impl<'a> Emitter<'a> {
             Node::If(block) => self.if_block(block, indent),
             Node::Foreach(f) => self.foreach_block(f, indent),
             Node::Include(i) => Ok(self.include(i, indent)),
+            Node::Block { name, .. } | Node::LongSection { name, .. } | Node::Section { name, .. } => {
+                Err(ViewError::Unsupported(format!("@block/@section('{name}') chỉ có nghĩa ở gốc của view có @extends (PHP báo lỗi hoặc phát JS hỏng)")))
+            }
+        }
+    }
+
+    /// Hai dòng cuối của `render()` (và của `prerender()` khi không có phần tĩnh) của view kế thừa.
+    fn extends_lines(&self, ext: &Extends) -> [String; 2] {
+        let data = ext.data.iter().map(|(k, v)| format!("{}: {}", json_key(k), json_literal(v).unwrap_or_else(|| self.js_expr(v, false)))).collect::<Vec<_>>().join(", ");
+        [format!("this.superViewPath = {};", layout_expr(&ext.layout)), format!("return this.extendView(this.superViewPath, {{{data}}});")]
+    }
+
+    /// `@block('tên')`: câu lệnh đăng ký nội dung cho vùng của layout; id hydrate bên trong có tiền tố `s<tên>-`.
+    fn block(&mut self, name: &str, children: &[Node]) -> R<String> {
+        self.ids.push_block(name);
+        let list = self.children_list(children, "    ")?;
+        self.ids.pop_scope();
+        Ok(format!("this.block('block-{name}', '{name}', {} [\n{list}\n]);", self.arrow_parent()))
+    }
+
+    /// `@section('tên', giá_trị)`.
+    fn section(&mut self, name: &str, value: &Expr) -> String {
+        let mut keys = BTreeSet::new();
+        self.state_vars(value, &mut keys);
+        format!("this.section('{name}', {{ type: '{}', contentType: 'text', stateKeys: {} }}, () => {});", if keys.is_empty() { "static" } else { "reactive" }, Self::json_list(&keys), self.js_expr(value, false))
+    }
+
+    /// `@section('tên') … @endsection`: như block nhưng KHÔNG đổi tiền tố id.
+    fn long_section(&mut self, name: &str, children: &[Node]) -> R<String> {
+        let mut keys = BTreeSet::new();
+        self.collect_state(children, &mut keys);
+        let list = self.children_list(children, "    ")?;
+        Ok(format!("this.section('{name}', {{ type: '{}', contentType: 'html', stateKeys: {} }}, {} [\n{list}\n]);", if keys.is_empty() { "static" } else { "reactive" }, Self::json_list(&keys), self.arrow_parent()))
+    }
+
+    /// `collectStateVariables` của PHP: hợp `stateVars` của các nút có thuộc tính đó (echo, `@if`, `@foreach`, `@include`, section) đi xuống mọi con.
+    /// Thuộc tính phần tử (`class`, `attr`, sự kiện) KHÔNG tính.
+    fn collect_state(&self, nodes: &[Node], out: &mut BTreeSet<String>) {
+        for n in nodes {
+            match n {
+                Node::Echo { expr, .. } => self.state_vars(expr, out),
+                Node::If(b) => {
+                    for (cond, body) in &b.branches {
+                        if let Some(c) = cond {
+                            self.state_vars(c, out);
+                        }
+                        self.collect_state(body, out);
+                    }
+                }
+                Node::Foreach(f) => {
+                    self.state_vars(&f.source, out);
+                    self.collect_state(&f.children, out);
+                }
+                Node::Include(i) => i.data.iter().for_each(|(_, v)| self.state_vars(v, out)),
+                Node::Element(e) => self.collect_state(&e.children, out),
+                Node::Block { children, .. } | Node::LongSection { children, .. } => self.collect_state(children, out),
+                Node::Section { value, .. } => self.state_vars(value, out),
+                Node::Text(_) => {}
+            }
         }
     }
 

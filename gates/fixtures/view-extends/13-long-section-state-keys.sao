@@ -1,0 +1,13 @@
+@vars(n = 1, m = 2, flag = true)
+<template>
+    @extends(__layout__ + "public")
+    @section('side')
+        <i title="{{ n }}" @click(go(m))>x</i>
+        @if(flag)
+            <b>{{ m }}</b>
+        @endif
+    @endsection
+    @block('content')
+        <p>x</p>
+    @endblock
+</template>

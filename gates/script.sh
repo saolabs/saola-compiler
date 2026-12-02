@@ -20,7 +20,7 @@ check() { # $1 tệp, $2 = fixture|real
   printf '%s\n' "$(php "$HERE/../tools/php_view_meta.php" "$ROOT" "$1" 2>/dev/null)" >> "$tmp.php"
   if diff -q "$tmp.rs" "$tmp.php" >/dev/null; then ok=$((ok+1)); [ "$2" = real ] && real=$((real+1)); else echo "❌ view-script: $(basename "$1") lệch PHP"; diff "$tmp.rs" "$tmp.php" | head -8; bad=$((bad+1)); fi
 }
-for f in "$HERE"/fixtures/view-script/*.sao "$HERE"/fixtures/view-await/*.sao; do check "$f" fixture; done
+for f in "$HERE"/fixtures/view-script/*.sao "$HERE"/fixtures/view-await/*.sao "$HERE"/fixtures/view-extends/*.sao; do check "$f" fixture; done
 for r in vn360plus lamson.ai saola; do
   [ -d "$ROOT/$r/resources" ] || continue
   while IFS= read -r f; do grep -q '<script' "$f" && check "$f" real; done < <(find "$ROOT/$r" -name '*.sao' -not -path '*/node_modules/*' -not -path '*/vendor/*')

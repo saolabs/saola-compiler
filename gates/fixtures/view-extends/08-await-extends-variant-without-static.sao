@@ -1,0 +1,8 @@
+@await
+@vars(page: string = 'a')
+<template>
+    @extends(__layout__ + "public", {page: page})
+    @block('content')
+        <h1>{{ page }}</h1>
+    @endblock
+</template>

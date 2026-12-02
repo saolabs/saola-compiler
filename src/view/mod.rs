@@ -24,7 +24,7 @@ pub use ast::*;
 pub use condense::{condense, CondenseReport};
 pub use css::CssFacts;
 pub use html::to_html;
-pub use emit_js::{render_body, render_body_with};
+pub use emit_js::{extends_lines, layout_expr, prerender_static_body, render_body, render_body_with};
 pub use script::{parse_scripts, ScriptData, ScriptFragments};
 pub use parser::{parse_view, ViewError};
 
@@ -64,19 +64,103 @@ pub struct ViewOutput {
     pub meta: ViewMeta,
 }
 
-/// Cờ cấu hình và hàm `prerender()` (phần PHP ghép vào `__VIEW_CONFIG__` và `setup({…})`).
+/// Cấu hình của view (phần PHP ghép vào `__VIEW_CONFIG__` và `setup({…})`) cùng hàm `prerender()`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ViewMeta {
     pub has_await: bool,
     pub has_prerender: bool,
     /// Văn bản hàm `prerender`, từ `function() {` tới `}`; thụt lề do khung tệp quyết định nên không so ở đây.
     pub prerender: String,
+    pub has_super_view: bool,
+    /// Giá trị của `superView:` trong `setup({…})` (`null` khi không kế thừa).
+    pub super_view: String,
+    pub uses_vars: bool,
+    /// Section/block theo thứ tự nguồn, đã gộp trùng tên (`TemplateAnalyzer::analyzeSectionsInfo`).
+    pub sections: Vec<SectionInfo>,
+    /// Có ít nhất một `@block`/`@section` (kể cả trùng tên).
+    pub has_sections: bool,
+    pub render_long_sections: Vec<String>,
+    pub prerender_sections: Vec<String>,
 }
 
-/// `MainCompiler::calculatePrerenderNeed` (chưa tính section dùng biến, chờ `@extends`): view có `@await` chỉ cần `prerender()` khi
-/// template DÙNG một biến `@vars/@props` (khớp theo từ trong toàn bộ mã, kể cả chữ thường trong văn xuôi) hoặc khai báo state/let/const
-/// nhắc tới tên đó. Không dùng biến nào thì không có gì để “chờ dữ liệu”, nên `prerender()` trả `null`.
-fn needs_prerender(has_await: bool, table: &SymbolTable, template: &str, declarations: &[String]) -> bool {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionInfo {
+    pub name: String,
+    /// `long`: nội dung HTML (block, section nhiều dòng); `short`: giá trị chuỗi.
+    pub long: bool,
+    /// Có dùng biến `@vars`/state (khớp theo từ, sau khi bỏ chuỗi nháy).
+    pub use_vars: bool,
+    /// `use_vars` và view có `@await`: client hiện khung chờ cho section này.
+    pub preloader: bool,
+}
+
+impl ViewMeta {
+    /// Các dòng của `__VIEW_CONFIG__` như PHP in ra, đã bỏ thụt lề (dùng so với PHP).
+    pub fn config_lines(&self) -> Vec<String> {
+        let b = |v: bool| if v { "true" } else { "false" };
+        let list = |v: &[String]| format!("[{}]", v.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(","));
+        let mut out = vec![format!("hasSuperView: {},", b(self.has_super_view)), "viewType: 'view',".into()];
+        if self.sections.is_empty() {
+            out.push("sections: {},".into());
+        } else {
+            out.push("sections: {".into());
+            for (i, s) in self.sections.iter().enumerate() {
+                out.push(format!("\"{}\":{{", s.name));
+                out.push(format!("\"type\":\"{}\",", if s.long { "long" } else { "short" }));
+                out.push(format!("\"preloader\":{},", b(s.preloader)));
+                out.push(format!("\"useVars\":{},", b(s.use_vars)));
+                out.push("\"script\":{}".into());
+                out.push(if i + 1 < self.sections.len() { "},".into() } else { "}".into() });
+            }
+            out.push("},".into());
+        }
+        out.extend([
+            "wrapperConfig: { enable: false, tag: null, subscribe: true, attributes: {} },".to_string(),
+            format!("hasAwaitData: {},", b(self.has_await)),
+            "hasFetchData: false,".into(),
+            format!("usesVars: {},", b(self.uses_vars)),
+            format!("hasSections: {},", b(self.has_sections)),
+            format!("hasSectionPreload: {},", b(self.sections.iter().any(|s| s.preloader))),
+            format!("hasPrerender: {},", b(self.has_prerender)),
+            format!("renderLongSections: {},", list(&self.render_long_sections)),
+            "renderSections: [],".into(),
+            format!("prerenderSections: {}", list(&self.prerender_sections)),
+        ]);
+        out
+    }
+}
+
+/// `TemplateAnalyzer::analyzeSectionsInfo`: một mục cho mỗi tên (mục có `useVars` thay mục không có), theo thứ tự xuất hiện đầu tiên.
+/// PHP quét chuỗi JS “cũ” của từng section; ở đây quét văn bản nguồn của section (bỏ chuỗi nháy), cùng quy tắc từ-nguyên.
+fn section_infos(view: &View, var_names: &[String], has_await: bool) -> Vec<SectionInfo> {
+    let quoted = crate::rx!(r#"(?-u)'[^']*'|"[^"]*""#);
+    let mut out: Vec<SectionInfo> = Vec::new();
+    for n in &view.children {
+        let (name, long, src) = match n {
+            Node::Block { name, src, registered: true, .. } | Node::LongSection { name, src, registered: true, .. } => (name, true, src),
+            Node::Block { .. } | Node::LongSection { .. } => continue,
+            Node::Section { name, src, .. } => (name, src.contains('`'), src),
+            _ => continue,
+        };
+        let stripped = quoted.replace_all(src.as_bytes(), &b""[..]).into_owned();
+        let use_vars = var_names.iter().any(|v| {
+            let q = regex::escape(v.trim_start_matches('$'));
+            regex::bytes::Regex::new(&format!(r"(?-u)\b{q}\b")).expect("regex hợp lệ").is_match(&stripped)
+        });
+        let info = SectionInfo { name: name.clone(), long, use_vars, preloader: use_vars && has_await };
+        match out.iter_mut().find(|s| &s.name == name) {
+            None => out.push(info),
+            Some(prev) if info.use_vars && !prev.use_vars => *prev = info,
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+/// `MainCompiler::calculatePrerenderNeed`: view có `@await` chỉ cần `prerender()` khi template DÙNG một biến `@vars/@props` (khớp theo từ trong
+/// toàn bộ mã, kể cả chữ thường trong văn xuôi), hoặc khai báo state/let/const nhắc tới tên đó, hoặc một section dùng biến.
+/// Không dùng biến nào thì không có gì để “chờ dữ liệu”, nên `prerender()` trả `null`.
+fn needs_prerender(has_await: bool, table: &SymbolTable, template: &str, declarations: &[String], section_uses_vars: bool) -> bool {
     use crate::preprocessor::SymbolType;
     if !has_await {
         return false;
@@ -97,7 +181,7 @@ fn needs_prerender(has_await: bool, table: &SymbolTable, template: &str, declara
         })
         .collect();
     let declares = names.iter().any(|n| state_like.iter().any(|d| d.contains(n.trim_start_matches('$'))));
-    uses || declares
+    uses || declares || section_uses_vars
 }
 
 /// `FunctionGenerators::generatePrerenderFunction` cho view không có `@extends`/section: `null` khi không `@await`,
@@ -134,19 +218,25 @@ fn strip_await(blade: &str) -> (String, bool) {
     (kept.join("\n"), found)
 }
 
-/// Như `compile_render` nhưng trả cả các mảnh script (import, thân constructor, `setUserDefinedConfig`).
+/// Như `compile_render` nhưng trả cả các mảnh script (import, thân constructor, `setUserDefinedConfig`) và cấu hình.
 pub fn compile_view(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<ViewOutput, ViewError> {
-    let (render, data, has_await, has_prerender) = compile_render_data(parts, asset_prefix, ws, legacy_access_params)?;
-    let script = data.fragments(&render);
-    let meta = ViewMeta { has_await, has_prerender, prerender: prerender_function(has_prerender) };
-    Ok(ViewOutput { render, script, meta })
+    let c = compile_all(parts, asset_prefix, ws, legacy_access_params)?;
+    // PHP chọn hàm đưa vào `setUserDefinedConfig` bằng cách soi render + prerender (+ cấu hình setup)
+    let script = c.script.fragments(&format!("{}\n{}", c.render, c.meta.prerender));
+    Ok(ViewOutput { render: c.render, script, meta: c.meta })
 }
 
 fn compile_render_opts(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<String, ViewError> {
-    compile_render_data(parts, asset_prefix, ws, legacy_access_params).map(|(r, ..)| r)
+    compile_all(parts, asset_prefix, ws, legacy_access_params).map(|c| c.render)
 }
 
-fn compile_render_data(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<(String, ScriptData, bool, bool), ViewError> {
+struct Compiled {
+    render: String,
+    script: ScriptData,
+    meta: ViewMeta,
+}
+
+fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<Compiled, ViewError> {
     check_scope(parts)?;
     let script_data = parse_scripts(&parts.cleaned_content)?;
     let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
@@ -174,11 +264,52 @@ fn compile_render_data(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, 
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
     }
+    let ts = is_typescript(&parts.declarations);
+    let mut var_names: Vec<String> = table
+        .root_entries()
+        .filter(|(_, s)| matches!(s.ty, crate::preprocessor::SymbolType::Var | crate::preprocessor::SymbolType::State | crate::preprocessor::SymbolType::Setter))
+        .map(|(n, _)| n.clone())
+        .collect();
+    var_names.sort();
+    let sections = section_infos(&view, &var_names, has_await);
+    let has_prerender = needs_prerender(has_await, &table, &blade, &parts.declarations, sections.iter().any(|s| s.use_vars));
+    let has_extends = view.extends.is_some();
+    // Với `@await`, section tĩnh (không dùng biến) chuyển từ `render()` sang `prerender()`: trang hiện nội dung ngay khi chờ dữ liệu.
+    let pre: std::collections::HashSet<String> = if has_prerender && has_await { sections.iter().filter(|s| !s.use_vars).map(|s| s.name.clone()).collect() } else { Default::default() };
     // Tên method của view KHÔNG đưa vào bộ phát: PHP chỉ phân giải `this.view.<method>(…)` ở nhánh arrow viết tay (chưa hỗ trợ);
     // ở nhánh biểu thức → arrow nó để `go(1)` trần (đúng lúc chạy vì hàm nằm trong phạm vi constructor). Fixture view/53 khoá điều này.
-    let render = render_body(&view, &table, asset_prefix, is_typescript(&parts.declarations), legacy_access_params)?;
-    let has_prerender = needs_prerender(has_await, &table, &blade, &parts.declarations);
-    Ok((render, script_data, has_await, has_prerender))
+    let render = render_body_with(&view, &table, asset_prefix, ts, legacy_access_params, Default::default(), &pre)?;
+    let prerender = if !has_prerender {
+        prerender_function(false)
+    } else if has_extends && !pre.is_empty() {
+        let body = prerender_static_body(&view, &table, asset_prefix, ts, legacy_access_params, &pre)?;
+        let lines: Vec<String> = body.split('\n').map(|l| if l.trim().is_empty() { String::new() } else { format!("    {l}") }).collect();
+        format!("function() {{\n{}\n}}", lines.join("\n"))
+    } else if let Some([a, b]) = extends_lines(&view, &table, asset_prefix, ts) {
+        format!("function() {{\n    {a}\n    {b}\n}}")
+    } else {
+        prerender_function(true)
+    };
+    let super_view = match view.extends.as_ref().map(|e| &e.layout) {
+        None => "null".to_string(),
+        Some(Layout::Literal(v)) => format!("'{v}'"),
+        Some(l) => layout_expr(l),
+    };
+    let long = |s: &SectionInfo| s.long && !(has_prerender && has_await && !s.use_vars);
+    let meta = ViewMeta {
+        has_await,
+        has_prerender,
+        prerender,
+        has_super_view: has_extends,
+        super_view,
+        uses_vars: table.root_entries().any(|(_, s)| s.ty == crate::preprocessor::SymbolType::Var),
+        has_sections: !sections.is_empty(),
+        render_long_sections: sections.iter().filter(|s| long(s)).map(|s| s.name.clone()).collect(),
+        // section đi qua `prerender()` khi trang `@await` có `prerender`: tất cả (tĩnh thì vẽ sẵn, động thì hiện khung chờ)
+        prerender_sections: if has_prerender { sections.iter().filter(|s| has_await || s.preloader).map(|s| s.name.clone()).collect() } else { Vec::new() },
+        sections,
+    };
+    Ok(Compiled { render, script: script_data, meta })
 }
 
 /// Khai báo có kiểu (`@vars(a: string = 'x')`, `@states(n: number = 0)`) đưa cả đầu ra sang TypeScript;

@@ -107,6 +107,7 @@ fn has_include(nodes: &[Node]) -> bool {
         Node::Element(e) => has_include(&e.children),
         Node::If(b) => b.branches.iter().any(|(_, c)| has_include(c)),
         Node::Foreach(f) => has_include(&f.children),
+        Node::Block { children, .. } | Node::LongSection { children, .. } => has_include(children),
         _ => false,
     })
 }
@@ -119,7 +120,8 @@ fn count_text(nodes: &[Node]) -> usize {
             Node::Element(e) => count_text(&e.children),
             Node::If(b) => b.branches.iter().map(|(_, c)| count_text(c)).sum(),
             Node::Foreach(f) => count_text(&f.children),
-            Node::Echo { .. } | Node::Include(_) => 0,
+            Node::Block { children, .. } | Node::LongSection { children, .. } => count_text(children),
+            Node::Echo { .. } | Node::Include(_) | Node::Section { .. } => 0,
         })
         .sum()
 }
@@ -163,6 +165,9 @@ fn children(nodes: Vec<Node>, parent_block: bool, preserve: bool, facts: &CssFac
                 f.children = children(std::mem::take(&mut f.children), parent_block, preserve, facts);
                 Node::Foreach(f)
             }
+            // vùng của layout: nội dung đứng giữa khối nên coi cha là khối
+            Node::Block { name, children: c, src, registered } => Node::Block { name, children: children(c, true, false, facts), src, registered },
+            Node::LongSection { name, children: c, src, registered } => Node::LongSection { name, children: children(c, true, false, facts), src, registered },
             other => other,
         };
         match (merged.last_mut(), n) {

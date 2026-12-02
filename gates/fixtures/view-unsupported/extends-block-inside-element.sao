@@ -1,0 +1,9 @@
+@vars(n = 1)
+<template>
+    @extends('l')
+    <div>
+        @block('a')
+            <p>x</p>
+        @endblock
+    </div>
+</template>

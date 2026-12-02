@@ -9,10 +9,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$HERE/../.."
 BIN="$HERE/../target/debug/rust-saoc"
 vr_ok=0; vr_skip=0; vr_bad=0
-for f in "$HERE"/fixtures/view/*.sao "$ROOT"/compiler/examples/src/*.sao; do
+for f in "$HERE"/fixtures/view/*.sao "$HERE"/fixtures/view-extends/*.sao "$ROOT"/compiler/examples/src/*.sao; do
   out="$("$BIN" view-render "$f" --legacy-access-params)"; rc=$?
   if [ "$rc" = "3" ]; then
-    case "$f" in */fixtures/view/*) echo "❌ view-render: fixture $(basename "$f") không được hỗ trợ: $out"; vr_bad=$((vr_bad+1));; *) vr_skip=$((vr_skip+1));; esac
+    case "$f" in */fixtures/view/*|*/fixtures/view-extends/*) echo "❌ view-render: fixture $(basename "$f") không được hỗ trợ: $out"; vr_bad=$((vr_bad+1));; *) vr_skip=$((vr_skip+1));; esac
     continue
   fi
   if [ "$out" = "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f")" ]; then

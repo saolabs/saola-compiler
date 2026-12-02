@@ -3,6 +3,23 @@ use crate::expr::{Expr, TemplatePart};
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub children: Vec<Node>,
+    /// `@extends(layout[, {dữ liệu}])`. Khi có, chỉ `@block/@section` ở gốc được phát; mọi thứ khác ở gốc bị bỏ (như PHP).
+    pub extends: Option<Extends>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Extends {
+    pub layout: Layout,
+    /// Cặp `khoá: giá trị` của object dữ liệu truyền cho layout.
+    pub data: Vec<(String, Expr)>,
+}
+
+/// Tên layout. `Literal('layouts.x')` → `__layout__ + 'layouts.x'`; `Concat` là chuỗi nối `+` của định danh và chuỗi (vd `__base__ + 'layouts.shell'`),
+/// giữ nguyên chữ viết của từng mảnh như PHP.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Layout {
+    Literal(String),
+    Concat(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +31,12 @@ pub enum Node {
     If(IfBlock),
     Foreach(Foreach),
     Include(Include),
+    /// `@block('tên') … @endblock` ở gốc của view có `@extends`: nội dung điền vào vùng của layout. Id hydrate bên trong có tiền tố `s<tên>-`.
+    Block { name: String, children: Vec<Node>, src: String, registered: bool },
+    /// `@section('tên', biểu_thức)`: giá trị ngắn (meta title…).
+    Section { name: String, value: Expr, src: String },
+    /// `@section('tên') … @endsection`: section nhiều dòng (HTML); khác `Block` ở chỗ không đổi tiền tố id.
+    LongSection { name: String, children: Vec<Node>, src: String, registered: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]

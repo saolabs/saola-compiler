@@ -1,0 +1,15 @@
+@vars(items: any[] = [], flag: boolean = false)
+<template>
+    @extends(__layout__ + "public")
+    @block('content')
+        @if(flag)
+            <p class="a">có</p>
+        @else
+            <p>không</p>
+        @endif
+        @foreach(items as item)
+            <li>{{ item['name'] }}</li>
+        @endforeach
+        @include('parts.card', {data: items})
+    @endblock
+</template>

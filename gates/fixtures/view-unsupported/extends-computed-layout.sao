@@ -1,0 +1,7 @@
+@vars(n = 1)
+<template>
+    @extends(pick(n))
+    @block('a')
+        <p>x</p>
+    @endblock
+</template>

@@ -1,0 +1,5 @@
+@vars(n = 1)
+<template>
+    @section('meta:title', 'a')
+    <p>{{ n }}</p>
+</template>

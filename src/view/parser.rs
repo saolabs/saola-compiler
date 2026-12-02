@@ -34,9 +34,14 @@ enum Frame {
     Elem { tag: String, void: bool, attrs: Attrs, children: Vec<Node> },
     If(Vec<(Option<Expr>, Vec<Node>)>),
     Foreach { source: Expr, item: String, key: Option<Expr>, children: Vec<Node> },
+    Block { name: String, children: Vec<Node>, src: String },
+    LongSection { name: String, children: Vec<Node>, src: String },
 }
 
 struct P {
+    extends: Option<Extends>,
+    /// đang đóng `@block` viết cùng dòng với nội dung (`@endblock` không đứng đầu dòng)
+    inline_close: bool,
     stack: Vec<Frame>,
     /// dòng hiện tại đã được thêm xuống dòng (vào TRONG vòng lặp `#foreach` vừa đóng ở cuối dòng)
     newline_done: bool,
@@ -47,7 +52,7 @@ struct P {
 }
 
 pub fn parse_view(template: &str) -> R<View> {
-    let mut p = P { stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false };
+    let mut p = P { extends: None, inline_close: false, stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false };
     // Phần rìa (dòng trống đầu/cuối do cắt @states, <template>) không thuộc nội dung.
     // mặt chữ Jinja: hạ về dòng directive, đồng thời bật phương ngữ biểu thức Jinja cho cả lần parse này
     let lowered = super::jinja::lower(template)?;
@@ -57,6 +62,10 @@ pub fn parse_view(template: &str) -> R<View> {
     let all_lines: Vec<&str> = template.split('\n').collect();
     for (idx, line) in all_lines.iter().copied().enumerate() {
         p.peek_cont = all_lines[idx + 1..].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| starts_chain_branch(l.trim_start()));
+        if let Some(Frame::Block { src, .. } | Frame::LongSection { src, .. }) = p.stack.get_mut(1) {
+            src.push_str(line);
+            src.push('\n');
+        }
         let stripped = line.trim_matches(|c: char| c.is_whitespace());
         let indent_len = line.len() - line.trim_start().len();
         let indent = &line[..indent_len];
@@ -93,11 +102,13 @@ pub fn parse_view(template: &str) -> R<View> {
         match p.stack.last() {
             Some(Frame::If(_)) => return Err(ViewError::Structure("@if chưa có @endif".into())),
             Some(Frame::Foreach { .. }) => return Err(ViewError::Structure("@foreach chưa có @endforeach".into())),
+            Some(Frame::Block { .. }) => return Err(ViewError::Structure("@block chưa có @endblock".into())),
+            Some(Frame::LongSection { .. }) => return Err(ViewError::Structure("@section chưa có @endsection".into())),
             _ => p.pop_frame(),
         }
     }
     match p.stack.pop() {
-        Some(Frame::Root(children)) => Ok(View { children }),
+        Some(Frame::Root(children)) => Ok(View { children, extends: p.extends }),
         _ => unreachable!(),
     }
 }
@@ -108,7 +119,7 @@ impl P {
             Frame::Root(c) => c.push(node),
             Frame::Elem { children, .. } => children.push(node),
             Frame::If(branches) => branches.last_mut().expect("có nhánh").1.push(node),
-            Frame::Foreach { children, .. } => children.push(node),
+            Frame::Foreach { children, .. } | Frame::Block { children, .. } | Frame::LongSection { children, .. } => children.push(node),
         }
     }
 
@@ -134,6 +145,14 @@ impl P {
             }
             Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { branches })),
             Some(Frame::Foreach { source, item, key, children }) => self.push_node(Node::Foreach(Foreach { source, item, key, children })),
+            Some(Frame::Block { name, children, src }) => {
+                let registered = !self.inline_close && legacy_registers(&src);
+                self.push_node(Node::Block { name, children, src, registered })
+            }
+            Some(Frame::LongSection { name, children, src }) => {
+                let registered = legacy_registers(&src);
+                self.push_node(Node::LongSection { name, children, src, registered })
+            }
             Some(Frame::Root(c)) => self.stack.push(Frame::Root(c)),
             None => {}
         }
@@ -172,6 +191,9 @@ impl P {
 
     fn directive(&mut self, line: &str) -> R<()> {
         let b = line.as_bytes();
+        if rx!(r"(?-u)\A@(?:extends|block|endblock|endBlock|section|endsection)\b").is_match(b) {
+            return self.layout_directive(line);
+        }
         let arg = |name: &str| -> R<String> {
             let rest = &line[name.len()..];
             let open = rest.find('(').ok_or_else(|| ViewError::Structure(format!("{name} thiếu ngoặc")))?;
@@ -205,7 +227,7 @@ impl P {
         } else if rx!(r"(?-u)\A@endif\s*\z").is_match(b) {
             // đóng các phần tử mở dở trong nhánh, rồi chính khối if
             while !matches!(self.stack.last(), Some(Frame::If(_)) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::Foreach { .. })) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. })) {
                     return Err(ViewError::Structure("@endif ngoài @if".into()));
                 }
                 self.pop_frame();
@@ -228,7 +250,7 @@ impl P {
         } else if rx!(r"(?-u)\A@endforeach\b").is_match(b) {
             // đóng các phần tử mở dở trong thân, rồi chính vòng lặp
             while !matches!(self.stack.last(), Some(Frame::Foreach { .. }) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_))) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Block { .. } | Frame::LongSection { .. })) {
                     return Err(ViewError::Structure("@endforeach không khớp @foreach (còn @if mở)".into()));
                 }
                 self.pop_frame();
@@ -240,6 +262,104 @@ impl P {
         } else {
             return Err(ViewError::Unsupported(format!("directive `{}`", line.split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or(line))));
         }
+        Ok(())
+    }
+
+    /// `@extends`, `@block`, `@section` và các thẻ đóng. Chỉ hợp lệ ở gốc của `<template>` (PHP báo lỗi khi `@block` lồng trong thẻ,
+    /// `@if` hay `@foreach`).
+    fn layout_directive(&mut self, line: &str) -> R<()> {
+        let word = rx!(r"(?-u)\A@([A-Za-z]+)").captures(line.as_bytes()).map(|c| php::to_string(c.get(1).unwrap().as_bytes())).unwrap_or_default();
+        let at_root = self.stack.len() == 1;
+        match word.as_str() {
+            "endblock" | "endBlock" | "endsection" => {
+                if !line.trim_end().eq_ignore_ascii_case(&format!("@{word}")) {
+                    return Err(ViewError::Unsupported(format!("nội dung sau @{word}: `{line}`")));
+                }
+                self.close_layout(word.ends_with("lock"))
+            }
+            "extends" => {
+                if !at_root {
+                    return Err(ViewError::Unsupported("@extends trong thẻ/@if/@foreach".into()));
+                }
+                if self.extends.is_some() {
+                    return Err(ViewError::Unsupported("nhiều @extends trong một view".into()));
+                }
+                let (inner, rest) = paren_arg(line, "@extends")?;
+                if !rest.trim().is_empty() {
+                    return Err(ViewError::Unsupported(format!("nội dung sau @extends(…): `{line}`")));
+                }
+                self.extends = Some(parse_extends(&inner)?);
+                Ok(())
+            }
+            "block" | "section" => {
+                if !at_root {
+                    return Err(ViewError::Unsupported(format!("@{word} trong thẻ/@if/@foreach (PHP báo lỗi: chỉ ở gốc view có @extends)")));
+                }
+                let (inner, rest) = paren_arg(line, &format!("@{word}"))?;
+                if word == "block" {
+                    let name = quoted(inner.trim()).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+                    let Some(name) = name else {
+                        return Err(ViewError::Structure(format!("@block({}): tên block chỉ gồm chữ, số và dấu gạch dưới", inner.trim())));
+                    };
+                    self.stack.push(Frame::Block { name, children: Vec::new(), src: String::new() });
+                    // PHP tách `@block('x')…@endblock` trên cùng dòng thành ba dòng: phần giữa là dòng nội dung thường
+                    let (content, closes) = match rest.trim_end().strip_suffix("@endblock") {
+                        Some(c) => (c, true),
+                        None => (rest.as_str(), false),
+                    };
+                    if let Some(Frame::Block { src, .. }) = self.stack.last_mut() {
+                        src.push_str(content);
+                    }
+                    if !content.trim().is_empty() {
+                        self.newline_done = false;
+                        self.content_line(content)?;
+                        if !self.newline_done {
+                            self.add_text("\n");
+                        }
+                    }
+                    if closes {
+                        self.inline_close = true;
+                        let r = self.close_layout(true);
+                        self.inline_close = false;
+                        r?;
+                    }
+                    return Ok(());
+                }
+                // section
+                if !rest.trim().is_empty() {
+                    return Err(ViewError::Unsupported(format!("nội dung sau @section(…): `{line}`")));
+                }
+                let parts = crate::support::split_top_level_loose(&inner, ",");
+                if let Some(first) = parts.first().filter(|_| parts.len() > 1) {
+                    let name = quoted(first.trim()).ok_or_else(|| ViewError::Unsupported("@section với tên không phải chuỗi".into()))?;
+                    let comma = first.len() + inner[first.len()..].find(',').unwrap_or(0) + 1;
+                    let src = inner[comma..].trim().to_string();
+                    if src.is_empty() {
+                        return Err(ViewError::Unsupported("@section không có giá trị".into()));
+                    }
+                    let value = parse_expr(php::trim(&src)).map_err(|error| ViewError::Expr { source: src.clone(), error })?;
+                    self.push_node(Node::Section { name, value, src });
+                } else {
+                    let name = quoted(inner.trim()).ok_or_else(|| ViewError::Unsupported("@section với tên không phải chuỗi".into()))?;
+                    self.stack.push(Frame::LongSection { name, children: Vec::new(), src: String::new() });
+                }
+                Ok(())
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// `@endblock` / `@endsection`: đóng các phần tử mở dở rồi chính khối.
+    fn close_layout(&mut self, block: bool) -> R<()> {
+        let is_target = |f: &Frame| if block { matches!(f, Frame::Block { .. }) } else { matches!(f, Frame::LongSection { .. }) };
+        let name = if block { "@endblock" } else { "@endsection" };
+        while !self.stack.last().is_some_and(is_target) {
+            if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. })) {
+                return Err(ViewError::Structure(format!("{name} không khớp khối đang mở")));
+            }
+            self.pop_frame();
+        }
+        self.pop_frame();
         Ok(())
     }
 
@@ -358,7 +478,7 @@ impl P {
     fn close_tag(&mut self, tag: &str, end_of_line: bool, cont: bool) -> bool {
         let found = self.stack.iter().rposition(|f| matches!(f, Frame::Elem { tag: t, .. } if t == tag));
         // không đóng xuyên qua khối @if đang mở
-        let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_) | Frame::Foreach { .. })));
+        let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. })));
         if let (Some(i), false) = (found, blocked) {
             while self.stack.len() > i + 1 {
                 self.pop_frame();
@@ -740,6 +860,69 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
 }
 
 /// `@include(đường_dẫn[, {dữ_liệu}])`. Dữ liệu phải là object literal với khoá tĩnh; `on$sự_kiện` (kênh listener) chưa hỗ trợ.
+/// Bộ xử lý template cũ của PHP (`SectionHandlers`, theo dòng, dùng một ngăn xếp) chỉ ghi nhận block/section vào cấu hình `sections`
+/// khi ngăn xếp sạch lúc gặp `@endblock`/`@endsection`. Thuộc tính `#if/#elseif/#else/#foreach/#for/#while/#key` (được nó đổi thành lệnh nội dòng không bao giờ đóng), nên khối chứa chúng bị bỏ khỏi cấu hình (nhưng vẫn được phát
+/// trong `render()`). Quy tắc suy ra từ đầu ra thật của PHP (cổng `view-meta` kiểm lại).
+fn legacy_registers(src: &str) -> bool {
+    let hash_attr = rx!(r#"(?-u)[\s"']#(?:if|elseif|else|foreach|for|while|key)\b"#);
+    // (PHP còn bỏ khối có `@if … @endif` viết cùng một dòng; parser này đã từ chối dạng đó nên không cần kiểm ở đây.)
+    !hash_attr.is_match(src.as_bytes())
+}
+
+/// `(@tên)(nội dung)phần_còn_lại` → `(nội dung, phần_còn_lại)`.
+fn paren_arg(line: &str, name: &str) -> R<(String, String)> {
+    let rest = &line[name.len()..];
+    let open = rest.find('(').ok_or_else(|| ViewError::Structure(format!("{name} thiếu ngoặc")))?;
+    if !rest[..open].trim().is_empty() {
+        return Err(ViewError::Unsupported(format!("directive `{line}`")));
+    }
+    let (inner, end) = extract_parens_at(rest, open);
+    let inner = inner.ok_or_else(|| ViewError::Structure(format!("{name} chưa đóng ngoặc")))?;
+    Ok((inner, rest[end..].to_string()))
+}
+
+/// Nội dung của một chuỗi nháy đơn/kép nguyên khối (`'a.b'` → `a.b`); `None` nếu không phải.
+fn quoted(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    (b.len() >= 2 && (b[0] == b'\'' || b[0] == b'"') && b[b.len() - 1] == b[0] && !s[1..s.len() - 1].contains(b[0] as char)).then(|| s[1..s.len() - 1].to_string())
+}
+
+/// `@extends(layout[, {dữ liệu}])`.
+fn parse_extends(inner: &str) -> R<Extends> {
+    let parts = crate::support::split_top_level_loose(inner, ",");
+    if parts.is_empty() || parts.len() > 2 {
+        return Err(ViewError::Unsupported(format!("@extends với {} tham số", parts.len())));
+    }
+    let view = parts[0].trim();
+    // dạng PHP `isSimpleStringLiteral`: chuỗi nguyên khối không `$`, không `(`
+    let layout = match quoted(view).filter(|v| !v.contains('$') && !v.contains('(')) {
+        Some(v) => Layout::Literal(v),
+        None => {
+            let pieces: Vec<String> = crate::support::split_top_level_loose(view, "+").iter().map(|p| p.trim().to_string()).collect();
+            let word = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !p.starts_with(|c: char| c.is_ascii_digit());
+            if pieces.len() < 2 || !pieces.iter().all(|p| word(p) || quoted(p).is_some()) {
+                return Err(ViewError::Unsupported(format!("@extends với tên layout `{view}` (chỉ nhận chuỗi, hoặc nối `+` định danh và chuỗi)")));
+            }
+            Layout::Concat(pieces)
+        }
+    };
+    let mut data = Vec::new();
+    if let Some(d) = parts.get(1) {
+        match parse_expr(d.trim()).map_err(|error| ViewError::Expr { source: d.clone(), error })? {
+            Expr::Object(entries) => {
+                for e in entries {
+                    match e {
+                        ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) => data.push((k, v)),
+                        _ => return Err(ViewError::Unsupported("dữ liệu @extends có khoá tính toán/số/mục không giá trị".into())),
+                    }
+                }
+            }
+            _ => return Err(ViewError::Unsupported("dữ liệu @extends không phải object literal".into())),
+        }
+    }
+    Ok(Extends { layout, data })
+}
+
 fn parse_include(inner: &str) -> R<Include> {
     if rx!(r"(?-u)on\$").is_match(inner.as_bytes()) {
         return Err(ViewError::Unsupported("@include với listener `on$…`".into()));

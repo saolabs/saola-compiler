@@ -1,7 +1,7 @@
 #!/usr/bin/env php
 <?php
 /**
- * Oracle: cờ cấu hình (hasAwaitData, hasPrerender) và hàm prerender() của compiler PHP, bỏ thụt lề và dòng trống.
+ * Oracle: cấu hình `__VIEW_CONFIG__`, `superView` và hàm prerender() của compiler PHP, bỏ thụt lề và dòng trống.
  * Dùng: php tools/php_view_meta.php <thư mục gốc repo> <tệp.sao>
  */
 declare(strict_types=1);
@@ -17,8 +17,11 @@ $result = (new SaolaCompiler())->compile((string) file_get_contents($argv[2]), n
     emit: Target::Both, lang: Lang::Js, assetPrefix: 'static/saola/web/assets/',
 ));
 $js = $result->js ?? '';
-preg_match('/hasAwaitData: (\w+)/', $js, $a); preg_match('/hasPrerender: (\w+)/', $js, $p);
-echo "hasAwaitData: {$a[1]}\nhasPrerender: {$p[1]}\n---PRERENDER---\n";
+$c = strpos($js, 'const __VIEW_CONFIG__ = {'); $ce = strpos($js, "\n};", $c);
+echo "---CONFIG---\n";
+foreach (explode("\n", substr($js, $c + strlen('const __VIEW_CONFIG__ = {'), $ce - $c - strlen('const __VIEW_CONFIG__ = {'))) as $l) if (trim($l) !== '') echo trim($l), "\n";
+preg_match('/this\.__ctrl__\.setup\(\{\s*superView: ([^\n]*?),?\n/', $js, $sv);
+echo "superView: {$sv[1]}\n---PRERENDER---\n";
 $k = strpos($js, 'prerender: function');
 $e = strpos($js, "render: function () {", $k);
 $fn = 'function' . substr($js, $k + strlen('prerender: function'), $e - $k - strlen('prerender: function'));
