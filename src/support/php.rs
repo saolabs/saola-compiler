@@ -76,3 +76,23 @@ pub fn js_trim(s: &str) -> &str {
 pub fn line_of(s: &[u8], upto: usize) -> usize {
     s[..upto.min(s.len())].iter().filter(|&&b| b == b'\n').count() + 1
 }
+
+/// `trim()` của PHP: bỏ ` \t\n\r\0\x0B` hai đầu (KHÔNG gồm `\f`).
+pub fn trim(s: &str) -> &str {
+    s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\0' | '\x0B'))
+}
+
+/// `substr($s, $from, -$cut)` của PHP 8 (rỗng khi cắt quá tay thay vì panic).
+pub fn substr_cut(s: &str, from: usize, cut: usize) -> &str {
+    let end = s.len().saturating_sub(cut);
+    if from >= end { "" } else { &s[from..end] }
+}
+
+/// `ucfirst`: chỉ chữ cái ASCII đầu tiên.
+pub fn ucfirst(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) if f.is_ascii_lowercase() => f.to_ascii_uppercase().to_string() + c.as_str(),
+        _ => s.to_string(),
+    }
+}

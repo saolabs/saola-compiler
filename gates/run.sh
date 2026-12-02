@@ -52,4 +52,14 @@ else
 fi
 rm -f "$files" "$files.rust" "$files.php"
 
+# symbol-collector: golden PHP cũ đỏ 1 tệp (corpus đổi) → so trực tiếp với subject.php, cùng danh sách tệp.
+files="$(mktemp)"
+{ find "$ROOT/saola/resources" -name '*.sao' | sort; find "$PARITY/source-split/fixtures" -name '*.sao' | sort; } > "$files"
+if "$BIN" gate symbol-collector < "$files" > "$files.rust" && php "$PARITY/symbol-collector/subject.php" < "$files" > "$files.php" && diff -q "$files.rust" "$files.php" >/dev/null; then
+  echo "✅ symbol-collector ($(wc -l < "$files" | tr -d ' ') tệp)"
+else
+  echo "❌ symbol-collector"; FAILED=$((FAILED+1)); diff "$files.rust" "$files.php" | head -4 | cut -c1-300
+fi
+rm -f "$files" "$files.rust" "$files.php"
+
 exit $FAILED

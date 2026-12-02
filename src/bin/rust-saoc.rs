@@ -10,7 +10,7 @@ fn main() {
     match args.as_slice() {
         [cmd, gate] if cmd == "gate" => run_gate(gate),
         _ => {
-            eprintln!("dùng: rust-saoc gate <hydrate-id|id-generator|balanced|source-split>");
+            eprintln!("dùng: rust-saoc gate <hydrate-id|id-generator|balanced|source-split|symbol-collector>");
             std::process::exit(2);
         }
     }
@@ -22,6 +22,7 @@ fn run_gate(name: &str) {
         "id-generator" => gate_id_generator(),
         "balanced" => gate_balanced(),
         "source-split" => gate_source_split(),
+        "symbol-collector" => gate_symbol_collector(),
         other => {
             eprintln!("rust-saoc: cổng '{other}' chưa port");
             std::process::exit(2);
@@ -163,5 +164,38 @@ fn gate_source_split() {
         };
         let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().to_string();
         writeln!(out, "{relative}\t{}", php_json(&payload)).unwrap();
+    }
+}
+
+/// stdin: đường dẫn `.sao`. stdout: `đường_dẫn_tương_đối<TAB>json` — bảng ký hiệu tầng gốc theo thứ tự khoá.
+fn gate_symbol_collector() {
+    use laravel_rust_compiler::preprocessor::SymbolCollector;
+    let out = io::stdout();
+    let mut out = io::BufWriter::new(out.lock());
+    for line in io::stdin().lock().lines() {
+        let line = line.unwrap();
+        let file = line.trim();
+        if file.is_empty() {
+            continue;
+        }
+        let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.into());
+        let root = repo_root(&path);
+        let mut collector = SymbolCollector::default();
+        let table = collector.collect(&std::fs::read_to_string(file).expect("đọc được tệp"));
+        let mut payload = serde_json::Map::new();
+        for (name, s) in table.root_entries() {
+            payload.insert(
+                name.clone(),
+                json!({
+                    "type": s.ty.as_str(),
+                    "source": s.source,
+                    "stateOf": s.state_of,
+                    "assetPath": s.asset_path,
+                    "pattern": s.pattern,
+                }),
+            );
+        }
+        let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().to_string();
+        writeln!(out, "{relative}\t{}", php_json(&Value::Object(payload))).unwrap();
     }
 }

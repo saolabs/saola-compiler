@@ -11,10 +11,7 @@
 //! Làm việc theo BYTE như PHP. Mọi ký tự được tìm đều là ASCII nên các điểm cắt
 //! luôn rơi đúng biên ký tự UTF-8 (tiếng Việt vẫn an toàn).
 
-/// `trim()` của PHP: bỏ ` \t\n\r\0\x0B` hai đầu.
-fn php_trim(s: &str) -> &str {
-    s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\0' | '\x0B'))
-}
+use super::php::trim as php_trim;
 
 fn slice(b: &[u8], from: usize, to: usize) -> String {
     String::from_utf8(b[from..to].to_vec()).expect("điểm cắt ở biên ASCII")
