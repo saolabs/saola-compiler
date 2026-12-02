@@ -1,0 +1,10 @@
+@await
+@vars(page: string = 'a')
+<template>
+    @extends(__layout__ + "public", {page: page})
+    @section('html:lang', 'vi')
+    @section('meta:title', 'Tiêu đề')
+    @block('content')
+        <h1>{{ page }}</h1>
+    @endblock
+</template>

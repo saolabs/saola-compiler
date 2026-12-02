@@ -1,0 +1,2 @@
+@states({ n: 0 })
+<template><p>{{ n }}</p></template>

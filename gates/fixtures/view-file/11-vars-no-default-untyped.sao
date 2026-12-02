@@ -1,0 +1,4 @@
+@vars(a, b, c)
+<template>
+    <p>{{ a }}</p>
+</template>

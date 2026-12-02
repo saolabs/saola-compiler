@@ -1,0 +1,10 @@
+@vars(a = 1, b = 2, items: any[] = [])
+<template>
+    <p>hello @if(a)<i>y</i>@endif tail</p>
+    <p>{{ b }} @if(a)<i>y</i>@endif</p>
+    <div>@if(a)<strong>t</strong> @endif{{ b }}</div>
+    <a>{{ b }} @if(a)<i class="x"></i>@endif</a>
+    <p>t @if(a)x@else y@endif</p>
+    <p>x@if(a)y@endif z</p>
+    <ul>x @foreach(items as it)@key(it)<li>{{ it }}</li>@endforeach y</ul>
+</template>

@@ -1,0 +1,5 @@
+@vars(a = 1, b)
+@props(c = 'x', d: string = 'y')
+<template>
+    <p>{{ a }}{{ b }}{{ c }}{{ d }}</p>
+</template>

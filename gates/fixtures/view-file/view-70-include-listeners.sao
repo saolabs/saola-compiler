@@ -1,0 +1,16 @@
+@vars(d = 1, items: any[] = [])
+<script setup>
+function reset(x) {}
+function other() {}
+</script>
+<template>
+    @include('x.y', {data: d, on$action: (id) => App.go(id)})
+    @include('x.y', {data: d, on$action: (id, event) => $view.emit('action', id, event), on$close: () => App.close()})
+    @include('x.y', {on$only: (a) => a})
+    @include('x.y', {data: d, on$action: () => reset(d), on$b: (e) => App.go(other(e)), on$c: () => emit('z')})
+    @include('x.y', {on$t: () => text('k')})
+    <div>
+        @foreach(items as it)@key(it)@include('x.y', {data: it, on$action: (id) => go(id)})@endforeach
+    </div>
+    @if(d)@include('x.y', {on$a: () => $view.emit('a')})@endif
+</template>

@@ -1,0 +1,10 @@
+@vars(n = 1)
+<template>
+    @serverside
+        @section('meta:title', text('t'))
+    @endserverside
+    @extends(__layout__ + "public")
+    @block('content')
+        <p>{{ n }}</p>
+    @endblock
+</template>

@@ -1,0 +1,7 @@
+@vars(title: string, count: number = 1)
+@props(label: string = 'x')
+<template>
+    <h1 class="t">{{ title }}</h1>
+    <p data-n="{{ count }}">{{ count + 1 }} {{ label }}</p>
+    <button @disabled(count > 3)>+</button>
+</template>

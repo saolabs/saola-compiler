@@ -1,0 +1,10 @@
+@vars(n = 1)
+<template>
+    @extends(__layout__ + "public")
+    @block('a')
+        <p #if="n">x</p>
+    @endblock
+    @block('b')
+        <p>y</p>
+    @endblock
+</template>

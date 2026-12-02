@@ -1,0 +1,6 @@
+@vars(n = 1)
+<template>
+    <h1>T</h1>
+    @await
+    <p>{{ n }}</p>
+</template>

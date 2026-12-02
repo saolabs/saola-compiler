@@ -1,0 +1,6 @@
+<template>
+    @extends('layouts.main')
+    @block('content')
+        <p>hello</p>
+    @endblock
+</template>

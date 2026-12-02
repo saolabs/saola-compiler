@@ -1,0 +1,10 @@
+@await
+@vars(n = 1)
+<template>
+    @extends(__layout__ + "public")
+    @section('meta:title', 'a')
+    @section('meta:title', n)
+    @block('content')
+        <p>x</p>
+    @endblock
+</template>

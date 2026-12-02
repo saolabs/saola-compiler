@@ -1,0 +1,9 @@
+@vars(rows)
+<template>
+    <ul class="list">
+        @foreach(rows as row)
+            @key(row['id'])
+            <li class="r" data-id="{{ row['id'] }}">{{ row['name'] }}</li>
+        @endforeach
+    </ul>
+</template>

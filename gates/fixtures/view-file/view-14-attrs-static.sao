@@ -1,0 +1,7 @@
+<template>
+    <a href="/static" id="x" data-k="v" aria-label="Nhãn" disabled>link</a>
+    <a title='single "dq" inside' ARIA-LABEL="U" tabindex="-1">q</a>
+    <a title="Tom &amp; Jerry &quot;x&quot;" href="/p?a=1&b=2" data-empty="" hidden>e</a>
+    <img src="/i.png" alt="">
+    <input type="text" name="q" placeholder="Tìm…" required>
+</template>

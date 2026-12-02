@@ -1,0 +1,7 @@
+@vars(v = 'x', n = 1)
+<template>
+    <textarea rows="3" class="a">hello</textarea>
+    <textarea>{{ v }}</textarea><p>sau</p>
+    <textarea @input(go($event))>a {{ v }} b {{ n }}</textarea>
+    <textarea></textarea>
+</template>

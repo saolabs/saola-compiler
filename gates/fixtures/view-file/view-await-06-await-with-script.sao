@@ -1,0 +1,7 @@
+@await
+<script setup>
+function go() {}
+</script>
+<template>
+    <b @click(go())>x</b>
+</template>

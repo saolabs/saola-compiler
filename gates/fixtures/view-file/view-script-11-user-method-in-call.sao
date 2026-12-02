@@ -1,0 +1,6 @@
+<script setup>
+function go(x) { return x; }
+</script>
+<template>
+    <button @click(App.log(go(1)))>x</button>
+</template>

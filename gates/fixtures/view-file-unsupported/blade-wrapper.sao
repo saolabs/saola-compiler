@@ -1,0 +1,4 @@
+@vars(a = 1)
+<blade>
+<p>{{ a }}</p>
+</blade>

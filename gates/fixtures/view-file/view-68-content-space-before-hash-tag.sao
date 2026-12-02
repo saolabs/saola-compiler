@@ -1,0 +1,4 @@
+@vars(xs: any[] = [])
+<template>
+<p>hi <b #foreach="xs as x">{{ x }}</b></p>
+</template>

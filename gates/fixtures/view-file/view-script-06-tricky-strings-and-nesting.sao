@@ -1,0 +1,14 @@
+<script setup>
+const msg = 'function fake() {}';
+// function commented() {}
+/* function blocky() {} */
+function outer() {
+    function inner() {}
+    function mounted() {}
+    return `function tpl() {}`;
+}
+const re = /function rx\(/;
+</script>
+<template>
+    <i @click(outer())>x</i>
+</template>

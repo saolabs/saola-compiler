@@ -1,0 +1,10 @@
+@vars(a = 1)
+<script setup>
+function mounted() { console.log(a); }
+function onUpdated() {}
+function neverCalled() {}
+function used(e) {}
+</script>
+<template>
+    <input @input(used($event))>
+</template>

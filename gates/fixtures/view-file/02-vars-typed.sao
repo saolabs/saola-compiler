@@ -1,0 +1,4 @@
+@vars(a: number = 1, b: string = "x", c: any[] = [], d)
+<template>
+<p>{{ a }}</p>
+</template>

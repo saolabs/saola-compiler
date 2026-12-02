@@ -1,0 +1,7 @@
+{{-- <script>let a = 1;</script> --}}
+<script setup>
+function go() {}
+</script>
+<template>
+    <u @click(go())>x</u>
+</template>

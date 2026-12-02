@@ -1,0 +1,2 @@
+@vars({ a = 1 }: { a: number })
+<template><p>{{ a }}</p></template>

@@ -1,0 +1,5 @@
+@vars(v = 'x')
+<template>
+    <textarea>a &amp; b 'q' "d" `t` ${x}</textarea>
+    <textarea>{!! v !!}</textarea>
+</template>

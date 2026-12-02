@@ -93,6 +93,9 @@ if node "$HERE/jinja_expr.mjs" "$BIN"; then :; else FAILED=$((FAILED+1)); fi
 # script: xem gates/script.sh (ba mảnh sinh từ <script setup>)
 if "$HERE/script.sh"; then :; else FAILED=$((FAILED+1)); fi
 
+# file: xem gates/file.sh (tệp JS đầy đủ: khung, khai báo, cấu hình, render)
+if "$HERE/file.sh"; then :; else FAILED=$((FAILED+1)); fi
+
 # blocks: xem gates/blocks.sh (khối @foreach thật)
 if "$HERE/blocks.sh"; then :; else FAILED=$((FAILED+1)); fi
 

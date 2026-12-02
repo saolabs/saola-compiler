@@ -1,0 +1,4 @@
+@vars(a: number = 1, b = 'x', c: boolean, d = [], e = {}, f = null, g = true, h = -2, i = 1.5)
+<template>
+    <p>{{ a }}</p>
+</template>

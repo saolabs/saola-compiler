@@ -14,6 +14,7 @@ fn main() {
         [cmd, file, rest @ ..] if cmd == "view-html" => view_render(file, rest, true),
         [cmd, file] if cmd == "view-script" => view_script(file),
         [cmd, file] if cmd == "view-meta" => view_meta(file),
+        [cmd, file] if cmd == "view-file" => view_file(file),
         [cmd, file] if cmd == "handler-diff" => handler_diff(file),
         [cmd] if cmd == "normalize-js" => {
             let mut s = String::new();
@@ -758,7 +759,27 @@ fn composed_policy(rust: &str, php: &str) -> bool {
     // các phép viết lại được áp ở CẢ HAI phía: ở chế độ tương thích Rust có thể đã phát `App.Helper.count(…)` giống PHP
     let rust = &in_array_to_includes(rust);
     // `{}` của cấu hình phần tử (`this.html(id, "x", parentElement, {}`) được bảo vệ trước; mảng khoá rỗng `parentElement, [], (parentReactive` vốn đã là `[]`
-    let rust_arr = rust.replace("parentElement, {}", "\u{1}CFG\u{1}").replace("{}", "[]").replace("\u{1}CFG\u{1}", "parentElement, {}");
+    // PHP chỉ đổi `{}` → `[]` trong BIỂU THỨC của thân `render()`, không đụng hằng của khung (`"script":{}`) hay giá trị mặc định `let {a = {}} = __data__`
+    let rust_arr = {
+        // đầu vào chỉ là thân `render()` (cổng view-render) thì toàn bộ là biểu thức
+        let mut in_render = !rust.contains("render: function () {");
+        rust.split('\n')
+            .map(|l| {
+                in_render |= l.contains("render: function () {");
+                // thân `render()` kết thúc ở dòng `            }` ngay trước `        });` của `setup`; phần sau (hàm factory…) là khung
+                let replace = in_render;
+                if in_render && l == "        });" {
+                    in_render = false;
+                }
+                if replace && l != "        });" {
+                    l.replace("parentElement, {}", "\u{1}CFG\u{1}").replace("{}", "[]").replace("\u{1}CFG\u{1}", "parentElement, {}")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let same = |a: &str, b: &str| norm_js(a) == norm_js(b) || keys_subset(a, b);
     same(rust, &php) || same(&rust_arr, &php)
 }
@@ -1003,6 +1024,22 @@ fn view_meta(file: &str) {
                 println!("{l}");
             }
         }
+        Err(e) => {
+            println!("UNSUPPORTED: {e}");
+            std::process::exit(3);
+        }
+    }
+}
+
+/// Tệp JS đầy đủ của view (cùng tuỳ chọn với `tools/php_file_js.php`: đường dẫn `parity.view`, hàm `View`/`ViewFactory`).
+fn view_file(file: &str) {
+    use saola_compiler::source::SourceSplitter;
+    use saola_compiler::view::{compile_file, FileNames, Whitespace};
+    let text = std::fs::read_to_string(file).expect("đọc được tệp");
+    let parts = SourceSplitter::default().split(&text).expect("tách được");
+    let names = FileNames { view_path: "parity.view", component: "View", factory: "ViewFactory" };
+    match compile_file(&parts, "static/saola/web/assets/", Whitespace::Php, true, &names) {
+        Ok(js) => print!("{js}"),
         Err(e) => {
             println!("UNSUPPORTED: {e}");
             std::process::exit(3);

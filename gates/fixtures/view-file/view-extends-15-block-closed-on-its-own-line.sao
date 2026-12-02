@@ -1,0 +1,10 @@
+@await
+@vars(a = 1)
+<template>
+    @extends(__layout__ + "public")
+    @block('topbar')@include('x.y', {t: a})@endblock
+    @block('main')
+        <p>{{ a }}</p>
+    @endblock
+    @block('h')<h1>x</h1>@endblock
+</template>

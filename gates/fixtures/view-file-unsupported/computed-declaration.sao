@@ -1,0 +1,3 @@
+@vars(a = 1)
+@computed(b = a + 1)
+<template><p>{{ b }}</p></template>

@@ -1,0 +1,8 @@
+@vars(v = 'x')
+<template>
+    <pre>a {{ v }}</pre>
+    <pre class="p"><code class="language-{{ v }}">line1
+  line2 {{ v }}
+</code></pre>
+    <p>dùng <code>{{ v }}</code> nữa</p>
+</template>

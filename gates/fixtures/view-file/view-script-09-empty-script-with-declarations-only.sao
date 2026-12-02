@@ -1,0 +1,6 @@
+<script setup>
+    @vars(a = 1, b = 2)
+</script>
+<template>
+    <p>{{ a }}{{ b }}</p>
+</template>

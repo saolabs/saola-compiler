@@ -1,0 +1,5 @@
+@vars(on: boolean = false, n: number = 0)
+<template>
+<p>text<b #if="on">in</b><i #elseif="n > 1">mid</i><u #else>out</u></p>
+<div #if="on"><span #if="n > 0">deep</span><span #else>none</span></div>
+</template>

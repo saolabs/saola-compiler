@@ -1,0 +1,10 @@
+@vars(n = 1)
+<template>
+    @extends(__layout__ + "public")
+    @section('side')
+        <i>{{ n }}</i>
+    @endsection
+    @block('content')
+        <p>x</p>
+    @endblock
+</template>

@@ -1,0 +1,9 @@
+<script setup>
+function go() {}
+</script>
+<script setup>
+function go() {}
+</script>
+<template>
+    <p @click(go())>x</p>
+</template>

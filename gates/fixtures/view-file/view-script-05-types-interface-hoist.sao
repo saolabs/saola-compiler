@@ -1,0 +1,13 @@
+<script setup lang="ts">
+interface Row {
+    id: number;
+    name: string;
+}
+type Id = number;
+export const KEY = 'k';
+const rows: Row[] = [];
+function pick(id: Id) { return rows.find(r => r.id === id); }
+</script>
+<template>
+    <b @click(pick(1))>x</b>
+</template>

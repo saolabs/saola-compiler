@@ -1,0 +1,11 @@
+<script setup>
+import a from '@web/a';
+function one() {}
+</script>
+<script setup>
+import b from '@web/b';
+function two() {}
+</script>
+<template>
+    <p @click(one())>x</p><p @click(two())>y</p>
+</template>

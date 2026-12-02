@@ -83,7 +83,7 @@ fn render_inner(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescri
 
 /// Giá trị chỉ gồm literal (chuỗi, số, bool, null, mảng/object của chúng) → JSON `, ` / `: ` như `json_encode` của PHP
 /// (chuỗi nháy kép, khoá object có nháy). `None` nếu có thành phần động; khi đó dùng đường biểu thức thường.
-fn json_literal(e: &Expr) -> Option<String> {
+pub(super) fn json_literal(e: &Expr) -> Option<String> {
     match e {
         Expr::Null => Some("null".into()),
         Expr::Bool(b) => Some(b.to_string()),

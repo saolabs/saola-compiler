@@ -1,0 +1,8 @@
+<template>
+    <div class="card big  shadow">
+        <img class="pic">
+        <br>
+        <hr class="line"/>
+        <input class="in">
+    </div>
+</template>

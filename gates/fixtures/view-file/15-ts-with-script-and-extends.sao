@@ -1,0 +1,15 @@
+@await
+@vars(page: string = 'a', n: number = 1)
+<script setup lang="ts">
+    import type {Foo} from '@web/foo';
+    const x = 1;
+    function go(v) { return v; }
+    function mounted() {}
+</script>
+<template>
+    @extends(__layout__ + "public", {page: page})
+    @section('meta:title', 'T')
+    @block('content')
+        <h1 @click(go(n))>{{ page }}</h1>
+    @endblock
+</template>

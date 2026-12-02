@@ -19,6 +19,7 @@ mod memo;
 mod jinja;
 mod parser;
 mod script;
+mod shell;
 
 pub use ast::*;
 pub use condense::{condense, CondenseReport};
@@ -26,6 +27,7 @@ pub use css::CssFacts;
 pub use html::to_html;
 pub use emit_js::{extends_lines, layout_expr, prerender_static_body, render_body, render_body_with};
 pub use script::{parse_scripts, ScriptData, ScriptFragments};
+pub use shell::{FileNames, VarDecl};
 pub use parser::{parse_view, ViewError};
 
 use crate::preprocessor::{SymbolCollector, SymbolTable};
@@ -231,14 +233,14 @@ fn prerender_function(has_prerender: bool) -> String {
     }
     [
         "function() {",
-        "let parentElement = this.parentElement;",
-        "let parentReactive = null;",
-        "return this.wrapper((parentElement) => [",
-        "this.html('pr-div-1', 'div', parentElement, { classes: [{ type: 'static', value: 'data-preloader' }], attributes: [{ name: 'ref', value: __VIEW_ID__ }, { name: 'data-view-name', value: __VIEW_PATH__ }] }, (parentElement) => [",
-        "this.text(this.__text ? this.__text('loading') : 'Loading...')",
-        "])",
-        "]);",
-        "}",
+        "            let parentElement = this.parentElement;",
+        "            let parentReactive = null;",
+        "            return this.wrapper((parentElement) => [",
+        "                this.html('pr-div-1', 'div', parentElement, { classes: [{ type: 'static', value: 'data-preloader' }], attributes: [{ name: 'ref', value: __VIEW_ID__ }, { name: 'data-view-name', value: __VIEW_PATH__ }] }, (parentElement) => [",
+        "                    this.text(this.__text ? this.__text('loading') : 'Loading...')",
+        "                ])",
+        "            ]);",
+        "            }",
     ]
     .join("\n")
 }
@@ -263,6 +265,24 @@ pub fn compile_view(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, leg
     // PHP chọn hàm đưa vào `setUserDefinedConfig` bằng cách soi render + prerender (+ cấu hình setup)
     let script = c.script.fragments(&format!("{}\n{}", c.render, c.meta.prerender));
     Ok(ViewOutput { render: c.render, script, meta: c.meta })
+}
+
+/// Tệp JS đầy đủ của view (khung + khai báo + `render()`); xem `shell.rs` về phạm vi.
+pub fn compile_file(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool, names: &FileNames) -> Result<String, ViewError> {
+    for d in &parts.declarations {
+        let kind = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
+        if !matches!(kind, "vars" | "props") {
+            return Err(ViewError::Unsupported(format!("khung tệp: khai báo @{kind} (state/let/const/computed chưa được phát)")));
+        }
+    }
+    if parts.wrapper_type.as_deref().is_some_and(|t| !t.eq_ignore_ascii_case("template")) {
+        return Err(ViewError::Unsupported("khung tệp: thẻ bọc <blade>/wrapper".into()));
+    }
+    let groups = shell::parse_var_decls(&parts.declarations)?;
+    let ts = is_typescript(&parts.declarations);
+    let c = compile_all(parts, asset_prefix, ws, legacy_access_params)?;
+    let script = c.script.fragments(&format!("{}\n{}", c.render, c.meta.prerender));
+    Ok(shell::compose(names, &groups, &c.meta, &script, &c.render, ts))
 }
 
 fn compile_render_opts(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<String, ViewError> {
@@ -378,7 +398,7 @@ fn computed_names(declarations: &[String]) -> Result<Vec<String>, ViewError> {
 /// Khai báo có kiểu (`@vars(a: string = 'x')`, `@states(n: number = 0)`) đưa cả đầu ra sang TypeScript;
 /// dạng đối tượng `{ n: 0 }` thì không.
 /// Tách theo dấu phẩy ở cấp ngoài cùng, tính cả `<…>` của kiểu generic (`Record<string, any>`) và nháy.
-fn split_decl_entries(body: &str) -> Vec<String> {
+pub(super) fn split_decl_entries(body: &str) -> Vec<String> {
     let (mut out, mut cur, mut depth, mut quote) = (Vec::new(), String::new(), 0i32, '\0');
     let mut prev = ' ';
     for c in body.chars() {
