@@ -1,0 +1,6 @@
+@props({label = 'o', step = 1}: {label: string; step: number})
+@states({count = 0, history = []}: {count: number; history: number[]})
+@computed(doubled: number = count * 2)
+<template>
+    <p>{{ label }}{{ doubled }}</p>
+</template>

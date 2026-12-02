@@ -1,0 +1,4 @@
+@states({ hookCount: 1 }: { hookCount: number })
+<template>
+    <p>{{ hookCount }}</p>
+</template>

@@ -143,9 +143,6 @@ pub fn parse_decls(declarations: &[String], lower: &dyn Fn(&str) -> Result<Strin
         let body = inner.trim();
         match kind {
             "vars" | "props" => {
-                if body.starts_with('{') || body.starts_with('[') {
-                    return Err(ViewError::Unsupported(format!("dạng cũ của @{kind}: `{}`", body.chars().take(30).collect::<String>())));
-                }
                 let mut vars = Vec::new();
                 for (name, ty, default) in entries(body, kind)? {
                     let default = match default {
@@ -251,29 +248,50 @@ fn translate(raw: &str, lower: &dyn Fn(&str) -> Result<String, ViewError>) -> Re
 fn entries(body: &str, kind: &str) -> Result<Vec<(String, Option<String>, Option<String>)>, ViewError> {
     use crate::support::{find_assignment, split_top_level};
     let legacy = body.starts_with('{');
-    if legacy && !matches!(kind, "state" | "states") {
-        return Ok(Vec::new());
-    }
     if body.starts_with('[') {
         return Err(ViewError::Unsupported(format!("dạng mảng của @{kind}")));
     }
     let mut out = Vec::new();
     if legacy {
-        let end = matching_brace(body).ok_or_else(|| ViewError::Structure("object @states chưa đóng".into()))?;
-        if body[end + 1..].trim_start().starts_with(':') {
-            return Err(ViewError::Unsupported("@states({…}: {…}) có kiểu dạng cũ".into()));
-        }
+        // `{ a: 1, b = 2 }` hoặc `{ a = 1 }: { a: number; b: string }`: giá trị đầu bằng `:` hoặc `=`; kiểu ở object sau dấu `:`
+        let end = matching_brace(body).ok_or_else(|| ViewError::Structure(format!("object @{kind} chưa đóng")))?;
+        let types = match body[end + 1..].trim_start().strip_prefix(':') {
+            Some(t) => {
+                let t = t.trim();
+                let te = matching_brace(t).filter(|_| t.starts_with('{')).ok_or_else(|| ViewError::Unsupported(format!("@{kind}: kiểu dạng cũ không phải object")))?;
+                let inner = t[1..te].replace(';', ",");
+                let mut m = std::collections::HashMap::new();
+                for part in super::split_decl_entries(&inner) {
+                    let part = part.trim();
+                    if part.is_empty() {
+                        continue;
+                    }
+                    let c = top_colon(part).ok_or_else(|| ViewError::Unsupported(format!("@{kind}: mục kiểu `{part}` không có `:`")))?;
+                    m.insert(part[..c].trim().trim_end_matches('?').to_string(), part[c + 1..].trim().to_string());
+                }
+                m
+            }
+            None => std::collections::HashMap::new(),
+        };
         for part in split_top_level(&body[1..end], ",") {
             let part = part.trim();
             if part.is_empty() {
                 continue;
             }
-            let c = top_colon(part).ok_or_else(|| ViewError::Unsupported(format!("@states: mục `{part}` không có `:`")))?;
-            let name = part[..c].trim().trim_matches(['\'', '"']);
+            // tên là phần đầu cho tới `:` hoặc `=` đầu tiên ở mức ngoài cùng
+            let (sep, is_eq) = match (top_colon(part), find_assignment(part)) {
+                (Some(c), Some(e)) if e < c => (e, true),
+                (Some(c), _) => (c, false),
+                (None, Some(e)) => (e, true),
+                (None, None) => (part.len(), false),
+            };
+            let _ = is_eq;
+            let name = part[..sep].trim().trim_matches(['\'', '"']).trim_start_matches('$');
             if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
-                return Err(ViewError::Unsupported(format!("@states: khoá `{name}` chưa được hỗ trợ")));
+                return Err(ViewError::Unsupported(format!("@{kind}: khoá `{name}` chưa được hỗ trợ")));
             }
-            out.push((name.to_string(), None, Some(part[c + 1..].trim().to_string())));
+            let default = (sep < part.len()).then(|| part[sep + 1..].trim().to_string());
+            out.push((name.to_string(), types.get(name).cloned(), default));
         }
         return Ok(out);
     }

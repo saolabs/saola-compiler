@@ -1,0 +1,7 @@
+@props({
+    posts: [],
+    title: null,
+})
+<template>
+    <p>{{ title }}</p>
+</template>
