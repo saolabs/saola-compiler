@@ -1,0 +1,16 @@
+<template>
+    <article class="card">
+        <header>
+            <h3>Tiêu đề</h3>
+        </header>
+        <p>Đoạn văn có <b>chữ đậm</b> và <i>nghiêng</i> nằm cạnh nhau.</p>
+        <ul>
+            <li>một</li>
+            <li>hai</li>
+        </ul>
+        <footer>
+            <a class="btn">Mở</a>
+            <a class="btn">Đóng</a>
+        </footer>
+    </article>
+</template>

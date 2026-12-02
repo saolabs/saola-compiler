@@ -1,0 +1,10 @@
+<template>
+    <nav class="top">
+        <ul class="menu">
+            <li class="item">Trang chủ</li>
+            <li class="item">Giới thiệu</li>
+            <li class="item">Liên hệ</li>
+        </ul>
+        <p class="note">Ghi chú</p>
+    </nav>
+</template>

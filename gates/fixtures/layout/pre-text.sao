@@ -1,0 +1,10 @@
+<template>
+    <section>
+        <h2>Bài thơ</h2>
+        <div class="poem">
+  dòng một
+      dòng hai thụt vào
+        </div>
+        <p>hết</p>
+    </section>
+</template>

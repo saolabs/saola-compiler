@@ -1,0 +1,7 @@
+<template>
+    <div class="wrap">
+        <div class="chip">một</div>
+        <div class="chip">hai</div>
+        <div class="chip">ba</div>
+    </div>
+</template>

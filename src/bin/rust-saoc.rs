@@ -10,7 +10,9 @@ fn main() {
     match args.as_slice() {
         [cmd, gate] if cmd == "gate" => run_gate(gate),
         [cmd, file] if cmd == "expr-census" => expr_census(file),
-        [cmd, file] if cmd == "view-render" => view_render(file),
+        [cmd, file, rest @ ..] if cmd == "view-render" => view_render(file, rest, false),
+        [cmd, file, rest @ ..] if cmd == "view-html" => view_render(file, rest, true),
+        [cmd, files @ ..] if cmd == "css-facts" => css_facts(files),
         [cmd, file, root] if cmd == "expr-diff" => expr_diff(&[file.clone(), root.clone()]),
         _ => {
             eprintln!("dùng: rust-saoc gate <hydrate-id|id-generator|balanced|source-split|symbol-collector>");
@@ -515,16 +517,75 @@ fn expr_diff(args: &[String]) {
 }
 
 /// `view-render <tệp.sao>`: in thân `render()` (dạng cuối) do emitter IR view sinh, hoặc `UNSUPPORTED: lý do` (thoát 3).
-fn view_render(file: &str) {
+fn view_render(file: &str, flags: &[String], html_out: bool) {
     use laravel_rust_compiler::source::SourceSplitter;
-    use laravel_rust_compiler::view::compile_render;
+    use laravel_rust_compiler::view::{compile_render_with, CssFacts, Whitespace};
+    let (mut html_ws, mut css_files, mut branch, mut assume_no_css) = (false, Vec::new(), 0usize, false);
+    let mut it = flags.iter();
+    while let Some(f) = it.next() {
+        match f.as_str() {
+            "--html-whitespace" => html_ws = true,
+            "--css" => css_files.push(it.next().expect("--css cần đường dẫn").clone()),
+            "--assume-no-css" => assume_no_css = true,
+            "--branch" => branch = it.next().expect("--branch cần số").parse().expect("số nhánh"),
+            other => {
+                eprintln!("cờ lạ: {other}");
+                std::process::exit(2);
+            }
+        }
+    }
     let text = std::fs::read_to_string(file).expect("đọc được tệp");
     let parts = SourceSplitter::default().split(&text).expect("tách được");
-    match compile_render(&parts, "static/saola/web/assets/") {
+    let ws = if html_ws {
+        let css: Vec<String> = css_files.iter().map(|f| std::fs::read_to_string(f).expect("đọc được CSS")).collect();
+        let refs: Vec<&str> = css.iter().map(String::as_str).collect();
+        // `--assume-no-css` chỉ để kiểm chứng ngược (cho thấy chuẩn hoá mù CSS làm hỏng bố cục); không dùng cho sản phẩm.
+        let facts = if assume_no_css && refs.is_empty() { CssFacts::assume_no_css() } else { CssFacts::from_sources(&refs) };
+        if let Some(why) = facts.blocks_condensing() {
+            eprintln!("⚠ chuẩn hoá khoảng trắng bị TẮT: {why}");
+        }
+        Whitespace::Html(facts)
+    } else {
+        Whitespace::Php
+    };
+    if html_out {
+        match laravel_rust_compiler::view::view_html(&parts, ws, branch) {
+            Ok(h) => println!("{h}"),
+            Err(e) => {
+                println!("UNSUPPORTED: {e}");
+                std::process::exit(3);
+            }
+        }
+        return;
+    }
+    match compile_render_with(&parts, "static/saola/web/assets/", ws) {
         Ok(body) => println!("{body}"),
         Err(e) => {
             println!("UNSUPPORTED: {e}");
             std::process::exit(3);
         }
+    }
+}
+
+/// `css-facts <css…>`: tóm tắt những gì bộ quét CSS biết, và có cho phép chuẩn hoá khoảng trắng không.
+fn css_facts(files: &[String]) {
+    use laravel_rust_compiler::view::CssFacts;
+    let css: Vec<String> = files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+    let refs: Vec<&str> = css.iter().map(String::as_str).collect();
+    let f = CssFacts::from_sources(&refs);
+    let mut tags: Vec<_> = f.inline_tags.iter().cloned().collect();
+    tags.sort();
+    let mut ptags: Vec<_> = f.pre_tags.iter().cloned().collect();
+    ptags.sort();
+    println!(
+        "{} tệp, {} quy tắc; lớp inline={} thẻ inline={:?}; lớp pre={} thẻ pre={:?}; chưa phân tích được: inline={} pre={}; toàn cục pre={}",
+        css.len(), f.rules, f.inline_classes.len(), tags, f.pre_classes.len(), ptags, f.unresolved_inline, f.unresolved_pre, f.global_pre
+    );
+    for ex in &f.unresolved_examples {
+        println!("   không phân tích được: {ex}");
+    }
+    match f.blocks_condensing() {
+        Some(why) => println!("=> chuẩn hoá khoảng trắng BỊ TẮT: {why}"),
+        None => println!("=> chuẩn hoá khoảng trắng ĐƯỢC PHÉP (các phần tử bị ảnh hưởng sẽ được giữ nguyên khoảng trắng)"),
     }
 }

@@ -1,0 +1,9 @@
+<template>
+    <div>
+        <blockquote>
+  lời một
+        lời hai
+        </blockquote>
+        <p>xong</p>
+    </div>
+</template>

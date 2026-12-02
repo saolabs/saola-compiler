@@ -1,0 +1,6 @@
+<template>
+    <div class="log" #preserve>
+  dòng một
+      dòng hai
+    </div>
+</template>

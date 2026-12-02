@@ -10,10 +10,16 @@
 //! khi SSR chuyển sang sidecar Node cần cân nhắc lại chính sách này (§16).
 
 mod ast;
+mod condense;
+mod css;
 mod emit_js;
+mod html;
 mod parser;
 
 pub use ast::*;
+pub use condense::{condense, CondenseReport};
+pub use css::CssFacts;
+pub use html::to_html;
 pub use emit_js::render_body;
 pub use parser::{parse_view, ViewError};
 
@@ -24,10 +30,26 @@ use crate::source::SourceParts;
 /// phạm vi lát cắt hay không: thứ gì làm đổi đầu ra của PHP mà emitter chưa tái hiện thì phải bị từ chối ở đây
 /// (cổng `view-render` đã bắt được ba trường hợp biên dịch sai trong im lặng trước khi có bước này).
 pub fn compile_render(parts: &SourceParts, asset_prefix: &str) -> Result<String, ViewError> {
+    compile_render_with(parts, asset_prefix, Whitespace::Php)
+}
+
+/// Chính sách khoảng trắng của đầu ra.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Whitespace {
+    /// Theo quy tắc theo dòng của PHP (khớp từng byte với oracle).
+    Php,
+    /// Chuẩn hoá kiểu HTML (`condense.rs`) có tính tới CSS của dự án: bỏ nút text trình duyệt không hiển thị.
+    Html(CssFacts),
+}
+
+pub fn compile_render_with(parts: &SourceParts, asset_prefix: &str, ws: Whitespace) -> Result<String, ViewError> {
     check_scope(parts)?;
     let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
     let table: SymbolTable = SymbolCollector::default().collect(&full).clone();
-    let view = parse_view(&parts.blade)?;
+    let mut view = parse_view(&parts.blade)?;
+    if let Whitespace::Html(facts) = &ws {
+        condense(&mut view, facts);
+    }
     render_body(&view, &table, asset_prefix, is_typescript(&parts.declarations))
 }
 
@@ -143,4 +165,14 @@ mod tests {
         assert!(out.contains("this.text('  ')"));
         assert!(out.contains("this.text('\\n')"));
     }
+}
+
+/// Dựng view đã (hoặc chưa) chuẩn hoá thành HTML tĩnh để kiểm bố cục. Cùng đường đi và kiểm phạm vi với `compile_render_with`.
+pub fn view_html(parts: &SourceParts, ws: Whitespace, branch: usize) -> Result<String, ViewError> {
+    check_scope(parts)?;
+    let mut view = parse_view(&parts.blade)?;
+    if let Whitespace::Html(facts) = &ws {
+        condense(&mut view, facts);
+    }
+    Ok(to_html(&view, branch))
 }

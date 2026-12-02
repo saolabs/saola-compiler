@@ -31,7 +31,7 @@ const VOID_ELEMENTS: &[&str] = &["area", "base", "br", "col", "embed", "hr", "im
 
 enum Frame {
     Root(Vec<Node>),
-    Elem { tag: String, void: bool, classes: Vec<String>, events: Vec<EventBinding>, children: Vec<Node> },
+    Elem { tag: String, void: bool, attrs: Attrs, children: Vec<Node> },
     If(Vec<(Option<Expr>, Vec<Node>)>),
 }
 
@@ -101,8 +101,8 @@ impl P {
     /// Đóng khung trên cùng (phần tử) và gắn vào cha.
     fn pop_frame(&mut self) {
         match self.stack.pop() {
-            Some(Frame::Elem { tag, void, classes, events, children }) => {
-                self.push_node(Node::Element(Element { tag, void, classes, events, children }));
+            Some(Frame::Elem { tag, void, attrs, children }) => {
+                self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children }));
             }
             Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { branches })),
             Some(Frame::Root(c)) => self.stack.push(Frame::Root(c)),
@@ -191,14 +191,14 @@ impl P {
                 let (attrs, end, self_closing) = scan_tag_end(line, pos);
                 pos = end;
                 let void = VOID_ELEMENTS.contains(&tag.as_str()) || self_closing;
-                let (classes, events) = parse_attrs(&attrs, &tag)?;
+                let attrs = parse_attrs(&attrs, &tag)?;
                 if matches!(tag.as_str(), "textarea" | "title" | "pre" | "code" | "script" | "style") {
                     return Err(ViewError::Unsupported(format!("<{tag}> (nội dung rawtext/RCDATA)")));
                 }
                 if void {
-                    self.push_node(Node::Element(Element { tag, void: true, classes, events, children: vec![] }));
+                    self.push_node(Node::Element(Element { tag, void: true, classes: attrs.classes, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children: vec![] }));
                 } else {
-                    self.stack.push(Frame::Elem { tag, void: false, classes, events, children: vec![] });
+                    self.stack.push(Frame::Elem { tag, void: false, attrs, children: vec![] });
                 }
                 continue;
             }
@@ -323,8 +323,16 @@ fn scan_tag_end(line: &str, start: usize) -> (String, usize, bool) {
 }
 
 /// Thuộc tính của lát cắt đầu: `class="a b"` tĩnh và `@sự_kiện(biểu thức)`. Còn lại: `Unsupported`.
-fn parse_attrs(attrs: &str, tag: &str) -> R<(Vec<String>, Vec<EventBinding>)> {
+struct Attrs {
+    classes: Vec<String>,
+    events: Vec<EventBinding>,
+    preserve: bool,
+    inline: bool,
+}
+
+fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
     let (mut classes, mut events) = (Vec::new(), Vec::new());
+    let (mut preserve, mut inline) = (false, false);
     let b = attrs.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -346,6 +354,17 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<(Vec<String>, Vec<EventBinding>)> {
             }
             let handler = parse_handler(&inner).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
             events.push(EventBinding { name: name.to_string(), handler });
+            i = end;
+            continue;
+        }
+        // `#preserve` / `#inline`: chỉ dẫn cho bộ chuẩn hoá khoảng trắng, không sinh ra thuộc tính
+        if b[i] == b'#' {
+            let end = attrs[i..].find(|c: char| c.is_whitespace()).map_or(attrs.len(), |e| i + e);
+            match &attrs[i..end] {
+                "#preserve" => preserve = true,
+                "#inline" => inline = true,
+                other => return Err(ViewError::Unsupported(format!("directive thuộc tính `{other}` trên <{tag}>"))),
+            }
             i = end;
             continue;
         }
@@ -376,5 +395,5 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<(Vec<String>, Vec<EventBinding>)> {
         }
         i = after;
     }
-    Ok((classes, events))
+    Ok(Attrs { classes, events, preserve, inline })
 }

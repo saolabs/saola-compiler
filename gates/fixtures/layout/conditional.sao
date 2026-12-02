@@ -1,0 +1,11 @@
+@states({ on: true })
+<template>
+    <div class="box">
+        @if(on)
+            <span class="tag">bật</span>
+            <span class="tag">đang</span>
+        @else
+            <p>tắt</p>
+        @endif
+    </div>
+</template>

@@ -1,0 +1,42 @@
+//! IR view → HTML tĩnh, để KIỂM BỐ CỤC bằng trình duyệt thật (không chạy runtime client).
+//! `{{ expr }}` thành chỗ giữ chỗ `⟦expr⟧`; `@if` chỉ dựng một nhánh được chọn. Không dùng cho sản phẩm.
+
+use super::ast::*;
+use crate::expr::print;
+
+pub fn to_html(view: &View, branch: usize) -> String {
+    let mut out = String::new();
+    nodes(&mut out, &view.children, branch);
+    out
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn nodes(out: &mut String, ns: &[Node], branch: usize) {
+    for n in ns {
+        match n {
+            // văn bản nguyên văn (còn entity) đã là HTML hợp lệ
+            Node::Text(t) => out.push_str(t),
+            Node::Echo { expr, .. } => out.push_str(&format!("⟦{}⟧", esc(&print(expr)))),
+            Node::If(b) => {
+                if let Some((_, body)) = b.branches.get(branch.min(b.branches.len().saturating_sub(1))) {
+                    nodes(out, body, branch);
+                }
+            }
+            Node::Element(e) => {
+                out.push('<');
+                out.push_str(&e.tag);
+                if !e.classes.is_empty() {
+                    out.push_str(&format!(" class=\"{}\"", e.classes.join(" ")));
+                }
+                out.push('>');
+                if !e.void {
+                    nodes(out, &e.children, branch);
+                    out.push_str(&format!("</{}>", e.tag));
+                }
+            }
+        }
+    }
+}

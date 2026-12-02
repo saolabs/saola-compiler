@@ -20,6 +20,10 @@ pub struct Element {
     pub void: bool,
     pub classes: Vec<String>,
     pub events: Vec<EventBinding>,
+    /// `#preserve`: giữ nguyên khoảng trắng của cả cây con khi chuẩn hoá HTML.
+    pub preserve: bool,
+    /// `#inline`: coi phần tử là inline-level dù thẻ mặc định là khối (khi CSS đổi `display`).
+    pub inline: bool,
     pub children: Vec<Node>,
 }
 

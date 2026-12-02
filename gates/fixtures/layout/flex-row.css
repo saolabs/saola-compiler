@@ -1,0 +1,2 @@
+.row { display: flex; gap: 6px }
+.cell { padding: 4px; background: #def }

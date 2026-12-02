@@ -1,0 +1,2 @@
+/* CSS này compiler KHÔNG nhìn thấy trong chế độ --blind (vd tải từ CDN): `#preserve` là lối thoát duy nhất */
+.log { white-space: pre; border: 1px solid #999; font-family: monospace }
