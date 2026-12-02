@@ -1,0 +1,4 @@
+@states({ n: 0, label: 'L' })
+<template>
+    <button @click(setN(n + 1))>{{ label }}: {{ n }}</button>
+</template>

@@ -1,0 +1,4 @@
+@const([v, changeV] = useState(0))
+<template>
+    <button @click(changeV(v + 1))>{{ v }}</button>
+</template>

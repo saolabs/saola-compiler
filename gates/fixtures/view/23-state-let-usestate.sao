@@ -1,0 +1,4 @@
+@let([count, setCount] = useState(1))
+<template>
+    <button @click(setCount(count + 1))>{{ count }}</button>
+</template>

@@ -123,6 +123,11 @@ fn lower_ident(name: &str, cx: &LowerCtx) -> Expr {
 
 /// Phân giải lời gọi hàm trần theo chính sách của `HelperResolver`.
 fn lower_callee(name: &str, args: &mut Vec<Expr>, cx: &LowerCtx) -> Expr {
+    // Hàm khai báo bằng `@let/@const(f = (x) => …)` là biến cục bộ của view, KHÔNG phải helper: gọi trực tiếp.
+    // (PHP phát `App.Helper.f(…)`, gọi một helper không tồn tại.)
+    if cx.symbols.get(name).is_some_and(|s| s.ty == SymbolType::Func) {
+        return ident(name);
+    }
     if cx.event {
         // Chỉ method của view, `emit`, `__`/`text`.
         if name == "__" || name == "text" {
@@ -180,6 +185,17 @@ mod tests {
         // Không biểu thức nào trong corpus gọi hàm thuộc App.View, nên chỉ test này bảo vệ nhánh đó.
         assert_eq!(js("section('x')", false, &[]), "App.View.section('x')");
         assert_eq!(js("can('edit') && foo()", false, &[]), "App.View.can('edit') && App.Helper.foo()");
+    }
+
+    #[test]
+    fn declared_local_functions_are_called_directly() {
+        use crate::preprocessor::{Symbol, SymbolType};
+        let mut table = SymbolTable::default();
+        table.add("f", Symbol::new(SymbolType::Func, "@const"));
+        let user = HashSet::new();
+        let cx = LowerCtx { symbols: &table, user_methods: &user, event: false, asset_prefix: "a/" };
+        let e = parse_expr("f(1) + g(2)").unwrap();
+        assert_eq!(print(&lower(&e, &cx)), "f(1) + App.Helper.g(2)");
     }
 
     #[test]

@@ -1,0 +1,4 @@
+@const([n, setN] = useState(0))
+<template>
+    <button @click(setN(n + 1))>{{ n }}</button>
+</template>

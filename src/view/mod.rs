@@ -46,6 +46,19 @@ pub fn compile_render_with(parts: &SourceParts, asset_prefix: &str, ws: Whitespa
     check_scope(parts)?;
     let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
     let mut table: SymbolTable = SymbolCollector::default().collect(&full).clone();
+    // `[a, b] = useState(…)`: a là state, b là setter của a, tên do người dùng đặt. Bộ phân loại của PHP (và `SymbolCollector`, bản
+    // port trung thực) chỉ nhận setter đặt theo `^set[A-Z]`, còn lại coi là state và viết lại lời gọi `b(x)` thành `setB(x)` (hàm không tồn tại).
+    for d in &parts.declarations {
+        if let Some((state, setter)) = usestate_pair(d)? {
+            let mut st = crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::State, if d.starts_with("@let") { "@let" } else { "@const" });
+            st.pattern = Some("destructured".into());
+            table.add(&state, st);
+            let mut se = crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Setter, if d.starts_with("@let") { "@let" } else { "@const" });
+            se.state_of = Some(state.clone());
+            se.pattern = Some("destructured".into());
+            table.add(&setter, se);
+        }
+    }
     // `@vars/@props` là biến nhận từ object dữ liệu truyền vào, CÓ KIỂU HAY KHÔNG đều như nhau: không phải state, không có setter.
     // (PHP: `TypedDeclarations` biến dạng có kiểu thành state kèm setter — không nhất quán với dạng không kiểu; không sao chép.)
     for name in typed_var_names(&parts.declarations)? {
@@ -106,6 +119,28 @@ fn is_typescript(declarations: &[String]) -> bool {
     })
 }
 
+/// Phần tử của `[a, b] = useState(…)`: phần tử đầu là state, phần tử thứ hai LUÔN là setter của nó, cả hai do người dùng đặt tên
+/// (không bắt buộc quy ước `setX`). `None` nếu không phải khai báo kiểu này.
+fn usestate_pair(decl: &str) -> Result<Option<(String, String)>, ViewError> {
+    use crate::support::{extract_parens, find_assignment};
+    let kind = decl.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
+    if !matches!(kind, "let" | "const") {
+        return Ok(None);
+    }
+    let inner = decl.find('(').and_then(|o| extract_parens(decl, o)).ok_or_else(|| ViewError::Structure(format!("khai báo `{decl}` chưa đóng ngoặc")))?;
+    let Some(eq) = find_assignment(&inner) else { return Ok(None) };
+    let (lhs, rhs) = (inner[..eq].trim(), inner[eq + 1..].trim());
+    if !(lhs.starts_with('[') && rhs.contains("useState")) {
+        return Ok(None);
+    }
+    let names: Vec<String> = lhs.trim_start_matches('[').trim_end_matches(']').split(',').map(|n| n.trim().trim_start_matches('$').to_string()).collect();
+    let word = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_');
+    if names.len() != 2 || !names.iter().all(|n| word(n)) {
+        return Err(ViewError::Unsupported(format!("`{lhs} = useState(…)` phải có đúng hai tên: [state, setter]")));
+    }
+    Ok(Some((names[0].clone(), names[1].clone())))
+}
+
 fn check_scope(parts: &SourceParts) -> Result<(), ViewError> {
     let no = |what: &str| Err(ViewError::Unsupported(what.to_string()));
     if !parts.script.is_empty() {
@@ -116,9 +151,10 @@ fn check_scope(parts: &SourceParts) -> Result<(), ViewError> {
     }
     for d in &parts.declarations {
         let name = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
-        if !matches!(name, "state" | "states" | "vars" | "props") {
+        if !matches!(name, "state" | "states" | "useState" | "vars" | "props" | "let" | "const") {
             return no(&format!("khai báo @{name} (đổi cách đọc biến, vd @computed → get$x())"));
         }
+        usestate_pair(d)?; // kiểm cấu trúc sớm; việc đăng ký ký hiệu làm ở `compile_render`
     }
     Ok(())
 }
@@ -175,6 +211,14 @@ mod tests {
     fn typed_declarations_switch_to_typescript_arrows() {
         let out = compile("@states(n: number = 0)\n<template>\n<p>{{ n }}</p>\n</template>").unwrap();
         assert!(out.contains("(parentElement: any) =>"), "{out}");
+    }
+
+    #[test]
+    fn usestate_second_element_is_the_setter_whatever_its_name() {
+        let out = compile("@const([v, changeV] = useState(0))\n<template><b @click(changeV(v + 1))>{{ v }}</b></template>").unwrap();
+        assert!(out.contains("(event) => changeV(v + 1)"), "{out}");
+        assert!(out.contains("[\"v\"]"));
+        assert!(unsupported("@const([a, b, c] = useState(0))\n<template><p>x</p></template>").contains("hai tên"));
     }
 
     #[test]

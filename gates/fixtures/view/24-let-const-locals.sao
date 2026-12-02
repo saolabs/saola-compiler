@@ -1,0 +1,7 @@
+@let(m = 5)
+@const(API = '/x')
+@states({ q: 2 })
+<template>
+    <p>{{ m }} {{ API }} {{ q }}</p>
+    <p data-m="{{ m }}">{{ m + 1 }}</p>
+</template>

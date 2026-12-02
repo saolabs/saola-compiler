@@ -23,11 +23,8 @@ for f in "$HERE"/fixtures/view-unsupported/*.sao; do
   "$BIN" view-render "$f" >/dev/null; rc=$?
   if [ "$rc" != "3" ]; then echo "❌ view-render: $(basename "$f") PHẢI bị từ chối nhưng không"; vr_bad=$((vr_bad+1)); fi
 done
-if [ "$vr_bad" = "0" ] && [ "$vr_ok" -gt 0 ]; then
-  echo "✅ view-render: $vr_ok tệp khớp PHP từng byte, $vr_skip ví dụ ngoài phạm vi (bị từ chối đúng)"
-else
-  echo "❌ view-render: $vr_bad lỗi"; exit 1
-fi
+summary="view-render: $vr_ok tệp khớp PHP từng byte, $vr_skip ví dụ ngoài phạm vi (bị từ chối đúng)"
+# (dòng kết luận chỉ in ở cuối, sau MỌI phần kiểm; tránh in ✅ rồi mới báo lỗi)
 
 # DỮ LIỆU THẬT: mọi tệp .sao thật mà Rust chịu biên dịch PHẢI khớp PHP từng byte (bắt biên dịch sai trong im lặng mà fixture không lộ ra)
 real_ok=0; real_total=0
@@ -52,6 +49,6 @@ for f in "$HERE"/fixtures/view-divergent/*.sao; do
   if [ "$out" != "$php_out" ]; then echo "❌ view-render: $(basename "$f") khác PHP nhiều hơn khai báo"; vr_bad=$((vr_bad+1)); fi
   if [ "$raw" = "$out" ]; then echo "❌ view-render: $(basename "$f") không còn khác PHP — xoá khỏi view-divergent"; vr_bad=$((vr_bad+1)); fi
 done
-if [ "$vr_bad" != "0" ]; then echo "❌ view-render (khác biệt có chủ đích): $vr_bad lỗi"; exit 1; fi
-
+if [ "$vr_bad" != "0" ] || [ "$vr_ok" -le 0 ]; then echo "❌ view-render: $vr_bad lỗi"; exit 1; fi
+echo "✅ $summary"
 exit 0
