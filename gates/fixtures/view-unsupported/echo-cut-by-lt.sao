@@ -1,0 +1,4 @@
+@state(n: number = 0)
+<template>
+<p>{{ n<3 ? 'lo' : 'hi' }}</p>
+</template>

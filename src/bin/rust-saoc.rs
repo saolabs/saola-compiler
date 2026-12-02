@@ -728,6 +728,8 @@ fn handler_diff(file: &str) {
 fn composed_policy(rust: &str, php: &str) -> bool {
     let php = spurious_foreach_to_spread(&spurious_output_to_text(&in_array_to_includes(php)));
     // PHP đổi `{}` rỗng thành `[]` trong biểu thức, nhưng giữ `{}` của tham số config phần tử (`parentElement, {}`)
+    // các phép viết lại được áp ở CẢ HAI phía: ở chế độ tương thích Rust có thể đã phát `App.Helper.count(…)` giống PHP
+    let rust = &in_array_to_includes(rust);
     let rust_arr = rust.replace("{}", "[]").replace("parentElement, []", "parentElement, {}").replace("parentElement: any, []", "parentElement: any, {}");
     let same = |a: &str, b: &str| norm_js(a) == norm_js(b) || keys_subset(a, b);
     same(rust, &php) || same(&rust_arr, &php)
@@ -801,6 +803,11 @@ fn keys_subset(rust: &str, php: &str) -> bool {
     let re = regex::Regex::new(r#"(?:stateKeys: |parentElement, |true, |false, )(\[(?:"[^"]*"(?:, ?"[^"]*")*)?\])"#).unwrap();
     let skel = |s: &str| re.replace_all(s, |c: &regex::Captures| c[0].replace(&c[1], "[]")).into_owned();
     if norm_js(&skel(rust)) != norm_js(&skel(php)) {
+        if std::env::var("DEBUG_POLICY").is_ok() {
+            let (a, b) = (norm_js(&skel(rust)), norm_js(&skel(php)));
+            let at = a.chars().zip(b.chars()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+            eprintln!("keys_subset lệch tại {at} (dài {} vs {}):\n R: {}\n P: {}", a.len(), b.len(), &a[at.saturating_sub(80)..(at + 100).min(a.len())], &b[at.saturating_sub(80)..(at + 100).min(b.len())]);
+        }
         return false;
     }
     let (a, b): (Vec<_>, Vec<_>) = (re.captures_iter(rust).map(|c| c.get(1).unwrap().as_str()).collect(), re.captures_iter(php).map(|c| c.get(1).unwrap().as_str()).collect());

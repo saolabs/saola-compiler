@@ -1,0 +1,12 @@
+@vars(w: number = 3, c: string = 'red', on: boolean = false)
+<template>
+<div>
+    <p style="color: red; margin: 0;">a</p>
+    <p style="width: {{ w }}px; color: {{ c }}">b</p>
+    <p style="--x: {{ w }}">c</p>
+    <p style="{{ on ? 'display:none' : '' }}">d</p>
+    <p style="color:red">e</p>
+    <p style="color:red;" @class({'on': on})>f</p>
+    <p style="">g</p>
+</div>
+</template>

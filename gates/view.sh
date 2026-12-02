@@ -38,8 +38,8 @@ for r in vn360plus lamson.ai saola; do
     [ "$rc" = "0" ] || continue
     # tệp thật: so sau khi chuẩn hoá hình thức (PHP giữ cách viết của tác giả trong biểu thức)
     printf '%s' "$out" > "$tmp.rs"; php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" > "$tmp.php" 2>/dev/null
-    # chấp nhận thêm: khoá phản ứng của PHP rộng hơn (nó đếm cả chữ trong chuỗi/tên thuộc tính), Rust ⊆ PHP
-    if "$BIN" js-same "$tmp.rs" "$tmp.php"; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
+    # chấp nhận: giống sau chuẩn hoá hình thức, hoặc chỉ khác theo các chính sách đã chốt (xem composed_policy)
+    if "$BIN" policy-same "$tmp.rs" "$tmp.php"; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
   done < <(find "$ROOT/$r/resources" -name '*.sao' -not -path '*/node_modules/*' | sort)
 done
 echo "   dữ liệu thật: $real_ok/$real_total tệp .sao biên dịch được bằng Rust và khớp PHP (so theo cấu trúc, bỏ khác biệt hình thức)"

@@ -1,0 +1,6 @@
+@vars(on: boolean = false)
+<template>
+<div>
+    <p class="a"
+</div>
+</template>

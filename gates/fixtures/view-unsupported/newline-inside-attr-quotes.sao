@@ -1,0 +1,5 @@
+@vars(on: boolean = false)
+<template>
+<span title="a
+b">t</span>
+</template>

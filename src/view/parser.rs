@@ -49,7 +49,8 @@ struct P {
 pub fn parse_view(template: &str) -> R<View> {
     let mut p = P { stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false };
     // Phần rìa (dòng trống đầu/cuối do cắt @states, <template>) không thuộc nội dung.
-    let template = template.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
+    let joined = join_multiline_open_tags(template);
+    let template = joined.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
     let all_lines: Vec<&str> = template.split('\n').collect();
     for (idx, line) in all_lines.iter().copied().enumerate() {
         p.peek_cont = all_lines[idx + 1..].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| starts_chain_branch(l.trim_start()));
@@ -285,7 +286,9 @@ impl P {
                 let tag = normalize_tag(&php::to_string(m.get(1).unwrap().as_bytes()))?;
                 let tag_start = pos;
                 pos += m.get(0).unwrap().len();
-                let (attrs, end, self_closing) = scan_tag_end(line, pos);
+                let Some((attrs, end, self_closing)) = scan_tag_end(line, pos) else {
+                    return Err(ViewError::Unsupported(format!("thẻ mở <{tag}> không đóng trên dòng (trải nhiều dòng mà PHP không ghép)")));
+                };
                 pos = end;
                 let void = VOID_ELEMENTS.contains(&tag.as_str()) || self_closing;
                 let attrs = parse_attrs(&attrs, &tag)?;
@@ -408,6 +411,10 @@ impl P {
             pos += c.len_utf8();
             let _ = bytes;
         }
+        // `{{`/`{!!` còn sót trong chữ nghĩa là echo không đóng (hay bị `<` cắt ngang): PHP cũng phát chữ rác, nên từ chối thay vì chép lại
+        if buf.contains("{{") || buf.contains("{!!") {
+            return Err(ViewError::Unsupported("echo `{{ }}` không đóng trong cùng đoạn chữ (bị `<` hay hết dòng cắt ngang)".into()));
+        }
         self.flush(&mut buf);
         Ok(())
     }
@@ -439,7 +446,7 @@ fn normalize_tag(raw: &str) -> R<String> {
 
 /// Từ ngay sau tên thẻ tới `>`: bỏ qua `>` trong nháy và trong ngoặc (`@click(a > b)`).
 /// Trả `(chuỗi thuộc tính, vị trí sau '>', tự đóng)`.
-fn scan_tag_end(line: &str, start: usize) -> (String, usize, bool) {
+fn scan_tag_end(line: &str, start: usize) -> Option<(String, usize, bool)> {
     let b = line.as_bytes();
     let (mut i, mut quote, mut depth) = (start, 0u8, 0i32);
     while i < b.len() {
@@ -458,11 +465,11 @@ fn scan_tag_end(line: &str, start: usize) -> (String, usize, bool) {
             let attrs = &line[start..i];
             let self_closing = attrs.trim_end().ends_with('/');
             let attrs = if self_closing { attrs.trim_end().trim_end_matches('/') } else { attrs };
-            return (attrs.to_string(), i + 1, self_closing);
+            return Some((attrs.to_string(), i + 1, self_closing));
         }
         i += 1;
     }
-    (line[start..].to_string(), b.len(), false)
+    None
 }
 
 /// Thuộc tính của lát cắt đầu: `class="a b"` tĩnh và `@sự_kiện(biểu thức)`. Còn lại: `Unsupported`.
@@ -704,7 +711,6 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
                     }
                 }
             }
-            "style" => return Err(ViewError::Unsupported(format!("thuộc tính `style` trên <{tag}> (PHP phát `styles`)"))),
             _ => {
                 if out.attrs.iter().any(|a| a.name == name) {
                     return Err(ViewError::Unsupported(format!("thuộc tính `{name}` lặp trên <{tag}>")));
@@ -765,4 +771,110 @@ fn wrapper_count(a: &Attrs) -> usize {
 /// Phần tử có thể được nối tiếp bởi `#elseif`/`#else`: chỉ `#if`/`#elseif` đứng một mình (không có vòng lặp bọc ngoài).
 fn chainable(a: &Attrs) -> bool {
     a.each.is_none() && matches!(a.branch, Some(Branch::If(_) | Branch::ElseIf(_)))
+}
+
+/// Ghép các dòng của một thẻ MỞ thành một dòng (port `Html::joinMultilineOpenTags`): chỉ đổi `\n` NẰM TRONG thẻ mở (ngoài nháy) thành dấu cách.
+/// Nhận diện thẻ: sau tên phải là `>`, `/` hoặc khoảng trắng rồi một ký tự mở đầu thuộc tính (`[A-Za-z_@:>/]`) — loại `{{ n<m }}`. Dấu `>` chỉ tính khi ngoài nháy và ngoài ngoặc `()`.
+fn join_multiline_open_tags(t: &str) -> String {
+    let b = t.as_bytes();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0;
+    let name = rx!(r"(?-u)\A<[a-zA-Z][\w-]*");
+    while i < b.len() {
+        let Some(m) = (if b[i] == b'<' { name.find(&b[i..]) } else { None }) else {
+            let ch = t[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        };
+        let after = i + m.end();
+        let next = b.get(after).copied();
+        let is_space = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
+        let ok = match next {
+            Some(b'>') | Some(b'/') => true,
+            Some(c) if is_space(c) => {
+                let mut probe = after;
+                while probe < b.len() && is_space(b[probe]) {
+                    probe += 1;
+                }
+                b.get(probe).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'@' | b':' | b'>' | b'/' | b'#'))
+            }
+            _ => false,
+        };
+        if !ok {
+            out.push('<');
+            i += 1;
+            continue;
+        }
+        let mut buf = t[i..after].to_string();
+        let (mut j, mut depth, mut quote, mut closed) = (after, 0i32, 0u8, false);
+        let mut raw = Vec::new();
+        while j < b.len() {
+            let c = b[j];
+            if quote != 0 {
+                raw.push(c);
+                if c == quote {
+                    quote = 0;
+                }
+                j += 1;
+                continue;
+            }
+            if c == b'"' || c == b'\'' {
+                quote = c;
+                raw.push(c);
+                j += 1;
+                continue;
+            }
+            if c == b'(' {
+                depth += 1;
+            } else if c == b')' && depth > 0 {
+                depth -= 1;
+            }
+            if c == b'>' && depth == 0 {
+                raw.push(c);
+                j += 1;
+                closed = true;
+                break;
+            }
+            raw.push(if c == b'\n' { b' ' } else { c });
+            j += 1;
+        }
+        if !closed {
+            out.push('<');
+            i += 1;
+            continue;
+        }
+        buf.push_str(&String::from_utf8_lossy(&raw));
+        out.push_str(&buf);
+        i = j;
+    }
+    out
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::join_multiline_open_tags as join;
+
+    #[test]
+    fn ghep_the_mo_nhieu_dong() {
+        assert_eq!(join("<a\n  href=\"x\"\n  class=\"y\"\n>t</a>"), "<a   href=\"x\"   class=\"y\" >t</a>");
+    }
+
+    #[test]
+    fn xuong_dong_trong_nhay_duoc_giu() {
+        assert_eq!(join("<a title=\"p\nq\">t</a>"), "<a title=\"p\nq\">t</a>");
+    }
+
+    #[test]
+    fn khong_nham_so_sanh_trong_echo_la_the() {
+        // `<m }}` có `}` sau khoảng trắng nên không phải thẻ: dòng sau không bị ghép
+        let s = "{{ a<m }}\n</p>";
+        assert_eq!(join(s), s);
+        assert_eq!(join("a<b\n>c"), "a<b\n>c".replace("<b\n>", "<b >"));
+    }
+
+    #[test]
+    fn dau_lon_hon_trong_ngoac_khong_dong_the() {
+        assert_eq!(join("<a @if(x>1)\n y>t</a>"), "<a @if(x>1)  y>t</a>");
+    }
 }

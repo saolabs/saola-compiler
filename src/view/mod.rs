@@ -346,7 +346,8 @@ mod tests {
         assert!(unsupported("<script setup>\nfunction f(){}\n</script>\n<template><p>x</p></template>").contains("script"));
         assert!(unsupported("<template>\n@switch(x)\n@endswitch\n</template>").contains("@switch"));
         assert!(unsupported("<template><Foo /></template>").contains("component"));
-        assert!(unsupported("<template><p style=\"color:red\">x</p></template>").contains("style"));
+        assert!(compile("<template><p style=\"color:red\">x</p></template>").is_ok());
+        assert!(unsupported("@states({ a: 1 })\n<template><p @style({'color': 'red'})>x</p></template>").contains("style"));
         assert!(unsupported("<template><input type=text></template>").contains("không có nháy"));
         assert!(unsupported("<template><a href=\"/a\" href=\"/b\">x</a></template>").contains("lặp"));
         assert!(unsupported("<template><p :title=\"x\">x</p></template>").contains("rút gọn"));
