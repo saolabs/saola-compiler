@@ -168,6 +168,10 @@ impl<'a> Emitter<'a> {
             Node::If(block) => self.if_block(block, indent),
             Node::Foreach(f) => self.foreach_block(f, indent),
             Node::Include(i) => Ok(self.include(i, indent)),
+            Node::BlockOutlet(name) => {
+                let base = self.ids.next_block_outlet();
+                Ok(format!("{indent}this.blockOutlet({}, \"{name}\", parentElement)", self.format_id(&base)))
+            }
             Node::Block { name, .. } | Node::LongSection { name, .. } | Node::Section { name, .. } => {
                 Err(ViewError::Unsupported(format!("@block/@section('{name}') chỉ có nghĩa ở gốc của view có @extends (PHP báo lỗi hoặc phát JS hỏng)")))
             }
@@ -222,6 +226,7 @@ impl<'a> Emitter<'a> {
                     self.collect_state(&f.children, out);
                 }
                 Node::Include(i) => i.data.iter().for_each(|(_, v)| self.state_vars(v, out)),
+                Node::BlockOutlet(_) => {}
                 Node::Element(e) => self.collect_state(&e.children, out),
                 Node::Block { children, .. } | Node::LongSection { children, .. } => self.collect_state(children, out),
                 Node::Section { value, .. } => self.state_vars(value, out),

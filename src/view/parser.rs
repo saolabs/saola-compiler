@@ -61,11 +61,18 @@ pub fn parse_view(template: &str) -> R<View> {
     // mặt chữ Jinja: hạ về dòng directive, đồng thời bật phương ngữ biểu thức Jinja cho cả lần parse này
     let lowered = super::jinja::lower(template)?;
     let _dialect = crate::expr::jinja_dialect(lowered.is_some());
-    let joined = split_inline_directives(&join_multiline_open_tags(&strip_multiline_comments(lowered.as_deref().unwrap_or(template))));
-    let template = joined.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
+    // PHP cắt rìa trước, gỡ `@pageStart/@pageEnd` sau: khoảng trắng đứng trước/sau chúng còn lại trong cây.
+    let stripped = strip_multiline_comments(lowered.as_deref().unwrap_or(template));
+    let edge = stripped.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
+    let joined = split_inline_directives(&join_multiline_open_tags(&remove_page_directives(edge)));
+    let template = joined.as_str();
     let all_lines: Vec<&str> = template.split('\n').collect();
     for (idx, line) in all_lines.iter().copied().enumerate() {
         p.peek_cont = all_lines[idx + 1..].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| starts_chain_branch(l.trim_start()));
+        if let Some(ws) = line.strip_suffix('\u{2}') {
+            p.add_text(ws);
+            continue;
+        }
         let flagged = line.contains('\u{1}');
         let cleaned: String;
         let line = if flagged {
@@ -291,6 +298,9 @@ impl P {
                 return Err(ViewError::Structure("@endforeach ngoài @foreach".into()));
             }
             self.pop_frame();
+        } else if let Some(c) = rx!(r#"(?-u)\A@(?:useBlock|blockOutlet|blockoutlet)\s*\(\s*(?:'(\w+)'|"(\w+)")\s*\)\z"#).captures(b) {
+            let name = php::to_string(c.get(1).or_else(|| c.get(2)).expect("tên outlet").as_bytes());
+            self.push_node(Node::BlockOutlet(name));
         } else {
             return Err(ViewError::Unsupported(format!("directive `{}`", line.split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or(line))));
         }
@@ -962,8 +972,26 @@ fn inline_pair_line() -> &'static regex::bytes::Regex {
 /// PHP tách lệnh khối viết cùng dòng với nội dung (`@if(a)<i>y</i>@endif`, `@else<s>n</s>@endif`, `@foreach(…)@key(k)<li>…</li>@endforeach`,
 /// `<b>x</b>@if(a)…`) thành các dòng riêng: mỗi lệnh một dòng, phần nội dung giữa các lệnh là dòng nội dung thường (không thụt lề).
 /// Chỉ tách khi lệnh đứng đầu dòng, hoặc sau `>` / `}` / dấu cách / một lệnh khác (không đụng chữ dính liền như `a@else.com` hay nháy thuộc tính).
+/// `@pageStart/@pageEnd/@pageOpen/@pageClose/@docStart/@docEnd` chỉ có nghĩa cho bộ phát Blade; JS bỏ chúng theo từng dòng: phần còn
+/// lại của dòng giữ nguyên (thụt lề của dòng `@pageEnd` thành một đoạn chữ), dòng chỉ có lệnh thì biến mất cả xuống dòng.
+fn remove_page_directives(template: &str) -> String {
+    let re = rx!(r"(?-u)(?i)@(?:pageStart|pageOpen|pageEnd|pageClose|docStart|docEnd)\b");
+    let lines: Vec<String> = template
+        .split('\n')
+        .filter_map(|l| {
+            if !re.is_match(l.as_bytes()) {
+                return Some(l.to_string());
+            }
+            let rest = php::to_string(&re.replace_all(l.as_bytes(), &b""[..]));
+            // chỉ còn khoảng trắng: giữ làm một đoạn chữ riêng NHƯNG không xuống dòng (`\u{2}` báo cho vòng đọc dòng)
+            if rest.is_empty() { None } else if rest.trim().is_empty() { Some(format!("{rest}\u{2}")) } else { Some(rest) }
+        })
+        .collect();
+    lines.join("\n")
+}
+
 fn split_inline_directives(template: &str) -> String {
-    let head = rx!(r"(?-u)\A@(?:(?:if|elseif|foreach|key|include)\s*\(|(?:else|endif|endforeach)\b)");
+    let head = rx!(r"(?-u)\A@(?:(?:if|elseif|foreach|key|include|useBlock)\s*\(|(?:else|endif|endforeach)\b)");
     let mut out: Vec<String> = Vec::new();
     for line in template.split('\n') {
         let b = line.as_bytes();

@@ -1,0 +1,14 @@
+<script setup lang="ts">
+    @vars(title: string = 'a')
+</script>
+
+<template>
+    @docStart
+    @pageOpen
+    <main>
+        <h1>{{ title }}</h1>
+        @useBlock("body")
+    </main>
+    @pageClose
+    @docEnd
+</template>

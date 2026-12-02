@@ -28,6 +28,7 @@ fn nodes(out: &mut String, ns: &[Node], branch: usize) {
             // dựng thân vòng lặp MỘT lần để kiểm bố cục
             Node::Foreach(f) => nodes(out, &f.children, branch),
             Node::Include(_) => out.push_str("<!--include-->"),
+            Node::BlockOutlet(_) => out.push_str("<!--outlet-->"),
             Node::Block { children, .. } | Node::LongSection { children, .. } => nodes(out, children, branch),
             Node::Section { .. } => {}
             Node::Element(e) => {

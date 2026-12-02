@@ -1,0 +1,10 @@
+<template>
+    @pageStart
+    <div class="shell">
+        <header>h</header>
+        @useBlock('content')
+        <aside>@useBlock('side')</aside>
+        @blockOutlet('footer')
+    </div>
+    @pageEnd
+</template>

@@ -86,6 +86,8 @@ pub struct ViewMeta {
     pub has_sections: bool,
     pub render_long_sections: Vec<String>,
     pub prerender_sections: Vec<String>,
+    /// Giá trị `@cache(...)` (`true`, `false` hoặc `{ ttl: N }`), in nguyên văn thành `cache:` cuối cấu hình.
+    pub cache: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,8 +131,11 @@ impl ViewMeta {
             format!("hasPrerender: {},", b(self.has_prerender)),
             format!("renderLongSections: {},", list(&self.render_long_sections)),
             "renderSections: [],".into(),
-            format!("prerenderSections: {}", list(&self.prerender_sections)),
+            format!("prerenderSections: {}{}", list(&self.prerender_sections), if self.cache.is_some() { "," } else { "" }),
         ]);
+        if let Some(c) = &self.cache {
+            out.push(format!("cache: {c}"));
+        }
         out
     }
 }
@@ -262,6 +267,26 @@ fn strip_await(blade: &str) -> (String, bool) {
     (kept.join("\n"), found)
 }
 
+/// `@cache(...)` do bộ tách đặt ở đầu blade: bóc ra làm cấu hình (PHP `parseCache`: chỉ nhận `true`, `false`, `{ ttl: <số> }`).
+fn strip_cache(blade: &str) -> Result<(String, Option<String>), ViewError> {
+    let mut cache = None;
+    let mut kept = Vec::new();
+    for l in blade.split('\n') {
+        let t = l.trim();
+        if let Some(inner) = t.strip_prefix("@cache").map(str::trim_start).and_then(|r| r.strip_prefix('(')).and_then(|r| r.strip_suffix(')')) {
+            let v = inner.trim();
+            let ok = matches!(v, "true" | "false") || crate::rx!(r"(?-u)\A\{\s*ttl\s*:\s*\d+\s*\}\z").is_match(v.as_bytes());
+            if !ok {
+                return Err(ViewError::Structure(format!("@cache chỉ nhận true, false hoặc {{ ttl: <số mili giây> }}, nhận được: {v}")));
+            }
+            cache.get_or_insert_with(|| v.to_string());
+            continue;
+        }
+        kept.push(l);
+    }
+    Ok((kept.join("\n"), cache))
+}
+
 /// Như `compile_render` nhưng trả cả các mảnh script (import, thân constructor, `setUserDefinedConfig`) và cấu hình.
 pub fn compile_view(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<ViewOutput, ViewError> {
     let c = compile_all(parts, asset_prefix, ws, legacy_access_params)?;
@@ -336,7 +361,8 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     for name in computed_names(&parts.declarations)? {
         table.add(&name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Computed, "@computed"));
     }
-    let (blade, has_await) = strip_await(&parts.blade);
+    let (blade, cache) = strip_cache(&parts.blade)?;
+    let (blade, has_await) = strip_await(&blade);
     let mut view = parse_view(&blade)?;
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
@@ -386,6 +412,7 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
         render_long_sections: sections.iter().filter(|s| long(s)).map(|s| s.name.clone()).collect(),
         // section đi qua `prerender()` khi trang `@await` có `prerender`: tất cả (tĩnh thì vẽ sẵn, động thì hiện khung chờ)
         prerender_sections: if has_prerender { sections.iter().filter(|s| has_await || s.preloader).map(|s| s.name.clone()).collect() } else { Vec::new() },
+        cache,
         sections,
     };
     Ok(Compiled { table, render, script: script_data, meta })
@@ -761,4 +788,18 @@ pub fn view_html(parts: &SourceParts, ws: Whitespace, branch: usize) -> Result<S
         condense(&mut view, facts);
     }
     Ok(to_html(&view, branch))
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::strip_cache;
+
+    #[test]
+    fn cache_values_follow_php() {
+        assert_eq!(strip_cache("@cache(false)\n<p/>").unwrap(), ("<p/>".to_string(), Some("false".to_string())));
+        assert_eq!(strip_cache("@cache({ ttl: 5 })\nx").unwrap().1.as_deref(), Some("{ ttl: 5 }"));
+        assert!(strip_cache("@cache(maybe)\nx").is_err());
+        assert!(strip_cache("@cache({ ttl: abc })\nx").is_err());
+        assert_eq!(strip_cache("x\ny").unwrap().1, None);
+    }
 }

@@ -589,7 +589,7 @@ fn config_text(meta: &ViewMeta) -> String {
         format!("{{\n{}\n    }}", parts.join(",\n"))
     };
     format!(
-        "hasSuperView: {},\n    viewType: 'view',\n    sections: {sections},\n    wrapperConfig: {{ enable: false, tag: null, subscribe: true, attributes: {{}} }},\n    hasAwaitData: {},\n    hasFetchData: false,\n    usesVars: {},\n    hasSections: {},\n    hasSectionPreload: {},\n    hasPrerender: {},\n    renderLongSections: {},\n    renderSections: [],\n    prerenderSections: {}",
+        "hasSuperView: {},\n    viewType: 'view',\n    sections: {sections},\n    wrapperConfig: {{ enable: false, tag: null, subscribe: true, attributes: {{}} }},\n    hasAwaitData: {},\n    hasFetchData: false,\n    usesVars: {},\n    hasSections: {},\n    hasSectionPreload: {},\n    hasPrerender: {},\n    renderLongSections: {},\n    renderSections: [],\n    prerenderSections: {}{}",
         b(meta.has_super_view),
         b(meta.has_await),
         b(meta.uses_vars),
@@ -597,7 +597,8 @@ fn config_text(meta: &ViewMeta) -> String {
         b(meta.sections.iter().any(|s| s.preloader)),
         b(meta.has_prerender),
         list(&meta.render_long_sections),
-        list(&meta.prerender_sections)
+        list(&meta.prerender_sections),
+        meta.cache.as_ref().map(|c| format!(",\n    cache: {c}")).unwrap_or_default()
     )
 }
 

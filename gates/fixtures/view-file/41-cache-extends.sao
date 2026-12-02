@@ -1,0 +1,8 @@
+@viewtype('component')
+@cache(true)
+<template>
+    @extends('layouts.app')
+    @block('content')
+    <p>a</p>
+    @endblock
+</template>

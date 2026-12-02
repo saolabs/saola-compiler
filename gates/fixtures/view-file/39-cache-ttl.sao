@@ -1,0 +1,9 @@
+@cache({ ttl: 30000 })
+@viewtype('layout')
+<script setup lang="ts">
+    @vars(title: string = 'x')
+</script>
+
+<template>
+    <h1>{{ title }}</h1>
+</template>

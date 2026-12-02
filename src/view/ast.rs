@@ -31,6 +31,8 @@ pub enum Node {
     If(IfBlock),
     Foreach(Foreach),
     Include(Include),
+    /// `@useBlock('tên')` / `@blockOutlet('tên')`: chỗ layout nhận nội dung `@block` của trang con.
+    BlockOutlet(String),
     /// `@block('tên') … @endblock` ở gốc của view có `@extends`: nội dung điền vào vùng của layout. Id hydrate bên trong có tiền tố `s<tên>-`.
     Block { name: String, children: Vec<Node>, src: String, registered: bool },
     /// `@section('tên', biểu_thức)`: giá trị ngắn (meta title…).
