@@ -10,3 +10,5 @@ Cổng khẳng định đầu ra Rust == PHP sau `sed` (khác biệt chỉ đún
   (`setN({"handler":"Number","params":[… "@EVENT".target.value]})`) và còn đổi `items.slice(1)` thành `array_slice` (ánh xạ method JS → hàm PHP) — JS hỏng/sai nghĩa. Rust phát `setN(Number(event.target.value))`, `setList(items.slice(1))`.
 - `vars-have-no-setter`: `@vars/@props` là biến dữ liệu, không có setter (typed hay không). PHP coi `setCount` là setter ngầm của biến và bọc hai lần
   (`setCount(setCount(count + 1))`); Rust coi đó là lời gọi method `setCount` của view (descriptor), tức không làm gì nếu view không định nghĩa nó.
+- `access-params-lazy`: tham số descriptor dạng truy cập thuần (`a.b`, `row.id`, `field['k']`, `items[0]`) được tính LÚC BẤM (`() => …`), theo quyết định của tác giả 02/12.
+  PHP đưa chúng vào dưới dạng GIÁ TRỊ lúc gắn (lỗi thời nếu dữ liệu đổi mà phần tử không vẽ lại). Hằng và `$event` không đổi.

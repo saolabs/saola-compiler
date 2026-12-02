@@ -34,6 +34,11 @@ pub fn compile_render(parts: &SourceParts, asset_prefix: &str) -> Result<String,
     compile_render_with(parts, asset_prefix, Whitespace::Php)
 }
 
+/// Như `compile_render_with` nhưng giữ hành vi cũ của PHP cho tham số descriptor dạng truy cập (chỉ để đo độ khớp với PHP).
+pub fn compile_render_legacy(parts: &SourceParts, asset_prefix: &str, ws: Whitespace) -> Result<String, ViewError> {
+    compile_render_opts(parts, asset_prefix, ws, true)
+}
+
 /// Chính sách khoảng trắng của đầu ra.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Whitespace {
@@ -44,6 +49,10 @@ pub enum Whitespace {
 }
 
 pub fn compile_render_with(parts: &SourceParts, asset_prefix: &str, ws: Whitespace) -> Result<String, ViewError> {
+    compile_render_opts(parts, asset_prefix, ws, false)
+}
+
+fn compile_render_opts(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<String, ViewError> {
     check_scope(parts)?;
     let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
     let mut table: SymbolTable = SymbolCollector::default().collect(&full).clone();
@@ -69,7 +78,7 @@ pub fn compile_render_with(parts: &SourceParts, asset_prefix: &str, ws: Whitespa
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
     }
-    render_body(&view, &table, asset_prefix, is_typescript(&parts.declarations))
+    render_body(&view, &table, asset_prefix, is_typescript(&parts.declarations), legacy_access_params)
 }
 
 /// Khai báo có kiểu (`@vars(a: string = 'x')`, `@states(n: number = 0)`) đưa cả đầu ra sang TypeScript;
@@ -303,6 +312,16 @@ mod tests {
             let out = compile(&format!("{decl}\n<template><b @click(setN(n + 1))>x</b></template>")).unwrap();
             assert!(out.contains("{\"handler\":\"setN\",\"params\":["), "{decl}: {out}");
         }
+    }
+
+    #[test]
+    fn access_params_are_lazy_by_default_and_legacy_mode_matches_php() {
+        let src = "<template><button @click(go(row.id, items[0], 'k'))>x</button></template>";
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let lazy = compile_render(&parts, "a/").unwrap();
+        assert!(lazy.contains("{\"handler\":\"go\",\"params\":[() => row.id,() => items[0],'k']}"), "{lazy}");
+        let legacy = compile_render_legacy(&parts, "a/", Whitespace::Php).unwrap();
+        assert!(legacy.contains("{\"handler\":\"go\",\"params\":[row.id,items[0],'k']}"), "{legacy}");
     }
 
     #[test]

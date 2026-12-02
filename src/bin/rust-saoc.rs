@@ -525,14 +525,15 @@ fn expr_diff(args: &[String]) {
 /// `view-render <tệp.sao>`: in thân `render()` (dạng cuối) do emitter IR view sinh, hoặc `UNSUPPORTED: lý do` (thoát 3).
 fn view_render(file: &str, flags: &[String], html_out: bool) {
     use laravel_rust_compiler::source::SourceSplitter;
-    use laravel_rust_compiler::view::{compile_render_with, CssFacts, Whitespace};
-    let (mut html_ws, mut css_files, mut branch, mut assume_no_css) = (false, Vec::new(), 0usize, false);
+    use laravel_rust_compiler::view::{compile_render_legacy, compile_render_with, CssFacts, Whitespace};
+    let (mut html_ws, mut css_files, mut branch, mut assume_no_css, mut legacy) = (false, Vec::new(), 0usize, false, false);
     let mut it = flags.iter();
     while let Some(f) = it.next() {
         match f.as_str() {
             "--html-whitespace" => html_ws = true,
             "--css" => css_files.push(it.next().expect("--css cần đường dẫn").clone()),
             "--assume-no-css" => assume_no_css = true,
+            "--legacy-access-params" => legacy = true,
             "--branch" => branch = it.next().expect("--branch cần số").parse().expect("số nhánh"),
             other => {
                 eprintln!("cờ lạ: {other}");
@@ -564,7 +565,8 @@ fn view_render(file: &str, flags: &[String], html_out: bool) {
         }
         return;
     }
-    match compile_render_with(&parts, "static/saola/web/assets/", ws) {
+    let result = if legacy { compile_render_legacy(&parts, "static/saola/web/assets/", ws) } else { compile_render_with(&parts, "static/saola/web/assets/", ws) };
+    match result {
         Ok(body) => println!("{body}"),
         Err(e) => {
             println!("UNSUPPORTED: {e}");
@@ -600,9 +602,9 @@ fn css_facts(files: &[String]) {
 /// Phân loại: khớp / Rust từ chối (nêu lý do) / khác PHP (in ví dụ).
 fn handler_diff(file: &str) {
     use laravel_rust_compiler::source::SourceSplitter;
-    use laravel_rust_compiler::view::compile_render;
+    use laravel_rust_compiler::view::{compile_render, compile_render_legacy, Whitespace};
     use std::collections::BTreeMap;
-    let (mut total, mut same, mut same_fmt, mut php_err, mut policy) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut total, mut same, mut same_fmt, mut php_err, mut policy, mut lazy_access) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let mut rejected: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut differ: Vec<(String, String, String)> = Vec::new();
     for line in std::fs::read_to_string(file).expect("đọc oracle").lines() {
@@ -619,7 +621,13 @@ fn handler_diff(file: &str) {
             continue;
         }
         let parts = SourceSplitter::default().split(&src).expect("tách được");
-        match compile_render(&parts, "static/saola/web/assets/") {
+        // đo độ khớp với PHP ở chế độ tương thích (tham số truy cập tính lúc gắn); chế độ mặc định (tính lúc bấm) được đo riêng ở `lazy_access`
+        if let (Ok(d), Ok(l)) = (compile_render(&parts, "static/saola/web/assets/"), compile_render_legacy(&parts, "static/saola/web/assets/", Whitespace::Php)) {
+            if d != l {
+                lazy_access += 1;
+            }
+        }
+        match compile_render_legacy(&parts, "static/saola/web/assets/", Whitespace::Php) {
             Ok(body) if body == php => same += 1,
             Ok(body) if norm_js(&body) == norm_js(&php) => same_fmt += 1,
             // chính sách đã chốt: PHP đổi object rỗng `{}` thành mảng `[]`, Rust giữ `{}`
@@ -634,7 +642,7 @@ fn handler_diff(file: &str) {
         }
     }
     let rej: usize = rejected.values().map(|v| v.0).sum();
-    println!("handler thật (khác nhau theo tệp): {total}; PHP lỗi: {php_err}; KHỚP từng byte: {same}; KHỚP khi bỏ khác biệt hình thức (khoảng cách/kiểu nháy): {same_fmt}; Rust từ chối: {rej}; KHÁC DO CHÍNH SÁCH ({{}} giữ nguyên): {policy}; CHƯA GIẢI THÍCH: {}", differ.len());
+    println!("handler thật (khác nhau theo tệp): {total}; PHP lỗi: {php_err}; KHỚP từng byte: {same}; KHỚP khi bỏ khác biệt hình thức (khoảng cách/kiểu nháy): {same_fmt}; Rust từ chối: {rej}; KHÁC DO CHÍNH SÁCH ({{}} giữ nguyên): {policy}; CHƯA GIẢI THÍCH: {}; (mặc định tính lúc bấm khác chế độ PHP ở {lazy_access} handler)", differ.len());
     let mut r: Vec<_> = rejected.into_iter().collect();
     r.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
     println!("--- lý do từ chối");

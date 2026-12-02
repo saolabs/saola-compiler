@@ -45,6 +45,19 @@ fn contains_call(e: &Expr) -> bool {
     }
 }
 
+/// Chuỗi truy cập thuần: `a.b`, `a['k']`, `a[i].b` (gốc là định danh, không gọi hàm, không literal đứng một mình).
+fn is_access_chain(e: &Expr) -> bool {
+    fn rooted(e: &Expr) -> bool {
+        match e {
+            Expr::Ident(_) => true,
+            Expr::Member { obj, .. } => rooted(obj),
+            Expr::Index { obj, key, .. } => rooted(obj) && (matches!(**key, Expr::Str(_) | Expr::Num(_)) || rooted(key)),
+            _ => false,
+        }
+    }
+    matches!(e, Expr::Member { .. } | Expr::Index { .. }) && rooted(e)
+}
+
 impl<'a> Emitter<'a> {
     /// Nhóm các mục theo tên sự kiện (giữ thứ tự xuất hiện): `click: [m1, m2], input: [m3]`.
     pub(super) fn events_js(&self, events: &[EventBinding]) -> R<String> {
@@ -161,7 +174,11 @@ impl<'a> Emitter<'a> {
         if looks_like_expression(&text) || mentions_event(e) {
             return Ok(format!("({}) => {}", self.param("event"), arrow_body(&text)));
         }
-        // hằng (chuỗi/số) và chuỗi truy cập thuần: giá trị cố định lúc gắn (hợp đồng hiện có của PHP)
+        // chuỗi truy cập thuần (`items[0]`, `row.id`): PHP đưa vào dưới dạng GIÁ TRỊ lúc gắn nên lỗi thời nếu dữ liệu đổi mà phần tử không vẽ lại.
+        // Quyết định của tác giả (02/12): tính LÚC BẤM, như định danh trần (`() => x`). Hằng (chuỗi/số) vẫn là giá trị cố định.
+        if !self.legacy_access_params && is_access_chain(e) {
+            return Ok(format!("() => {text}"));
+        }
         Ok(text)
     }
 }

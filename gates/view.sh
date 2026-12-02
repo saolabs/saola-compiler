@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# (Các phép so với PHP chạy ở chế độ --legacy-access-params: tham số descriptor dạng truy cập tính lúc gắn như PHP; chế độ mặc định tính lúc bấm
+#  được khoá bằng fixture view-divergent/access-params-lazy.)
 # Cổng view-render (IR view, lát cắt đầu): thân render() của emitter Rust phải GIỐNG TỪNG BYTE compiler PHP trên các tệp
 # nằm trong phạm vi (fixture + examples). Tệp ngoài phạm vi phải bị TỪ CHỐI (thoát 3), không được biên dịch sai.
 # Dùng: gates/view.sh (đã build rust-saoc). Thoát 0 nếu đạt. In một dòng kết quả.
@@ -8,7 +10,7 @@ ROOT="$HERE/../.."
 BIN="$HERE/../target/debug/rust-saoc"
 vr_ok=0; vr_skip=0; vr_bad=0
 for f in "$HERE"/fixtures/view/*.sao "$ROOT"/compiler/examples/src/*.sao; do
-  out="$("$BIN" view-render "$f")"; rc=$?
+  out="$("$BIN" view-render "$f" --legacy-access-params)"; rc=$?
   if [ "$rc" = "3" ]; then
     case "$f" in */fixtures/view/*) echo "❌ view-render: fixture $(basename "$f") không được hỗ trợ: $out"; vr_bad=$((vr_bad+1));; *) vr_skip=$((vr_skip+1));; esac
     continue
@@ -20,7 +22,7 @@ for f in "$HERE"/fixtures/view/*.sao "$ROOT"/compiler/examples/src/*.sao; do
   fi
 done
 for f in "$HERE"/fixtures/view-unsupported/*.sao; do
-  "$BIN" view-render "$f" >/dev/null; rc=$?
+  "$BIN" view-render "$f" --legacy-access-params >/dev/null; rc=$?
   if [ "$rc" != "3" ]; then echo "❌ view-render: $(basename "$f") PHẢI bị từ chối nhưng không"; vr_bad=$((vr_bad+1)); fi
 done
 summary="view-render: $vr_ok tệp khớp PHP từng byte, $vr_skip ví dụ ngoài phạm vi (bị từ chối đúng)"
@@ -32,7 +34,7 @@ for r in vn360plus lamson.ai saola; do
   [ -d "$ROOT/$r/resources" ] || continue
   while IFS= read -r f; do
     real_total=$((real_total+1))
-    out="$("$BIN" view-render "$f" 2>/dev/null)"; rc=$?
+    out="$("$BIN" view-render "$f" --legacy-access-params 2>/dev/null)"; rc=$?
     [ "$rc" = "0" ] || continue
     # tệp thật: so sau khi chuẩn hoá hình thức (PHP giữ cách viết của tác giả trong biểu thức)
     if [ "$(printf '%s' "$out" | "$BIN" normalize-js)" = "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" 2>/dev/null | "$BIN" normalize-js)" ]; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
@@ -43,10 +45,10 @@ echo "   dữ liệu thật: $real_ok/$real_total tệp .sao biên dịch đư�
 # chỉ khác HÌNH THỨC (khoảng cách, kiểu nháy, khoá object có nháy): so sau khi chuẩn hoá, cấu trúc và nội dung chuỗi vẫn phải khớp
 for f in "$HERE"/fixtures/view-format/*.sao; do
   [ -e "$f" ] || continue
-  out="$("$BIN" view-render "$f" | "$BIN" normalize-js)"
+  out="$("$BIN" view-render "$f" --legacy-access-params | "$BIN" normalize-js)"
   php_out="$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" | "$BIN" normalize-js)"
   if [ "$out" != "$php_out" ]; then echo "❌ view-render: $(basename "$f") khác PHP về CẤU TRÚC (không chỉ hình thức)"; vr_bad=$((vr_bad+1)); fi
-  if [ "$("$BIN" view-render "$f")" = "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f")" ]; then echo "❌ view-render: $(basename "$f") giống PHP từng byte — chuyển sang fixtures/view"; vr_bad=$((vr_bad+1)); fi
+  if [ "$("$BIN" view-render "$f" --legacy-access-params)" = "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f")" ]; then echo "❌ view-render: $(basename "$f") giống PHP từng byte — chuyển sang fixtures/view"; vr_bad=$((vr_bad+1)); fi
 done
 
 # khác biệt có chủ đích: Rust == PHP sau khi áp phép sed đã khai báo (khác biệt chỉ đúng như vậy)

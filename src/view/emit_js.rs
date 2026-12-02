@@ -12,6 +12,9 @@ use std::collections::{BTreeSet, HashSet};
 type R<T> = Result<T, ViewError>;
 
 pub(super) struct Emitter<'a> {
+    /// `true` = hành vi cũ của PHP: tham số descriptor là chuỗi truy cập (`items[0]`, `row.id`) được đưa vào dưới dạng GIÁ TRỊ lúc gắn.
+    /// `false` (mặc định, quyết định 02/12): bọc hàm để tính LÚC BẤM. Cờ này chỉ để đo độ khớp với PHP.
+    pub(super) legacy_access_params: bool,
     ids: HydrateIdGenerator,
     pub(super) symbols: &'a SymbolTable,
     user_methods: HashSet<String>,
@@ -24,8 +27,8 @@ pub(super) struct Emitter<'a> {
 
 /// Thân `render()` ở dạng CUỐI CÙNG (đã thụt lề như khi PHP nhúng vào khung): từ `let parentElement…`
 /// đến `]);`, mỗi dòng cách nhau `\n`, không có `\n` cuối.
-pub fn render_body(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool) -> R<String> {
-    let mut e = Emitter { ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), asset_prefix, hoisted: vec![], ts: typescript };
+pub fn render_body(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool) -> R<String> {
+    let mut e = Emitter { legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), asset_prefix, hoisted: vec![], ts: typescript };
     let children = e.children_list(&view.children, "    ")?;
     let arrow = e.arrow_parent();
     let mut lines: Vec<String> = vec!["let parentElement = this.parentElement;".into(), "let parentReactive = null;".into()];
