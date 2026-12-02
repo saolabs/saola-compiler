@@ -17,3 +17,4 @@ path = "src/bin/rust-saoc.rs"
 [dependencies]
 regex = "1"
 md5 = "0.7"
+serde_json = { version = "1", features = ["preserve_order"] }
