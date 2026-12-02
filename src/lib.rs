@@ -6,4 +6,6 @@
 //! Mỗi tầng được kiểm bằng các cổng golden của compiler PHP
 //! (`compiler/tests/Parity/<cổng>/`): cùng stdin, stdout phải khớp từng byte.
 pub mod hydration;
+pub mod error;
+pub mod source;
 pub mod support;

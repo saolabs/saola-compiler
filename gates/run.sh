@@ -38,4 +38,18 @@ else
   echo "❌ balanced"; FAILED=$((FAILED+1))
 fi
 
+# source-split: golden cũ của PHP đã lệch với corpus hiện tại (đỏ sẵn bên PHP), nên oracle là
+# chính subject.php chạy trực tiếp trên cùng danh sách tệp (tệp thật của saola + fixture).
+ROOT="$HERE/../.."
+files="$(mktemp)"
+{ find "$ROOT/saola/resources" -name '*.sao' | sort; find "$PARITY/source-split/fixtures" -name '*.sao' | sort; } > "$files"
+total=$(wc -l < "$files" | tr -d ' ')
+if "$BIN" gate source-split < "$files" > "$files.rust" && php "$PARITY/source-split/subject.php" < "$files" > "$files.php" && diff -q "$files.rust" "$files.php" >/dev/null; then
+  echo "✅ source-split ($total tệp)"
+else
+  echo "❌ source-split ($total tệp)"; FAILED=$((FAILED+1))
+  diff "$files.rust" "$files.php" | head -4 | cut -c1-300
+fi
+rm -f "$files" "$files.rust" "$files.php"
+
 exit $FAILED

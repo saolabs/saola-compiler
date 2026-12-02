@@ -10,7 +10,7 @@ fn main() {
     match args.as_slice() {
         [cmd, gate] if cmd == "gate" => run_gate(gate),
         _ => {
-            eprintln!("dùng: rust-saoc gate <hydrate-id|id-generator|balanced>");
+            eprintln!("dùng: rust-saoc gate <hydrate-id|id-generator|balanced|source-split>");
             std::process::exit(2);
         }
     }
@@ -21,6 +21,7 @@ fn run_gate(name: &str) {
         "hydrate-id" => gate_hydrate_id(),
         "id-generator" => gate_id_generator(),
         "balanced" => gate_balanced(),
+        "source-split" => gate_source_split(),
         other => {
             eprintln!("rust-saoc: cổng '{other}' chưa port");
             std::process::exit(2);
@@ -117,5 +118,50 @@ fn gate_balanced() {
             "extract": ok(json!(sup::extract_parens(&input, 0))),
         });
         writeln!(out, "{}\t{}", php_json(&json!(input)), php_json(&result)).unwrap();
+    }
+}
+
+/// Thư mục gốc repo: tổ tiên đầu tiên có `builder/src/index.js` (như `repoRoot()` của subject.php).
+fn repo_root(from: &std::path::Path) -> std::path::PathBuf {
+    let mut dir = from.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    loop {
+        if dir.join("builder/src/index.js").is_file() {
+            return dir;
+        }
+        match dir.parent() {
+            Some(p) => dir = p.to_path_buf(),
+            None => panic!("Không tìm thấy repo root"),
+        }
+    }
+}
+
+/// stdin: mỗi dòng một đường dẫn `.sao`. stdout: `đường_dẫn_tương_đối<TAB>json`.
+fn gate_source_split() {
+    use laravel_rust_compiler::source::SourceSplitter;
+    let splitter = SourceSplitter::default();
+    let out = io::stdout();
+    let mut out = io::BufWriter::new(out.lock());
+    for line in io::stdin().lock().lines() {
+        let line = line.unwrap();
+        let file = line.trim();
+        if file.is_empty() {
+            continue;
+        }
+        let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.into());
+        let root = repo_root(&path);
+        let payload = match splitter.split(&std::fs::read_to_string(file).expect("đọc được tệp")) {
+            Ok(p) => json!({
+                "declarations": p.declarations,
+                "blade": p.blade,
+                "bladeWithSSR": p.blade_with_ssr,
+                "script": p.script,
+                "style": p.style,
+                "cleanedContent": p.cleaned_content,
+                "wrapperType": p.wrapper_type,
+            }),
+            Err(_) => json!({"__error__": "Saola\\Compiler\\CompileException"}),
+        };
+        let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().to_string();
+        writeln!(out, "{relative}\t{}", php_json(&payload)).unwrap();
     }
 }
