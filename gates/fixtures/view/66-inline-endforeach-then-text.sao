@@ -1,0 +1,7 @@
+@vars(items: any[] = [])
+<template>
+    <div>
+    @foreach(items as it)
+        <b>{{ it }}</b>
+    @endforeach</div>
+</template>

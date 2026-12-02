@@ -1,0 +1,7 @@
+@vars(items: any[] = [])
+<template>
+    <div>
+        @foreach(items as it)@key(it['id'])<li>{{ it['name'] }}</li>@endforeach
+        @foreach(items as it)@key(it['id'])@include('parts.row', {row: it})@endforeach
+    </div>
+</template>

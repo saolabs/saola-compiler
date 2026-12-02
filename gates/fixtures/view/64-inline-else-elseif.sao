@@ -1,0 +1,8 @@
+@vars(a = 1, b = 2)
+<template>
+    @if(a)<i>y</i>
+    @elseif(b)<u>b</u>
+    @else<s>n</s>@endif
+    @if(a)<i>1</i>
+    @else{{ a }}@endif
+</template>

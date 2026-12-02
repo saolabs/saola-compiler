@@ -757,7 +757,8 @@ fn composed_policy(rust: &str, php: &str) -> bool {
     // PHP đổi `{}` rỗng thành `[]` trong biểu thức, nhưng giữ `{}` của tham số config phần tử (`parentElement, {}`)
     // các phép viết lại được áp ở CẢ HAI phía: ở chế độ tương thích Rust có thể đã phát `App.Helper.count(…)` giống PHP
     let rust = &in_array_to_includes(rust);
-    let rust_arr = rust.replace("{}", "[]").replace("parentElement, []", "parentElement, {}").replace("parentElement: any, []", "parentElement: any, {}");
+    // `{}` của cấu hình phần tử (`this.html(id, "x", parentElement, {}`) được bảo vệ trước; mảng khoá rỗng `parentElement, [], (parentReactive` vốn đã là `[]`
+    let rust_arr = rust.replace("parentElement, {}", "\u{1}CFG\u{1}").replace("{}", "[]").replace("\u{1}CFG\u{1}", "parentElement, {}");
     let same = |a: &str, b: &str| norm_js(a) == norm_js(b) || keys_subset(a, b);
     same(rust, &php) || same(&rust_arr, &php)
 }
@@ -829,8 +830,16 @@ fn spurious_output_to_text(s: &str) -> String {
     .into_owned()
 }
 
+/// PHP ánh xạ `a.startsWith(b)` / `a.endsWith(b)` thành `App.Helper.str_starts_with(a, b)` / `str_ends_with`; Rust giữ phương thức JS gốc.
+fn str_prefix_helpers(s: &str) -> String {
+    let re = regex::Regex::new(r#"App\.Helper\.str_(starts|ends)_with\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?), ('[^']*'|"[^"]*")\)"#).unwrap();
+    re.replace_all(s, |c: &regex::Captures| format!("{}.{}With({})", &c[2], &c[1], &c[3])).into_owned()
+}
+
 fn in_array_to_includes(s: &str) -> String {
-    let re = regex::Regex::new(r"App\.Helper\.in_array\(([^,()]+), ([^()]+)\)").unwrap();
+    let s = str_prefix_helpers(s);
+    let s = s.as_str();
+    let re = regex::Regex::new(r"App\.Helper\.in_array\(((?:[^,()]|\([^()]*\))+), ([^()]+)\)").unwrap();
     let s = re.replace_all(s, "$2.includes($1)").into_owned();
     // `.length` giữ nguyên thay vì App.Helper.count(…)
     let cnt = regex::Regex::new(r"App\.Helper\.count\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)").unwrap();

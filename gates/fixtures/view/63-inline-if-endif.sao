@@ -1,0 +1,7 @@
+@vars(a = 1, b = 2)
+<template>
+    <p>x</p>
+    @if(a)<i>y</i>@endif
+    <p>z</p>
+    <b>m</b>@if(b)<i>n</i>@endif<u>o</u>
+</template>

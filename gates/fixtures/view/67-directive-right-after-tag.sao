@@ -1,0 +1,5 @@
+@vars(a: any[] = [])
+<template>
+    <div>@include('x')</div>
+    <ul>@foreach(a as i)<li>{{ i }}</li>@endforeach</ul>
+</template>

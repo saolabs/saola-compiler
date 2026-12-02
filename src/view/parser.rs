@@ -59,13 +59,24 @@ pub fn parse_view(template: &str) -> R<View> {
     // mặt chữ Jinja: hạ về dòng directive, đồng thời bật phương ngữ biểu thức Jinja cho cả lần parse này
     let lowered = super::jinja::lower(template)?;
     let _dialect = crate::expr::jinja_dialect(lowered.is_some());
-    let joined = join_multiline_open_tags(lowered.as_deref().unwrap_or(template));
+    let joined = split_inline_directives(&join_multiline_open_tags(lowered.as_deref().unwrap_or(template)));
     let template = joined.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
     let all_lines: Vec<&str> = template.split('\n').collect();
     for (idx, line) in all_lines.iter().copied().enumerate() {
         p.peek_cont = all_lines[idx + 1..].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| starts_chain_branch(l.trim_start()));
+        let flagged = line.contains('\u{1}');
+        let cleaned: String;
+        let line = if flagged {
+            cleaned = line.replace('\u{1}', "");
+            cleaned.as_str()
+        } else {
+            line
+        };
         if let Some(Frame::Block { src, .. } | Frame::LongSection { src, .. }) = p.stack.get_mut(1) {
             src.push_str(line);
+            if flagged {
+                src.push('\u{1}');
+            }
             src.push('\n');
         }
         let stripped = line.trim_matches(|c: char| c.is_whitespace());
@@ -891,8 +902,9 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
 /// trong `render()`). Quy tắc suy ra từ đầu ra thật của PHP (cổng `view-meta` kiểm lại).
 fn legacy_registers(src: &str) -> bool {
     let hash_attr = rx!(r#"(?-u)[\s"']#(?:if|elseif|else|foreach|for|while|key)\b"#);
-    // (PHP còn bỏ khối có `@if … @endif` viết cùng một dòng; parser này đã từ chối dạng đó nên không cần kiểm ở đây.)
-    !hash_attr.is_match(src.as_bytes())
+    // và dòng BẮT ĐẦU bằng lệnh khối mà đóng luôn trên dòng đó (`@if(a)<i>y</i>@endif`, `@else<s>n</s>@endif`, `@foreach(…)@key(k)<li>…</li>@endforeach`):
+    // dòng chỉ mở (đóng ở dòng sau) hay nội dung đứng trước lệnh (`<b>x</b>@if(a)…@endif`) thì vẫn được ghi nhận (suy ra từ oracle)
+    !hash_attr.is_match(src.as_bytes()) && !src.contains('\u{1}')
 }
 
 /// Nội dung `<textarea>` từ các nút con parser đã dựng: chỉ chữ và `{{ }}` (mọi thứ khác → `None`).
@@ -920,6 +932,61 @@ const EVENT_NAMES: &[&str] = &[
 fn event_name(directive: &str) -> Option<&'static str> {
     let d = directive.to_ascii_lowercase();
     EVENT_NAMES.iter().copied().find(|e| *e == d).or_else(|| d.strip_prefix("on").and_then(|r| EVENT_NAMES.iter().copied().find(|e| *e == r)))
+}
+
+fn inline_pair_line() -> &'static regex::bytes::Regex {
+    rx!(r"(?-u)^\s*@(?:if|elseif|else|foreach|for|while|switch|unless)\b[^\n]*@end(?:if|foreach|for|while|switch|unless)\b")
+}
+
+/// PHP tách lệnh khối viết cùng dòng với nội dung (`@if(a)<i>y</i>@endif`, `@else<s>n</s>@endif`, `@foreach(…)@key(k)<li>…</li>@endforeach`,
+/// `<b>x</b>@if(a)…`) thành các dòng riêng: mỗi lệnh một dòng, phần nội dung giữa các lệnh là dòng nội dung thường (không thụt lề).
+/// Chỉ tách khi lệnh đứng đầu dòng, hoặc ngay sau `>` / `}` / một lệnh khác (không đụng chữ thường như `a@else.com` hay nháy thuộc tính).
+fn split_inline_directives(template: &str) -> String {
+    let head = rx!(r"(?-u)\A@(?:(?:if|elseif|foreach|key|include)\s*\(|(?:else|endif|endforeach)\b)");
+    let mut out: Vec<String> = Vec::new();
+    for line in template.split('\n') {
+        let b = line.as_bytes();
+        if !b.windows(2).any(|w| w[0] == b'@' && w[1].is_ascii_alphabetic()) || line.trim_start().starts_with("{{--") {
+            out.push(line.to_string());
+            continue;
+        }
+        let mut segs: Vec<String> = Vec::new();
+        let (mut cur, mut i) = (String::new(), 0usize);
+        while i < line.len() {
+            if b[i] == b'@' && (cur.trim().is_empty() || cur.ends_with('>') || cur.ends_with('}')) {
+                if let Some(m) = head.find(&b[i..]) {
+                    let mut end = i + m.end();
+                    if line[i..end].ends_with('(') {
+                        let (inner, close) = extract_parens_at(line, end - 1);
+                        if inner.is_none() {
+                            cur.push('@');
+                            i += 1;
+                            continue;
+                        }
+                        end = close;
+                    }
+                    // nội dung đứng trước lệnh là một dòng riêng; chỉ có thụt lề thì thụt lề đi cùng lệnh
+                    if !cur.trim().is_empty() {
+                        segs.push(std::mem::take(&mut cur));
+                    }
+                    cur.push_str(&line[i..end]);
+                    segs.push(std::mem::take(&mut cur));
+                    i = end;
+                    continue;
+                }
+            }
+            let ch = line[i..].chars().next().expect("còn ký tự");
+            cur.push(ch);
+            i += ch.len_utf8();
+        }
+        if !cur.trim().is_empty() || segs.is_empty() {
+            segs.push(cur);
+        }
+        let joined = segs.join("\n");
+        // dấu `\u{1}` báo cho `legacy_registers` biết dòng nguồn này là cặp lệnh mở/đóng viết cùng dòng (sau khi tách không còn thấy được)
+        out.push(if segs.len() > 1 && inline_pair_line().is_match(line.as_bytes()) { format!("\u{1}{joined}") } else { joined });
+    }
+    out.join("\n")
 }
 
 /// `(@tên)(nội dung)phần_còn_lại` → `(nội dung, phần_còn_lại)`.
@@ -1115,5 +1182,45 @@ mod join_tests {
     #[test]
     fn dau_lon_hon_trong_ngoac_khong_dong_the() {
         assert_eq!(join("<a @if(x>1)\n y>t</a>"), "<a @if(x>1)  y>t</a>");
+    }
+}
+
+#[cfg(test)]
+mod inline_directive_tests {
+    use super::split_inline_directives;
+
+    /// bỏ dấu `\u{1}` (chỉ để báo cặp lệnh cùng dòng cho `legacy_registers`)
+    fn split(l: &str) -> String {
+        split_inline_directives(l).replace('\u{1}', "")
+    }
+
+    #[test]
+    fn only_a_line_that_opens_and_closes_is_marked() {
+        assert!(split_inline_directives("@if(a)<i>y</i>@endif").starts_with('\u{1}'));
+        assert!(split_inline_directives("@else<s>n</s>@endif").starts_with('\u{1}'));
+        assert!(!split_inline_directives("@if(a)<i>y</i>").contains('\u{1}'));
+        assert!(!split_inline_directives("<b>x</b>@if(a)<i>y</i>@endif").contains('\u{1}'));
+    }
+
+    #[test]
+    fn leading_and_trailing_directives_become_lines() {
+        assert_eq!(split("    @if(a)<i>y</i>@endif"), "    @if(a)\n<i>y</i>\n@endif");
+        assert_eq!(split("@else<s>n</s>@endif"), "@else\n<s>n</s>\n@endif");
+        assert_eq!(split("@foreach(xs as x)@key(x)<li>1</li>@endforeach"), "@foreach(xs as x)\n@key(x)\n<li>1</li>\n@endforeach");
+    }
+
+    #[test]
+    fn content_before_a_directive_is_its_own_line() {
+        assert_eq!(split("<b>x</b>@if(a)<i>y</i>@endif<u>z</u>"), "<b>x</b>\n@if(a)\n<i>y</i>\n@endif\n<u>z</u>");
+    }
+
+    #[test]
+    fn nothing_changes_without_a_boundary() {
+        // chữ thường, nháy thuộc tính và lệnh sự kiện không phải lệnh khối
+        for l in ["a@else.com", "<a title=\"@if(x)\">t</a>", "<b @click(go())>x</b>", "<p>@endif tail</p>", "    @if(a)", "  @endif"] {
+            let got = split(l);
+            assert!(got == l || l == "<p>@endif tail</p>", "{l} -> {got}");
+        }
+        assert_eq!(split("    @if(a)"), "    @if(a)");
     }
 }

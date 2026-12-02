@@ -130,6 +130,33 @@ impl ViewMeta {
     }
 }
 
+/// Trong chuỗi cũ của PHP khoá của dữ liệu `@include(đường_dẫn, {khoá: giá_trị})` được đặt trong nháy (`{"tab": …}`), nên không khớp tên biến;
+/// bỏ tên khoá trần để quét `useVars` giống vậy.
+fn quote_include_keys(src: &str) -> String {
+    let head = crate::rx!(r"(?-u)@include\s*\(");
+    let key = crate::rx!(r"(?-u)([{,]\s*)[A-Za-z_$][\w$]*(\s*:)");
+    let mut out = String::new();
+    let mut at = 0;
+    while let Some(m) = head.find(&src.as_bytes()[at..]) {
+        let open = at + m.end() - 1;
+        let (inner, close) = crate::support::extract_parens_at(src, open);
+        out.push_str(&src[at..open]);
+        match inner {
+            Some(_) => {
+                let span = &src[open..close.min(src.len())];
+                out.push_str(&crate::support::php::to_string(&key.replace_all(span.as_bytes(), &b"$1$2"[..])));
+                at = close.min(src.len());
+            }
+            None => {
+                out.push_str(&src[open..]);
+                at = src.len();
+            }
+        }
+    }
+    out.push_str(&src[at..]);
+    out
+}
+
 /// `TemplateAnalyzer::analyzeSectionsInfo`: một mục cho mỗi tên (mục có `useVars` thay mục không có), theo thứ tự xuất hiện đầu tiên.
 /// PHP quét chuỗi JS “cũ” của từng section; ở đây quét văn bản nguồn của section (bỏ chuỗi nháy), cùng quy tắc từ-nguyên.
 fn section_infos(view: &View, var_names: &[String], has_await: bool) -> Vec<SectionInfo> {
@@ -144,6 +171,7 @@ fn section_infos(view: &View, var_names: &[String], has_await: bool) -> Vec<Sect
         };
         // Biểu thức trong `{{ }}`, `{!! !!}` và thuộc tính `#if="…"` nằm NGOÀI nháy trong chuỗi cũ của PHP (vd `render: () => csrfToken`),
         // dù trong nguồn chúng nằm giữa cặp nháy của thuộc tính: tách ra quét như mã; phần còn lại bỏ chuỗi nháy.
+        let src = &quote_include_keys(src);
         let code = crate::rx!(r#"(?-u)(?s)\{\{(.*?)\}\}|\{!!(.*?)!!\}|\s#(?:if|elseif|foreach|key|for|while)="([^"]*)""#);
         let mut exprs: Vec<u8> = Vec::new();
         for c in code.captures_iter(src.as_bytes()) {
@@ -632,8 +660,11 @@ mod tests {
         assert!(unsupported("<template><button @click(go(value(event)))>x</button></template>").contains("@EVENT"));
         assert!(unsupported("<template><p>&copy;</p></template>").contains("entity"));
         // directive nằm giữa dòng KHÔNG được biến thành chữ thường (lỗ hổng biên dịch sai trong im lặng do phép so khối thật phát hiện)
-        assert!(unsupported("<template><div>@include('x')</div></template>").contains("nội dòng"));
-        assert!(unsupported("@states({ a: [] })\n<template><ul>@foreach(a as i)<li>{{ i }}</li>@endforeach</ul></template>").contains("nội dòng"));
+        // lệnh nội dòng sau `>` được PHP tách thành dòng riêng (cổng `view-render` khoá cách tách)
+        assert!(compile("<template><div>@include('x')</div></template>").is_ok());
+        // chữ đứng trước lệnh (`hello @if(a)…`): PHP cũng tách, nhưng ranh giới chưa được kiểm chứng nên bị từ chối
+        assert!(unsupported("@vars(a = 1)\n<template><p>hello @if(a)<i>y</i>@endif tail</p></template>").contains("nội dòng"));
+        assert!(compile("@states({ a: [] })\n<template><ul>@foreach(a as i)<li>{{ i }}</li>@endforeach</ul></template>").is_ok());
         // `@` hợp lệ trong văn xuôi (email, nhắc tên) vẫn là chữ thường
         assert!(compile("<template><p>liên hệ a@b.com hoặc @saolabs</p></template>").is_ok());
         assert!(unsupported("@props(a: string = 'x', b?: number)\n<template><p>{{ a }}</p></template>").contains("optional"));

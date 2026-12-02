@@ -1,0 +1,21 @@
+@vars(a = 1, items: any[] = [])
+<template>
+    @extends(__layout__ + "public")
+    @block('a')
+        @if(a)<i>y</i>@endif
+    @endblock
+    @block('b')
+        @if(a)<i>y</i>
+        @else<s>n</s>@endif
+    @endblock
+    @block('c')
+        @foreach(items as it)@key(it)<li>1</li>@endforeach
+    @endblock
+    @block('d')
+        <b>x</b>@if(a)<i>y</i>@endif<u>z</u>
+    @endblock
+    @block('e')
+        @if(a)<i>y</i>
+        @endif
+    @endblock
+</template>
