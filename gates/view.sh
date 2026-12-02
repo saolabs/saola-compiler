@@ -44,6 +44,7 @@ echo "   dữ liệu thật: $real_ok/$real_total tệp .sao biên dịch đư�
 
 # khác biệt có chủ đích: Rust == PHP sau khi áp phép sed đã khai báo (khác biệt chỉ đúng như vậy)
 for f in "$HERE"/fixtures/view-divergent/*.sao; do
+  [ -e "$f" ] || continue
   sedf="${f%.sao}.sed"
   out="$("$BIN" view-render "$f")"
   php_out="$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" | sed -f "$sedf")"

@@ -46,14 +46,10 @@ pub fn compile_render_with(parts: &SourceParts, asset_prefix: &str, ws: Whitespa
     check_scope(parts)?;
     let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
     let mut table: SymbolTable = SymbolCollector::default().collect(&full).clone();
-    // `@vars/@props` có kiểu: PHP (TypedDeclarations) coi mọi mục `tên: kiểu [= giá trị]` là biến phản ứng.
+    // `@vars/@props` là biến nhận từ object dữ liệu truyền vào, CÓ KIỂU HAY KHÔNG đều như nhau: không phải state, không có setter.
+    // (PHP: `TypedDeclarations` biến dạng có kiểu thành state kèm setter — không nhất quán với dạng không kiểu; không sao chép.)
     for name in typed_var_names(&parts.declarations)? {
         table.add(&name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Var, "@vars"));
-        // PHP coi biến có kiểu là state nên cũng sinh setter `setX`
-        let setter = format!("set{}", crate::support::php::ucfirst(&name));
-        let mut sym = crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Setter, "@vars");
-        sym.state_of = Some(name.clone());
-        table.add(&setter, sym);
     }
     let mut view = parse_view(&parts.blade)?;
     if let Whitespace::Html(facts) = &ws {
@@ -165,10 +161,14 @@ mod tests {
     }
 
     #[test]
-    fn typed_vars_become_reactive_and_get_setters() {
-        let out = compile("@vars(t: string, n: number = 1)\n<template><p>{{ t }} {{ n }}</p><b @click(setN(n + 1))>x</b></template>").unwrap();
-        assert!(out.contains("[\"t\"]") && out.contains("[\"n\"]"), "{out}");
-        assert!(out.contains("(event: any) => setN(n + 1)"));
+    fn typed_vars_behave_exactly_like_untyped_data_variables() {
+        // cùng đầu ra (trừ phần ép kiểu TS của tham số) và cùng ngữ nghĩa: biến dữ liệu, KHÔNG có setter
+        let typed = compile("@vars(t: string, n: number = 1)\n<template><p>{{ t }} {{ n }}</p></template>").unwrap();
+        let untyped = compile("@vars(t, n = 1)\n<template><p>{{ t }} {{ n }}</p></template>").unwrap();
+        assert_eq!(typed.replace(": any", ""), untyped);
+        // không có `setN`: gọi nó không phải gọi setter của state
+        assert!(unsupported("@vars(n: number = 1)\n<template><b @click(setN(n + 1))>x</b></template>").contains("setter"));
+        assert!(unsupported("@vars(n = 1)\n<template><b @click(setN(n + 1))>x</b></template>").contains("setter"));
     }
 
     #[test]
