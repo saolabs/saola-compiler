@@ -195,6 +195,11 @@ fn write(out: &mut String, e: &Expr) {
                     ObjectEntry::Pair(k, v) => {
                         match k {
                             ObjectKey::Ident(n) | ObjectKey::Num(n) => out.push_str(n),
+                            ObjectKey::Str(s) if DQ_KEYS.with(|c| c.get()) => {
+                                out.push('"');
+                                out.push_str(&s.replace('\\', "\\\\").replace('"', "\\\""));
+                                out.push('"');
+                            }
                             ObjectKey::Str(s) => write_str(out, s),
                             ObjectKey::Computed(x) => {
                                 out.push('[');
@@ -236,6 +241,18 @@ fn write(out: &mut String, e: &Expr) {
             write(out, value);
         }
     }
+}
+
+thread_local! {
+    static DQ_KEYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// In biểu thức với khoá object là chuỗi nháy KÉP (`{"a": 1}`), như PHP dịch object literal của giá trị khai báo; chuỗi giá trị vẫn nháy đơn.
+pub fn print_with_json_keys(e: &Expr) -> String {
+    DQ_KEYS.with(|c| c.set(true));
+    let s = print(e);
+    DQ_KEYS.with(|c| c.set(false));
+    s
 }
 
 fn write_str(out: &mut String, s: &str) {

@@ -1,0 +1,17 @@
+@states({ n: 1, items: [] })
+<template>
+    <button @click(check($event))>1</button>
+    <button @click(go())>2</button>
+    <button @click(go('a', 1))>3</button>
+    <button @click(go(n))>4</button>
+    <button @click(go(n + 1))>5</button>
+    <button @click(select(row.id, $event))>6</button>
+    <button @click(go(a.b))>7</button>
+    <button @click(go(a ? 1 : 2))>8</button>
+    <button @click(pickA)>9</button>
+    <button @click(emit('x', n))>10</button>
+    <button @click(go(true, null))>11</button>
+    <button @click(toggleMany(field['matrix']['values'], $event))>12</button>
+    <button @click(go(event.target.value))>13</button>
+    <button @click(setFormError(''))>14</button>
+</template>

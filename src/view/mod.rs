@@ -27,7 +27,7 @@ pub use css::CssFacts;
 pub use html::to_html;
 pub use emit_js::{extends_lines, layout_expr, prerender_static_body, render_body, render_body_with};
 pub use script::{parse_scripts, ScriptData, ScriptFragments};
-pub use shell::{FileNames, VarDecl};
+pub use shell::{Decl, FileNames, VarDecl};
 pub use parser::{parse_view, ViewError};
 
 use crate::preprocessor::{SymbolCollector, SymbolTable};
@@ -269,20 +269,22 @@ pub fn compile_view(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, leg
 
 /// Tệp JS đầy đủ của view (khung + khai báo + `render()`); xem `shell.rs` về phạm vi.
 pub fn compile_file(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool, names: &FileNames) -> Result<String, ViewError> {
-    for d in &parts.declarations {
-        let kind = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
-        if !matches!(kind, "vars" | "props") {
-            return Err(ViewError::Unsupported(format!("khung tệp: khai báo @{kind} (state/let/const/computed chưa được phát)")));
-        }
-    }
     if parts.wrapper_type.as_deref().is_some_and(|t| !t.eq_ignore_ascii_case("template")) {
         return Err(ViewError::Unsupported("khung tệp: thẻ bọc <blade>/wrapper".into()));
     }
-    let groups = shell::parse_var_decls(&parts.declarations)?;
     let ts = is_typescript(&parts.declarations);
     let c = compile_all(parts, asset_prefix, ws, legacy_access_params)?;
+    // giá trị khai báo đi qua cùng bộ hạ biểu thức như `render()` (ngữ cảnh không phải handler)
+    let lower_src = |src: &str| -> Result<String, ViewError> {
+        let e = crate::expr::parse_expr(src.trim()).map_err(|error| ViewError::Expr { source: src.to_string(), error })?;
+        let no_methods = std::collections::HashSet::new();
+        let cx = crate::expr::LowerCtx { symbols: &c.table, user_methods: &no_methods, event: false, asset_prefix };
+        // PHP dịch object literal trong giá trị khai báo thành JSON: khoá có nháy kép
+        Ok(crate::expr::print_with_json_keys(&quote_object_keys(crate::expr::lower(&e, &cx))))
+    };
+    let decls = shell::parse_decls(&parts.declarations, &lower_src)?;
     let script = c.script.fragments(&format!("{}\n{}", c.render, c.meta.prerender));
-    Ok(shell::compose(names, &groups, &c.meta, &script, &c.render, ts))
+    Ok(shell::compose(names, &decls, &c.meta, &script, &c.render, ts))
 }
 
 fn compile_render_opts(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<String, ViewError> {
@@ -290,6 +292,8 @@ fn compile_render_opts(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, 
 }
 
 struct Compiled {
+    /// bảng ký hiệu đã dựng (state/setter/computed/biến dữ liệu), dùng để dịch giá trị khai báo cho khung tệp
+    table: SymbolTable,
     render: String,
     script: ScriptData,
     meta: ViewMeta,
@@ -371,7 +375,7 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
         prerender_sections: if has_prerender { sections.iter().filter(|s| has_await || s.preloader).map(|s| s.name.clone()).collect() } else { Vec::new() },
         sections,
     };
-    Ok(Compiled { render, script: script_data, meta })
+    Ok(Compiled { table, render, script: script_data, meta })
 }
 
 /// Tên khai báo bởi `@computed(tên[: kiểu] = biểu_thức)`. Phần biểu thức (giá trị được bộ nhớ đệm trong runtime) không đi vào `render()`.
@@ -393,6 +397,34 @@ fn computed_names(declarations: &[String]) -> Result<Vec<String>, ViewError> {
         }
     }
     Ok(names)
+}
+
+/// Đặt khoá định danh của mọi object literal thành chuỗi (`{a: 1}` → `{"a": 1}`).
+fn quote_object_keys(e: crate::expr::Expr) -> crate::expr::Expr {
+    use crate::expr::{Expr, ObjectEntry, ObjectKey};
+    let q = |x: Box<Expr>| Box::new(quote_object_keys(*x));
+    match e {
+        Expr::Object(entries) => Expr::Object(
+            entries
+                .into_iter()
+                .map(|en| match en {
+                    ObjectEntry::Pair(ObjectKey::Ident(k), v) => ObjectEntry::Pair(ObjectKey::Str(k), quote_object_keys(v)),
+                    ObjectEntry::Pair(k, v) => ObjectEntry::Pair(k, quote_object_keys(v)),
+                    ObjectEntry::Flag(f) => ObjectEntry::Flag(quote_object_keys(f)),
+                })
+                .collect(),
+        ),
+        Expr::Array(xs) => Expr::Array(xs.into_iter().map(quote_object_keys).collect()),
+        Expr::Paren(x) => Expr::Paren(q(x)),
+        Expr::Unary { op, expr } => Expr::Unary { op, expr: q(expr) },
+        Expr::Binary { op, left, right } => Expr::Binary { op, left: q(left), right: q(right) },
+        Expr::Logical { op, left, right } => Expr::Logical { op, left: q(left), right: q(right) },
+        Expr::Ternary { cond, then, otherwise } => Expr::Ternary { cond: q(cond), then: q(then), otherwise: q(otherwise) },
+        Expr::Call { callee, args, optional } => Expr::Call { callee: q(callee), args: args.into_iter().map(quote_object_keys).collect(), optional },
+        Expr::Member { obj, name, optional } => Expr::Member { obj: q(obj), name, optional },
+        Expr::Index { obj, key, optional } => Expr::Index { obj: q(obj), key: q(key), optional },
+        other => other,
+    }
 }
 
 /// Khai báo có kiểu (`@vars(a: string = 'x')`, `@states(n: number = 0)`) đưa cả đầu ra sang TypeScript;

@@ -1,0 +1,16 @@
+@states({ items: [], on: true })
+<template>
+    <div>
+    @foreach(items as item)
+        @key(item['id'])
+        <section>
+        @foreach(item['children'] as c)
+            <i>{{ c }}</i>
+        @endforeach
+        @if(on)
+            <b>{{ item['name'] }}</b>
+        @endif
+        </section>
+    @endforeach
+    </div>
+</template>

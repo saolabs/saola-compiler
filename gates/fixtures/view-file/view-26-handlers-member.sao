@@ -1,0 +1,9 @@
+@states({ n: 1 })
+<template>
+    <button @click(client.save(n))>1</button>
+    <button @click(obj.go())>2</button>
+    <button @click(a?.b(c))>3</button>
+    <button @click($view.emit('action', data['action'] ?? '', $event))>4</button>
+    <input @input(client.field('name', value(event)))>
+    <button @click(documentClient?.cancel())>5</button>
+</template>

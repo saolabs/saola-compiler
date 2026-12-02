@@ -17,6 +17,31 @@ pub struct VarDecl {
     pub default: Option<String>,
 }
 
+/// Một biến state của `@state/@states`: `initial` là biểu thức JS đã dịch (giữ nguyên chữ của tác giả với literal).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateDecl {
+    pub name: String,
+    pub ty: Option<String>,
+    pub initial: String,
+}
+
+/// `@computed(tên[: kiểu] = biểu_thức)`: `value` là JS đã dịch; `deps` là tên đã khai báo mà biểu thức nhắc tới (đã sắp).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputedDecl {
+    pub name: String,
+    pub ty: Option<String>,
+    pub value: String,
+    pub deps: Vec<String>,
+}
+
+/// Một lệnh khai báo, theo thứ tự nguồn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decl {
+    Data(Vec<VarDecl>),
+    State(Vec<StateDecl>),
+    Computed(Vec<ComputedDecl>),
+}
+
 /// Tên và hàm của tệp (PHP lấy từ đường dẫn view; ở đây truyền thẳng).
 pub struct FileNames<'a> {
     pub view_path: &'a str,
@@ -96,46 +121,181 @@ export function [FACTORY_FUNCTION_NAME](__data__ = {}, systemData = {}):[TYPE:[C
 }
 export default [FACTORY_FUNCTION_NAME];"#;
 
-/// `@vars(a: number = 1, b = 'x', c)` / `@props(…)` → danh sách biến. Dạng cũ (`{ a = 1 }: {…}`, `[…]`, mục tuỳ chọn `b?: T`) bị từ chối.
-pub fn parse_var_decls(declarations: &[String]) -> Result<Vec<Vec<VarDecl>>, ViewError> {
-    use crate::support::{extract_parens, find_assignment};
+/// Mọi lệnh khai báo, theo thứ tự nguồn: `@vars/@props` (dữ liệu), `@state/@states` (state), `@computed`.
+/// `lower`: dịch một biểu thức nguồn thành JS (đã hạ xuống như `render()`); literal giữ nguyên chữ của tác giả.
+/// Dạng cũ, `@let/@const/@useState` và biểu thức lỗi bị từ chối.
+pub fn parse_decls(declarations: &[String], lower: &dyn Fn(&str) -> Result<String, ViewError>) -> Result<Vec<Decl>, ViewError> {
+    use crate::support::extract_parens;
+    // tên đã khai báo (cho `deps` của computed)
+    let mut known: Vec<String> = Vec::new();
+    for d in declarations {
+        let kind = decl_kind(d);
+        if let Some(inner) = d.find('(').and_then(|o| extract_parens(d, o)) {
+            for (name, _, _) in entries(inner.trim(), kind)? {
+                known.push(name);
+            }
+        }
+    }
     let mut out = Vec::new();
     for d in declarations {
-        let kind = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
-        if !matches!(kind, "vars" | "props") {
-            continue;
-        }
+        let kind = decl_kind(d);
         let inner = d.find('(').and_then(|o| extract_parens(d, o)).ok_or_else(|| ViewError::Structure(format!("khai báo `{d}` chưa đóng ngoặc")))?;
         let body = inner.trim();
-        if body.starts_with('{') || body.starts_with('[') {
-            return Err(ViewError::Unsupported(format!("dạng cũ của @{kind}: `{}`", body.chars().take(30).collect::<String>())));
-        }
-        let mut vars = Vec::new();
-        for entry in super::split_decl_entries(body) {
-            let entry = entry.trim();
-            let eq = find_assignment(entry);
-            let (head, default) = match eq {
-                Some(i) => (entry[..i].trim(), Some(entry[i + 1..].trim().to_string())),
-                None => (entry, None),
-            };
-            let (name, ty) = match head.find(':') {
-                Some(c) => (head[..c].trim(), Some(head[c + 1..].trim().to_string())),
-                None => (head, None),
-            };
-            let name = name.trim_start_matches('$');
-            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                return Err(ViewError::Unsupported(format!("@{kind}: tên biến `{name}` chưa được hỗ trợ")));
+        match kind {
+            "vars" | "props" => {
+                if body.starts_with('{') || body.starts_with('[') {
+                    return Err(ViewError::Unsupported(format!("dạng cũ của @{kind}: `{}`", body.chars().take(30).collect::<String>())));
+                }
+                let mut vars = Vec::new();
+                for (name, ty, default) in entries(body, kind)? {
+                    let default = match default {
+                        Some(v) => Some(literal_default(&v, &name)?),
+                        None => None,
+                    };
+                    vars.push(VarDecl { name, ty, default });
+                }
+                out.push(Decl::Data(vars));
             }
-            if default.as_deref().is_some_and(str::is_empty) {
-                return Err(ViewError::Unsupported(format!("@{kind}: `{name}` thiếu giá trị mặc định sau `=`")));
+            "state" | "states" => {
+                let mut states = Vec::new();
+                for (name, ty, default) in entries(body, kind)? {
+                    let raw = default.ok_or_else(|| ViewError::Unsupported(format!("@{kind}: `{name}` thiếu giá trị đầu")))?;
+                    states.push(StateDecl { initial: translate(&raw, lower)?, name, ty });
+                }
+                out.push(Decl::State(states));
             }
-            let default = match default {
-                Some(v) => Some(literal_default(&v, name)?),
-                None => None,
-            };
-            vars.push(VarDecl { name: name.to_string(), ty, default });
+            "computed" => {
+                let mut cs = Vec::new();
+                for (name, ty, default) in entries(body, kind)? {
+                    let raw = default.ok_or_else(|| ViewError::Unsupported(format!("@computed: `{name}` thiếu biểu thức")))?;
+                    let expr = crate::expr::parse_expr(&raw).map_err(|error| ViewError::Expr { source: raw.clone(), error })?;
+                    let mut deps = Vec::new();
+                    super::emit_js::walk_idents(&expr, &mut |n| {
+                        if n != name && known.iter().any(|k| k == n) {
+                            deps.push(n.to_string());
+                        }
+                    });
+                    deps.sort();
+                    deps.dedup();
+                    cs.push(ComputedDecl { value: lower(&raw)?, name, ty, deps });
+                }
+                out.push(Decl::Computed(cs));
+            }
+            other => return Err(ViewError::Unsupported(format!("khung tệp: khai báo @{other} (let/const/useState chưa được phát)"))),
         }
-        out.push(vars);
+    }
+    Ok(out)
+}
+
+/// Vị trí `}` khớp với `{` đầu chuỗi (bỏ qua nội dung nháy).
+fn matching_brace(s: &str) -> Option<usize> {
+    let (mut depth, mut quote) = (0i32, '\0');
+    let mut prev = '\0';
+    for (i, c) in s.char_indices() {
+        if quote != '\0' {
+            if c == quote && prev != '\\' {
+                quote = '\0';
+            }
+        } else {
+            match c {
+                '\'' | '"' | '`' => quote = c,
+                '{' | '[' | '(' => depth += 1,
+                '}' | ']' | ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        prev = c;
+    }
+    None
+}
+
+/// Vị trí `:` đầu tiên ở mức ngoài cùng (ngoài nháy và ngoặc).
+fn top_colon(s: &str) -> Option<usize> {
+    let (mut depth, mut quote) = (0i32, '\0');
+    for (i, c) in s.char_indices() {
+        if quote != '\0' {
+            if c == quote {
+                quote = '\0';
+            }
+        } else {
+            match c {
+                '\'' | '"' | '`' => quote = c,
+                '{' | '[' | '(' => depth += 1,
+                '}' | ']' | ')' => depth -= 1,
+                ':' if depth == 0 => return Some(i),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn decl_kind(d: &str) -> &str {
+    d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("")
+}
+
+/// Giá trị đầu của state: literal giữ chữ của tác giả, biểu thức khác đi qua bộ dịch.
+fn translate(raw: &str, lower: &dyn Fn(&str) -> Result<String, ViewError>) -> Result<String, ViewError> {
+    match crate::expr::parse_expr(raw) {
+        Ok(e) if is_literal(&e) => Ok(literal_default(raw, "state")?),
+        _ => lower(raw),
+    }
+}
+
+/// `(tên, kiểu, giá_trị)` của từng mục: dạng hiện đại `a: T = v, b = w, c`, hoặc dạng cũ `{ a: 1, b: [2] }` (chỉ state).
+fn entries(body: &str, kind: &str) -> Result<Vec<(String, Option<String>, Option<String>)>, ViewError> {
+    use crate::support::{find_assignment, split_top_level};
+    let legacy = body.starts_with('{');
+    if legacy && !matches!(kind, "state" | "states") {
+        return Ok(Vec::new());
+    }
+    if body.starts_with('[') {
+        return Err(ViewError::Unsupported(format!("dạng mảng của @{kind}")));
+    }
+    let mut out = Vec::new();
+    if legacy {
+        let end = matching_brace(body).ok_or_else(|| ViewError::Structure("object @states chưa đóng".into()))?;
+        if body[end + 1..].trim_start().starts_with(':') {
+            return Err(ViewError::Unsupported("@states({…}: {…}) có kiểu dạng cũ".into()));
+        }
+        for part in split_top_level(&body[1..end], ",") {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let c = top_colon(part).ok_or_else(|| ViewError::Unsupported(format!("@states: mục `{part}` không có `:`")))?;
+            let name = part[..c].trim().trim_matches(['\'', '"']);
+            if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+                return Err(ViewError::Unsupported(format!("@states: khoá `{name}` chưa được hỗ trợ")));
+            }
+            out.push((name.to_string(), None, Some(part[c + 1..].trim().to_string())));
+        }
+        return Ok(out);
+    }
+    for entry in super::split_decl_entries(body) {
+        let entry = entry.trim();
+        let eq = find_assignment(entry);
+        let (head, default) = match eq {
+            Some(i) => (entry[..i].trim(), Some(entry[i + 1..].trim().to_string())),
+            None => (entry, None),
+        };
+        let (name, ty) = match head.find(':') {
+            Some(c) => (head[..c].trim(), Some(head[c + 1..].trim().to_string())),
+            None => (head, None),
+        };
+        let name = name.trim_start_matches('$');
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(ViewError::Unsupported(format!("@{kind}: tên `{name}` chưa được hỗ trợ")));
+        }
+        if default.as_deref().is_some_and(str::is_empty) {
+            return Err(ViewError::Unsupported(format!("@{kind}: `{name}` thiếu giá trị sau `=`")));
+        }
+        out.push((name.to_string(), ty, default));
     }
     Ok(out)
 }
@@ -188,43 +348,116 @@ fn infer_prop_type(v: &str) -> String {
     }
 }
 
-/// Dòng khai báo biến của khung (đã thụt 4 như `generateWrapperDeclarations`; khung sẽ cộng thêm 4).
-fn declare_lines(groups: &[Vec<VarDecl>], ts: bool) -> (Vec<String>, Vec<String>) {
+/// Dòng khai báo của khung (đã thụt 4 như `generateWrapperDeclarations`; khung sẽ cộng thêm 4), theo thứ tự lệnh khai báo trong nguồn.
+fn declare_lines(decls: &[Decl], ts: bool) -> Vec<String> {
     let mut lines = vec![if ts { "    const __UPDATE_DATA_TRAIT__: any = {};".to_string() } else { "    const __UPDATE_DATA_TRAIT__ = {};".to_string() }];
     let (mut traits, mut names) = (Vec::new(), Vec::new());
-    for vars in groups {
-        let parts: Vec<String> = vars.iter().map(|v| format!("{}{}", v.name, v.default.as_ref().map(|d| format!(" = {d}")).unwrap_or_default())).collect();
-        for v in vars {
-            traits.push(if ts {
-                format!("    __UPDATE_DATA_TRAIT__.{0} = (__next: any) => {{ {0} = __next; updateStateByKey('{0}', __next); }};", v.name)
-            } else {
-                format!("    __UPDATE_DATA_TRAIT__.{0} = __next => {{ {0} = __next; updateStateByKey('{0}', __next); }};", v.name)
-            });
-            names.push(v.name.clone());
-        }
-        if !parts.is_empty() {
-            let binding = if ts {
-                let fields: Vec<String> = vars.iter().map(|v| format!("{}{}: {}", v.name, if v.default.is_some() { "?" } else { "" }, v.ty.as_deref().unwrap_or("any"))).collect();
-                format!(": {{ {} }}", fields.join("; "))
-            } else {
-                String::new()
-            };
-            lines.push(format!("    let {{{}}}{binding} = __data__;", parts.join(", ")));
-            for v in vars {
-                lines.push(format!("    __STATE__.__.register('{0}', {0});", v.name));
+    for decl in decls {
+        match decl {
+            Decl::Data(vars) => {
+                let parts: Vec<String> = vars.iter().map(|v| format!("{}{}", v.name, v.default.as_ref().map(|d| format!(" = {d}")).unwrap_or_default())).collect();
+                for v in vars {
+                    traits.push(if ts {
+                        format!("    __UPDATE_DATA_TRAIT__.{0} = (__next: any) => {{ {0} = __next; updateStateByKey('{0}', __next); }};", v.name)
+                    } else {
+                        format!("    __UPDATE_DATA_TRAIT__.{0} = __next => {{ {0} = __next; updateStateByKey('{0}', __next); }};", v.name)
+                    });
+                    names.push(v.name.clone());
+                }
+                if !parts.is_empty() {
+                    let binding = if ts {
+                        let fields: Vec<String> = vars.iter().map(|v| format!("{}{}: {}", v.name, if v.default.is_some() { "?" } else { "" }, v.ty.as_deref().unwrap_or("any"))).collect();
+                        format!(": {{ {} }}", fields.join("; "))
+                    } else {
+                        String::new()
+                    };
+                    lines.push(format!("    let {{{}}}{binding} = __data__;", parts.join(", ")));
+                    for v in vars {
+                        lines.push(format!("    __STATE__.__.register('{0}', {0});", v.name));
+                    }
+                }
+            }
+            Decl::State(states) => {
+                for st in states {
+                    let (k, ty) = (&st.name, if ts { format!(": {}", st.ty.as_deref().unwrap_or("any")) } else { String::new() });
+                    let setter = format!("set{}", crate::support::php::ucfirst(k));
+                    lines.extend([
+                        format!("    const set${k} = __STATE__.__.register('{k}');"),
+                        format!("    let {k}{ty} = {};", st.initial),
+                        format!("    const {setter} = (state{ty}) => {{"),
+                        format!("        {k} = state;"),
+                        format!("        set${k}(state);"),
+                        "    };".into(),
+                        format!("    __STATE__.__.setters.{setter} = {setter};"),
+                        format!("    __STATE__.__.setters.{k} = {setter};"),
+                        format!("    const update${k} = (value{ty}) => {{"),
+                        "        if(__STATE__.__.canUpdateStateByKey){".into(),
+                        format!("            updateStateByKey('{k}', value);"),
+                        format!("            {k} = value;"),
+                        "        }".into(),
+                        "    };".into(),
+                    ]);
+                }
+            }
+            Decl::Computed(cs) => {
+                for c in cs {
+                    let ret = if ts { c.ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default() } else { String::new() };
+                    let deps: Vec<String> = c.deps.iter().map(|d| format!("\"{d}\"")).collect();
+                    lines.push(format!("    const get${0} = __STATE__.__.computed('{0}', (){ret} => {1}, [{2}]);", c.name, c.value, deps.join(",")));
+                }
             }
         }
     }
     lines.extend(traits);
     let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
     lines.push(format!("    const __VARIABLE_LIST__{} = [{}];", if ts { ": any" } else { "" }, quoted.join(", ")));
-    (lines, names)
+    lines
 }
 
-fn props_interface(groups: &[Vec<VarDecl>], component: &str) -> String {
+/// `generateStateUpdates`: gọi `update$x(giá_trị)` trong `commitConstructorData`; literal mảng/object đã cấp phát ở constructor nên chỉ truyền lại chính biến.
+fn state_updates(decls: &[Decl]) -> String {
+    let mut out = Vec::new();
+    for st in states_of(decls) {
+        let words = outside_quotes_words(&st.initial, false);
+        let literal = st.initial.trim_start().starts_with(['[', '{']) && !st.initial.contains('`') && words.iter().all(|w| matches!(w.as_str(), "true" | "false" | "null" | "undefined"));
+        out.push(format!("update${}({});", st.name, if literal { st.name.as_str() } else { st.initial.as_str() }));
+    }
+    out.join("\n            ")
+}
+
+/// `generateDataStateUpdates`: state mà giá trị đầu nhắc tới biến dữ liệu được tính lại khi dữ liệu đổi.
+fn data_state_updates(decls: &[Decl]) -> String {
+    let data: std::collections::HashSet<&str> = decls.iter().filter_map(|d| if let Decl::Data(v) = d { Some(v) } else { None }).flatten().map(|v| v.name.as_str()).collect();
+    let mut out = Vec::new();
+    for st in states_of(decls) {
+        let mut deps: Vec<String> = outside_quotes_words(&st.initial, true).into_iter().filter(|w| data.contains(w.as_str())).collect();
+        deps.sort();
+        deps.dedup();
+        if deps.is_empty() {
+            continue;
+        }
+        let conds: Vec<String> = deps.iter().map(|d| format!("data.hasOwnProperty('{d}')")).collect();
+        out.push(format!("if ({}) {{ update${}({}); }}", conds.join(" || "), st.name, st.initial));
+    }
+    out.join("\n            ")
+}
+
+fn states_of(decls: &[Decl]) -> impl Iterator<Item = &StateDecl> {
+    decls.iter().filter_map(|d| if let Decl::State(v) = d { Some(v) } else { None }).flatten()
+}
+
+/// Các từ định danh `[A-Za-z_$][\w$]*` ngoài chuỗi nháy (kể cả template literal khi `backticks`).
+fn outside_quotes_words(s: &str, backticks: bool) -> Vec<String> {
+    let strip = if backticks { crate::rx!(r#"(?-u)'[^']*'|"[^"]*"|`[^`]*`"#) } else { crate::rx!(r#"(?-u)'[^']*'|"[^"]*""#) };
+    let clean = strip.replace_all(s.as_bytes(), &b""[..]).into_owned();
+    let word = crate::rx!(r"(?-u)[A-Za-z_$][\w$\x80-\xff]*");
+    word.find_iter(&clean).map(|m| crate::support::php::to_string(m.as_bytes())).collect()
+}
+
+fn props_interface(decls: &[Decl], component: &str) -> String {
     let mut fields = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for v in groups.iter().flatten() {
+    for v in decls.iter().filter_map(|d| if let Decl::Data(v) = d { Some(v) } else { None }).flatten() {
         if !seen.insert(v.name.clone()) {
             continue;
         }
@@ -271,8 +504,10 @@ fn config_text(meta: &ViewMeta) -> String {
 }
 
 /// Lắp tệp đầy đủ. `render` là thân `render()` ở dạng cuối (từ `let parentElement…` đến `]);`, đã thụt 12).
-pub fn compose(names: &FileNames, groups: &[Vec<VarDecl>], meta: &ViewMeta, script: &ScriptFragments, render: &str, ts: bool) -> String {
-    let (decl_lines, _names) = declare_lines(groups, ts);
+pub fn compose(names: &FileNames, decls: &[Decl], meta: &ViewMeta, script: &ScriptFragments, render: &str, ts: bool) -> String {
+    let decl_lines = declare_lines(decls, ts);
+    let has_states = states_of(decls).next().is_some();
+    let (commit, data_updates, lock) = (state_updates(decls), data_state_updates(decls), if has_states { "lockUpdateRealState();" } else { "" });
     let raw = format!("{}\n", decl_lines.join("\n"));
     let declare = indent_non_empty(&raw, "    ");
 
@@ -281,7 +516,7 @@ pub fn compose(names: &FileNames, groups: &[Vec<VarDecl>], meta: &ViewMeta, scri
     let item_params = if ts { "this: ViewConfigThis, key: string, value: any" } else { "key, value" };
     // phần cố định của `setup({…})` viết với gốc thụt 8 như PHP rồi `reindentBase(…, 8, 12)`
     let head = format!(
-        "        superView: {},\n        subscribe: true,\n        fetch: null,\n        data: __data__,\n        viewId: __VIEW_ID__,\n        path: __VIEW_PATH__,\n        scripts: [],\n        styles: [],\n        resources: [],\n        commitConstructorData: function({config_this}) {{\n            // Then update states from data\n            \n            // Finally lock state updates\n            \n        }},\n        updateVariableData: function({update_params}) {{\n            // Update all variables first\n            for (const key in data) {{\n                if (data.hasOwnProperty(key)) {{\n                    // Call updateVariableItemData directly from config\n                    if (typeof this.config.updateVariableItemData === 'function') {{\n                        this.config.updateVariableItemData.call(this, key, data[key]);\n                    }}\n                }}\n            }}\n            // Re-derive CHỈ state phụ thuộc data — state literal của instance KHÔNG reset\n            \n            // Finally lock state updates\n            \n        }},\n        updateVariableItemData: function({item_params}) {{\n            (this.data ??= {{}})[key] = value;\n            if (typeof __UPDATE_DATA_TRAIT__[key] === \"function\") {{\n                __UPDATE_DATA_TRAIT__[key](value);\n            }}\n        }},\n        prerender: ",
+        "        superView: {},\n        subscribe: true,\n        fetch: null,\n        data: __data__,\n        viewId: __VIEW_ID__,\n        path: __VIEW_PATH__,\n        scripts: [],\n        styles: [],\n        resources: [],\n        commitConstructorData: function({config_this}) {{\n            // Then update states from data\n            {commit}\n            // Finally lock state updates\n            {lock}\n        }},\n        updateVariableData: function({update_params}) {{\n            // Update all variables first\n            for (const key in data) {{\n                if (data.hasOwnProperty(key)) {{\n                    // Call updateVariableItemData directly from config\n                    if (typeof this.config.updateVariableItemData === 'function') {{\n                        this.config.updateVariableItemData.call(this, key, data[key]);\n                    }}\n                }}\n            }}\n            // Re-derive CHỈ state phụ thuộc data — state literal của instance KHÔNG reset\n            {data_updates}\n            // Finally lock state updates\n            {lock}\n        }},\n        updateVariableItemData: function({item_params}) {{\n            (this.data ??= {{}})[key] = value;\n            if (typeof __UPDATE_DATA_TRAIT__[key] === \"function\") {{\n                __UPDATE_DATA_TRAIT__[key](value);\n            }}\n        }},\n        prerender: ",
         meta.super_view
     );
     let setup = format!("{},\n            render: function () {{\n{render}\n            }}", reindent_base(&format!("{head}{}", meta.prerender), 8, 12));
@@ -303,7 +538,7 @@ pub fn compose(names: &FileNames, groups: &[Vec<VarDecl>], meta: &ViewMeta, scri
         .replace("const __VIEW_NAMESPACE__ = 'admin.pages.';", &format!("const __VIEW_NAMESPACE__ = '{namespace}';"))
         .replace("[VIEW_CONFIG_PLACEHOLDER]", &config_text(meta))
         .replace("[COMPONENT_DECLARE_VARIABLES_AND_STATES]", &declare);
-    let interface = if ts { props_interface(groups, names.component) } else { String::new() };
+    let interface = if ts { props_interface(decls, names.component) } else { String::new() };
     out = if interface.is_empty() { out.replace("[COMPONENT_PROPS_INTERFACE]\n", "").replace("[COMPONENT_PROPS_INTERFACE]", "") } else { out.replace("[COMPONENT_PROPS_INTERFACE]", &interface) };
     out = out.replace("[USER_DEFINED_PROPERTIES_PLACEHOLDER]", &script.user_defined).replace("[VIEW_SETUP_CONFIG_PLACEHOLDER]", &setup);
     out = if ts { out.replace("[TYPE_IMPORTS]", "import type { ViewConfigThis } from '@saolabs/client';") } else { out.replace("[TYPE_IMPORTS]\n", "").replace("[TYPE_IMPORTS]", "") };

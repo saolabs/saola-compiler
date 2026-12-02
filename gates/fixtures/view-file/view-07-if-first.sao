@@ -1,0 +1,7 @@
+@states({ ok: true })
+<template>
+@if(ok)
+<p>yes</p>
+@endif
+<p>always</p>
+</template>

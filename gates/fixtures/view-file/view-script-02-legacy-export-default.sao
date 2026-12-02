@@ -1,0 +1,10 @@
+@states({ n: 0 })
+<script setup>
+export default {
+    mounted() { console.log('mounted'); },
+    double(x) { return x * 2; }
+}
+</script>
+<template>
+    <button @click(double(n))>Nhân đôi: {{ n }}</button>
+</template>

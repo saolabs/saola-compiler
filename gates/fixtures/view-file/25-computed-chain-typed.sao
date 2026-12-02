@@ -1,0 +1,6 @@
+@vars(a: number = 1, b: number = 2)
+@computed(total: number = a + b)
+@computed(double = total * 2)
+<template>
+    <p>{{ total }}{{ double }}</p>
+</template>

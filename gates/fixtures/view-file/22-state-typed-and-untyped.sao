@@ -1,0 +1,4 @@
+@state(count: number = 0, name = "x", flag: boolean = false)
+<template>
+    <p @click(setCount(count + 1))>{{ count }}{{ name }}</p>
+</template>

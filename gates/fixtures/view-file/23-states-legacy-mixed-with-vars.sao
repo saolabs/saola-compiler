@@ -1,0 +1,6 @@
+@vars(a = 1)
+@states({ n: 0, m: [1, 2], o: {} })
+@vars(b = 2)
+<template>
+    <p>{{ n }}{{ a }}{{ b }}</p>
+</template>

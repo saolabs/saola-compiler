@@ -1,0 +1,9 @@
+@states({ html: '<b>x</b>', n: 3, label: 'L' })
+<template>
+    <section>
+        {{-- một comment cả dòng --}}
+        <p>{!! html !!} và {{ n + 1 }} và {{ label }} {{-- inline --}} cuối</p>
+
+        <p>{{ count(items) > 0 ? 'có' : 'không' }}</p>
+    </section>
+</template>

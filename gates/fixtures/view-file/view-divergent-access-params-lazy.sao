@@ -1,0 +1,8 @@
+@states({ items: [] })
+<template>
+    <button @click(go(a.b))>1</button>
+    <button @click(select(row.id, $event))>2</button>
+    <button @click(toggleMany(field['matrix']['values'], $event))>3</button>
+    <button @click(go(items[0]))>4</button>
+    <button @click(go('const', 1, x))>5</button>
+</template>

@@ -1,0 +1,9 @@
+@states({ on: true })
+<template>
+    <p class="a">x</p>
+    <p class="a">y</p>
+    <p class="b">z</p>
+    @if(on)
+        <i class="a">w</i>
+    @endif
+</template>

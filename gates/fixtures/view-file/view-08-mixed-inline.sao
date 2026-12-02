@@ -1,0 +1,5 @@
+@states({ x: 1 })
+<template>
+    <p>a <b>b</b> {{ x }} <i>c</i></p>
+    <p><span>{{ x }}</span><span>{{ x + 1 }}</span></p>
+</template>

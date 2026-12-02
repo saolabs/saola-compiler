@@ -1,0 +1,11 @@
+@states(n: number = 0, open: boolean = false)
+<template>
+    <div class="w">
+        <button @click(setN(n + 1))>{{ n }}</button>
+        @if(open)
+            <p>open</p>
+        @else
+            <p>closed</p>
+        @endif
+    </div>
+</template>

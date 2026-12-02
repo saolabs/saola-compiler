@@ -1,0 +1,14 @@
+@await
+@vars(page: string = 'a', items: any[] = [])
+@state(q: string = '', picked: any = null)
+@computed(n: number = items[0] ?? 0)
+<script setup lang="ts">
+    function pick(x) {}
+    function mounted() {}
+</script>
+<template>
+    @extends(__layout__ + "public")
+    @block('content')
+        <h1 @click(pick(q))>{{ page }}{{ n }}</h1>
+    @endblock
+</template>

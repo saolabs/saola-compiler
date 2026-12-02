@@ -1,0 +1,6 @@
+@vars(zeta: number = 1, alpha: number = 2)
+@state(s: number = zeta + alpha, obj: any = {k: zeta, nested: {z: alpha}}, lit: any = {a: 1})
+@computed(c: number = zeta * alpha + alpha)
+<template>
+    <p>{{ s }}{{ c }}{{ obj['k'] }}{{ lit['a'] }}</p>
+</template>

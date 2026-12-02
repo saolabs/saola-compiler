@@ -1,0 +1,8 @@
+@states({ n: 0 })
+<template>
+    <div class="box">
+        <button class="btn primary" @click(setN(n + 1))>+</button>
+        <button @click(setN(n - 1)) @dblclick(setN(0))>-</button>
+        <input @input(setN($event.target.value))>
+    </div>
+</template>

@@ -1,0 +1,5 @@
+@vars(data: any = {}, rows: any[] = [])
+@state(fields: any[] = data['fields'] ?? [], first: any = rows[0] ?? null, busy: boolean = false, label: string = data['name'] ?? '', pair = {x: 1, y: [1, 2]})
+<template>
+    <p>{{ first }}{{ label }}</p>
+</template>

@@ -50,7 +50,7 @@ fn main() {
                 let at = a.chars().zip(b.chars()).position(|(x, y)| x != y).unwrap_or(0);
                 eprintln!("lệch tại {at}:\n R: {}\n P: {}", &a[at.saturating_sub(60)..(at + 80).min(a.len())], &b[at.saturating_sub(60)..(at + 80).min(b.len())]);
             }
-            std::process::exit(if composed_policy(&r, &p) { 0 } else { 1 });
+            std::process::exit(if file_policy(&r, &p) { 0 } else { 1 });
         }
         [cmd, files @ ..] if cmd == "css-facts" => css_facts(files),
         [cmd, file, root] if cmd == "expr-diff" => expr_diff(&[file.clone(), root.clone()]),
@@ -743,6 +743,22 @@ fn handler_diff(file: &str) {
     }
 }
 
+/// So hai văn bản: nếu là TỆP JS đầy đủ (có dòng `render: function () {` ở cả hai) thì phần khung và khai báo (trước dòng đó) được so TỪNG DÒNG
+/// (hai tệp luôn thẳng hàng 1:1 ở đó; so cả khối làm lệch trạng thái nháy của bộ chuẩn hoá khi gặp tệp lớn), phần từ `render:` trở đi so như văn bản
+/// thường. Văn bản không có dòng đó (chỉ thân `render()`) so nguyên khối.
+fn file_policy(rust: &str, php: &str) -> bool {
+    const MARK: &str = "render: function () {";
+    let (rl, pl): (Vec<&str>, Vec<&str>) = (rust.split('\n').collect(), php.split('\n').collect());
+    let (Some(ri), Some(pi)) = (rl.iter().position(|l| l.contains(MARK)), pl.iter().position(|l| l.contains(MARK))) else {
+        return composed_policy(rust, php);
+    };
+    if ri != pi {
+        return false;
+    }
+    let head_ok = rl[..ri].iter().zip(&pl[..pi]).all(|(a, b)| a == b || composed_policy(a, b));
+    head_ok && composed_policy(&rl[ri..].join("\n"), &pl[pi..].join("\n"))
+}
+
 /// So Rust với PHP sau khi áp MỌI chính sách đã chốt cùng lúc (rewrite helper, `{}`, khoá phản ứng rộng hơn, `output` thừa do khoá sai).
 fn composed_policy(rust: &str, php: &str) -> bool {
     // PHP cấp id cho `output` giả (xem `spurious_output_to_text`) nên các id `o<N>` sau đó trong cùng phần tử lệch; đánh số lại cả hai phía
@@ -766,12 +782,17 @@ fn composed_policy(rust: &str, php: &str) -> bool {
         rust.split('\n')
             .map(|l| {
                 in_render |= l.contains("render: function () {");
-                // thân `render()` kết thúc ở dòng `            }` ngay trước `        });` của `setup`; phần sau (hàm factory…) là khung
-                let replace = in_render;
+                // thân `render()` kết thúc ở dòng `            }` ngay trước `        });` của `setup`; phần sau (hàm factory…) là khung.
+                // Cũng là biểu thức: giá trị đầu của state, `computed`, và các lệnh `update$x(…)`
+                let t = l.trim_start();
+                let expr_line = t.starts_with("let ") && t.contains(" = ") && !t.contains("= __data__") || t.starts_with("update$") || t.contains(".computed(") || t.starts_with("if (data.hasOwnProperty");
+                let replace = in_render || expr_line;
                 if in_render && l == "        });" {
                     in_render = false;
                 }
-                if replace && l != "        });" {
+                // `let x = {};` (giá trị đầu đúng bằng `{}`) PHP giữ nguyên; `{}` lồng trong biểu thức mới bị đổi thành `[]`
+                let pure_empty = t.starts_with("let ") && t.ends_with(" = {};");
+                if replace && !pure_empty && l != "        });" {
                     l.replace("parentElement, {}", "\u{1}CFG\u{1}").replace("{}", "[]").replace("\u{1}CFG\u{1}", "parentElement, {}")
                 } else {
                     l.to_string()
@@ -781,6 +802,11 @@ fn composed_policy(rust: &str, php: &str) -> bool {
             .join("\n")
     };
     let same = |a: &str, b: &str| norm_js(a) == norm_js(b) || keys_subset(a, b);
+    // DEBUG_DUMP=<thư mục>: ghi hai văn bản đã chuẩn hoá (Rust sau chính sách, PHP) để `diff` tìm chỗ lệch đầu tiên
+    if let Ok(dir) = std::env::var("DEBUG_DUMP") {
+        std::fs::write(format!("{dir}/pol_rust.txt"), norm_js(&rust_arr).replace(';', ";\n")).ok();
+        std::fs::write(format!("{dir}/pol_php.txt"), norm_js(&php).replace(';', ";\n")).ok();
+    }
     same(rust, &php) || same(&rust_arr, &php)
 }
 
@@ -859,6 +885,9 @@ fn str_prefix_helpers(s: &str) -> String {
 
 fn in_array_to_includes(s: &str) -> String {
     let s = str_prefix_helpers(s);
+    // `.slice(a, b)` → `App.Helper.array_slice(x, a, b)` ở PHP
+    let sl = regex::Regex::new(r"App\.Helper\.array_slice\(((?:[^,()]|\([^()]*\))+), ([^()]*)\)").unwrap();
+    let s = sl.replace_all(&s, "$1.slice($2)").into_owned();
     let s = s.as_str();
     let re = regex::Regex::new(r"App\.Helper\.in_array\(((?:[^,()]|\([^()]*\))+), ((?:[^()]|\((?:[^()]|\([^()]*\))*\))+)\)").unwrap();
     let s = re.replace_all(s, "$2.includes($1)").into_owned();

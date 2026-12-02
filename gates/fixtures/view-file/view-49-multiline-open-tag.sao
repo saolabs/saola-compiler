@@ -1,0 +1,23 @@
+@vars(on: boolean = false, id: string = 'x')
+@state(n: number = 0)
+<template>
+<div>
+    <section
+        #if="on"
+        id="{{ id }}"
+        class="a b"
+        style="color: red;"
+    >
+        <p>in</p>
+    </section>
+    <img
+        src="{{ id }}.png"
+        alt="pic"
+    >
+    <button
+        type="button"
+        @click(setN(n + 1))
+        @disabled(n > 3)
+    >go</button>
+</div>
+</template>
