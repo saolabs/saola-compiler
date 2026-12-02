@@ -1,0 +1,9 @@
+@states({ n: 1, on: true, a: 1, b: 2 })
+<template>
+    <button class="btn" type="button" @disabled(n > 1) @click(setN(n + 1))>b</button>
+    <input type="checkbox" @checked(on)>
+    <select>
+        <option @selected(a === 1)>o</option>
+    </select>
+    <input @readonly(a) @required(b) name="f">
+</template>

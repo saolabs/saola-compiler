@@ -1,0 +1,4 @@
+@props(a: string = 'x', b?: number)
+<template>
+    <p>{{ a }} {{ b }}</p>
+</template>

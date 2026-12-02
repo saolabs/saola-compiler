@@ -1,4 +1,4 @@
-use crate::expr::Expr;
+use crate::expr::{Expr, TemplatePart};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
@@ -18,7 +18,14 @@ pub enum Node {
 pub struct Element {
     pub tag: String,
     pub void: bool,
+    /// Class tĩnh, theo thứ tự.
     pub classes: Vec<String>,
+    /// Mỗi token class có `{{ }}` là một mục động riêng (`class="a-{{ x }} b"` → tĩnh `b` + động `a-${x}`).
+    pub dynamic_classes: Vec<AttrTemplate>,
+    /// Thuộc tính HTML theo thứ tự nguồn (emitter đưa tĩnh lên trước, động sau, như PHP).
+    pub attrs: Vec<Attr>,
+    /// Thuộc tính boolean của DOM qua `@disabled(…)`, `@checked(…)`…
+    pub props: Vec<PropBinding>,
     pub events: Vec<EventBinding>,
     /// `#preserve`: giữ nguyên khoảng trắng của cả cây con khi chuẩn hoá HTML.
     pub preserve: bool,
@@ -38,4 +45,32 @@ pub struct EventBinding {
 pub struct IfBlock {
     /// `cond = None` là nhánh `@else`.
     pub branches: Vec<(Option<Expr>, Vec<Node>)>,
+}
+
+/// Chuỗi có chỗ nội suy `{{ expr }}`: văn bản nguyên văn xen kẽ biểu thức.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttrTemplate {
+    pub parts: Vec<TemplatePart>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attr {
+    pub name: String,
+    pub value: AttrValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttrValue {
+    /// Thuộc tính không có giá trị (`disabled`, `hidden`).
+    True,
+    /// Giá trị tĩnh nguyên văn (KHÔNG giải mã entity — đúng như compiler PHP).
+    Static(String),
+    Binding(AttrTemplate),
+}
+
+/// `@disabled(n > 1)` → thuộc tính DOM `disabled` ràng buộc với biểu thức.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropBinding {
+    pub name: String,
+    pub expr: Expr,
 }

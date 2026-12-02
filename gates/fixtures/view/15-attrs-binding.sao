@@ -1,0 +1,8 @@
+@states({ url: '/x', n: 1, id: 7, a: 1, b: 2 })
+<template>
+    <a href="{{ url }}" title="Số {{ n }} lần">dyn</a>
+    <a href="/p/{{ id }}/edit" data-x="{{ a }}-{{ b }}">mix</a>
+    <a title="{{ 'lit' }}" rel="nofollow">lit</a>
+    <input type="text" value="{{ n }}" placeholder="p">
+    <img src="{{ url }}" alt="">
+</template>

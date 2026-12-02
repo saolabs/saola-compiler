@@ -1,0 +1,4 @@
+@vars(o: Record<string, any> = {})
+<template>
+    <p>x</p>
+</template>

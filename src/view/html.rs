@@ -31,6 +31,14 @@ fn nodes(out: &mut String, ns: &[Node], branch: usize) {
                 if !e.classes.is_empty() {
                     out.push_str(&format!(" class=\"{}\"", e.classes.join(" ")));
                 }
+                for a in &e.attrs {
+                    match &a.value {
+                        AttrValue::True => out.push_str(&format!(" {}", a.name)),
+                        AttrValue::Static(v) => out.push_str(&format!(" {}=\"{}\"", a.name, v.replace('"', "&quot;"))),
+                        // giá trị động: giữ chỗ để bố cục ổn định giữa hai bản
+                        AttrValue::Binding(_) => out.push_str(&format!(" {}=\"⟦⟧\"", a.name)),
+                    }
+                }
                 out.push('>');
                 if !e.void {
                     nodes(out, &e.children, branch);

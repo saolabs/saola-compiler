@@ -1,0 +1,7 @@
+<template>
+    <div class="wrap">
+        <div id="p1">một</div>
+        <div id="p2">hai</div>
+        <div id="p3">ba</div>
+    </div>
+</template>

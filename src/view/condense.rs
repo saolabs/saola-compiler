@@ -25,20 +25,48 @@ const BLOCK: &[&str] = &[
 ];
 const PRESERVE: &[&str] = &["pre", "textarea", "code", "script", "style"];
 
+/// `id` của phần tử: tĩnh (biết được), động (không biết), hoặc không có.
+enum IdInfo<'a> {
+    None,
+    Known(&'a str),
+    Unknown,
+}
+
+fn id_of(el: &Element) -> IdInfo<'_> {
+    match el.attrs.iter().find(|a| a.name == "id").map(|a| &a.value) {
+        Some(AttrValue::Static(v)) => IdInfo::Known(v),
+        Some(AttrValue::Binding(_)) => IdInfo::Unknown,
+        _ => IdInfo::None,
+    }
+}
+
 /// Phần tử có ĐƯỢC coi là khối không: thẻ khối mặc định, trừ khi chỉ dẫn `#inline` hoặc CSS của dự án đổi nó thành inline-level.
+/// Class/id ĐỘNG là "không biết": nếu dự án có bất kỳ quy tắc inline theo class/id thì coi như có thể khớp.
 fn is_block(el: &Element, facts: &CssFacts) -> bool {
     BLOCK.contains(&el.tag.as_str())
         && !el.inline
         && !facts.inline_tags.contains(&el.tag)
         && !el.classes.iter().any(|c| facts.inline_classes.contains(c))
+        && !(!el.dynamic_classes.is_empty() && !facts.inline_classes.is_empty())
+        && match id_of(el) {
+            IdInfo::Known(id) => !facts.inline_ids.contains(id),
+            IdInfo::Unknown => facts.inline_ids.is_empty(),
+            IdInfo::None => true,
+        }
 }
 
-/// Phần tử có giữ nguyên khoảng trắng của cả cây con không (`white-space` được thừa hưởng).
+/// Phần tử có giữ nguyên khoảng trắng của cả cây con không (`white-space` được thừa hưởng). Class/id động: như trên.
 fn preserves(el: &Element, facts: &CssFacts) -> bool {
     el.preserve
         || PRESERVE.contains(&el.tag.as_str())
         || facts.pre_tags.contains(&el.tag)
         || el.classes.iter().any(|c| facts.pre_classes.contains(c))
+        || (!el.dynamic_classes.is_empty() && !facts.pre_classes.is_empty())
+        || match id_of(el) {
+            IdInfo::Known(id) => facts.pre_ids.contains(id),
+            IdInfo::Unknown => !facts.pre_ids.is_empty(),
+            IdInfo::None => false,
+        }
 }
 
 fn is_ws(s: &str) -> bool {
@@ -290,5 +318,47 @@ mod safety_tests {
     fn report_counts_text_nodes() {
         let (_, r) = run_with("<div>\n  <p>a</p>\n  <p>b</p>\n</div>", "");
         assert!(r.applied && r.text_nodes_before > r.text_nodes_after);
+    }
+}
+
+#[cfg(test)]
+mod id_and_dynamic_tests {
+    use super::*;
+    use crate::view::parse_view;
+
+    fn run(t: &str, css: &str) -> Vec<Node> {
+        let mut v = parse_view(t).unwrap();
+        condense(&mut v, &CssFacts::from_sources(&[css]));
+        v.children
+    }
+    fn gap(nodes: &[Node]) -> usize {
+        let Node::Element(parent) = &nodes[0] else { panic!() };
+        parent.children.iter().filter(|n| matches!(n, Node::Text(_))).count()
+    }
+
+    #[test]
+    fn id_selectors_keep_the_gap_between_inline_blocks() {
+        let html = "<div>\n<div id=\"a\">1</div>\n<div id=\"b\">2</div>\n</div>";
+        assert_eq!(gap(&run(html, "")), 0 + 0);
+        assert_eq!(gap(&run(html, "#a,#b{display:inline-block}")), 1);
+        // id khác không bị ảnh hưởng
+        assert_eq!(gap(&run(html, "#zzz{display:inline-block}")), 0);
+    }
+
+    #[test]
+    fn dynamic_class_or_id_is_treated_as_possibly_matching() {
+        let dynamic = "<div>\n<div class=\"{{ c }}\">1</div>\n<div class=\"{{ c }}\">2</div>\n</div>";
+        // có quy tắc inline theo class ở đâu đó → không dám bỏ khe
+        assert_eq!(gap(&run(dynamic, ".chip{display:inline-block}")), 1);
+        // dự án không có quy tắc inline theo class nào → bỏ khe được
+        assert_eq!(gap(&run(dynamic, ".x{color:red}")), 0);
+        // class động + white-space theo class ở đâu đó → giữ nguyên nội dung
+        let pre = "<div class=\"{{ c }}\">\n  a\n    b\n</div>";
+        let n = run(pre, ".poem{white-space:pre}");
+        let Node::Element(d) = &n[0] else { panic!() };
+        assert!(matches!(&d.children[0], Node::Text(t) if t == "\n  a\n    b\n"));
+        // id động tương tự
+        let idd = "<div>\n<div id=\"{{ k }}\">1</div>\n<div id=\"{{ k }}\">2</div>\n</div>";
+        assert_eq!(gap(&run(idd, "#a{display:inline-block}")), 1);
     }
 }

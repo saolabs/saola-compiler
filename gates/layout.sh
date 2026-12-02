@@ -18,7 +18,7 @@ for sao in "$FX"/*.sao; do
 done
 # kiểm chứng ngược: những ca này PHẢI đỏ khi compiler mù CSS
 neg=0
-for n in inline-menu pre-text tag-pre inline-class; do
+for n in inline-menu pre-text tag-pre inline-class inline-id; do
   if node "$HERE/../tools/verify_layout.mjs" "$FX/$n.sao" --css "$FX/$n.css" --blind >/dev/null 2>&1; then
     echo "❌ layout: ca đối chứng $n KHÔNG đỏ khi giấu CSS — cổng không bắt được lỗi"; bad=$((bad+1))
   else
@@ -30,6 +30,6 @@ blind_ok=0
 for n in preserve-directive inline-directive plain flex-row; do
   if node "$HERE/../tools/verify_layout.mjs" "$FX/$n.sao" --css "$FX/$n.css" --blind >/dev/null 2>&1; then blind_ok=$((blind_ok+1)); else echo "❌ layout: $n phải xanh dù mù CSS"; bad=$((bad+1)); fi
 done
-for n in inline-menu pre-text tag-pre inline-class; do :; done
+for n in inline-menu pre-text tag-pre inline-class inline-id; do :; done
 if [ "$bad" = "0" ]; then echo "✅ layout: $ok fixture giống hệt ở 3 độ rộng; $neg ca mù CSS đỏ đúng; $blind_ok ca không phụ thuộc CSS xanh dù mù"; exit 0; fi
 exit 1

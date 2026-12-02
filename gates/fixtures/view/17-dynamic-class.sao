@@ -1,0 +1,7 @@
+@states({ on: true, x: 'k' })
+<template>
+    <div class="a {{ on ? 'b' : 'c' }}">1</div>
+    <div class="{{ x }}">2</div>
+    <div class="a-{{ x }} c-{{ x }} b">3</div>
+    <p class="plain">4</p>
+</template>

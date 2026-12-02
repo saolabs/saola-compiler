@@ -45,7 +45,16 @@ pub enum Whitespace {
 pub fn compile_render_with(parts: &SourceParts, asset_prefix: &str, ws: Whitespace) -> Result<String, ViewError> {
     check_scope(parts)?;
     let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
-    let table: SymbolTable = SymbolCollector::default().collect(&full).clone();
+    let mut table: SymbolTable = SymbolCollector::default().collect(&full).clone();
+    // `@vars/@props` có kiểu: PHP (TypedDeclarations) coi mọi mục `tên: kiểu [= giá trị]` là biến phản ứng.
+    for name in typed_var_names(&parts.declarations)? {
+        table.add(&name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Var, "@vars"));
+        // PHP coi biến có kiểu là state nên cũng sinh setter `setX`
+        let setter = format!("set{}", crate::support::php::ucfirst(&name));
+        let mut sym = crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Setter, "@vars");
+        sym.state_of = Some(name.clone());
+        table.add(&setter, sym);
+    }
     let mut view = parse_view(&parts.blade)?;
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
@@ -55,6 +64,31 @@ pub fn compile_render_with(parts: &SourceParts, asset_prefix: &str, ws: Whitespa
 
 /// Khai báo có kiểu (`@vars(a: string = 'x')`, `@states(n: number = 0)`) đưa cả đầu ra sang TypeScript;
 /// dạng đối tượng `{ n: 0 }` thì không.
+/// Tên các biến khai báo có kiểu trong `@vars/@props`. Dạng PHP không nhận đúng (`b?: T`, kiểu generic có dấu phẩy) bị từ chối.
+fn typed_var_names(declarations: &[String]) -> Result<Vec<String>, ViewError> {
+    use crate::support::{extract_parens, split_top_level};
+    let mut names = Vec::new();
+    for d in declarations {
+        let kind = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
+        if !matches!(kind, "vars" | "props") || !is_typescript(std::slice::from_ref(d)) {
+            continue;
+        }
+        let inner = d.find('(').and_then(|o| extract_parens(d, o)).ok_or_else(|| ViewError::Structure(format!("khai báo `{d}` chưa đóng ngoặc")))?;
+        for entry in split_top_level(inner.trim(), ",") {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let head = entry.split(['=', ':']).next().unwrap_or("").trim();
+            if head.is_empty() || !head.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+                return Err(ViewError::Unsupported(format!("khai báo có kiểu `{entry}` (optional `?:`, generic có dấu phẩy hoặc phá cấu trúc: PHP không nhận đúng)")));
+            }
+            names.push(head.to_string());
+        }
+    }
+    Ok(names)
+}
+
 fn is_typescript(declarations: &[String]) -> bool {
     use crate::support::{extract_parens, find_assignment, split_top_level};
     declarations.iter().any(|d| {
@@ -89,14 +123,6 @@ fn check_scope(parts: &SourceParts) -> Result<(), ViewError> {
         if !matches!(name, "state" | "states" | "vars" | "props") {
             return no(&format!("khai báo @{name} (đổi cách đọc biến, vd @computed → get$x())"));
         }
-    }
-    // `@vars/@props` có kiểu bị `TypedDeclarations` (PHP) chuyển thành state; phần đó chưa port.
-    let typed_vars = parts.declarations.iter().any(|d| {
-        let name = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
-        matches!(name, "vars" | "props") && is_typescript(std::slice::from_ref(d))
-    });
-    if typed_vars {
-        return no("@vars/@props có kiểu (PHP biến thành state qua TypedDeclarations, chưa port)");
     }
     Ok(())
 }
@@ -133,6 +159,19 @@ mod tests {
     }
 
     #[test]
+    fn attributes_are_emitted_in_the_php_shape() {
+        let out = compile("@states({ u: '/x' })\n<template><a href=\"/s\" hidden title=\"n {{ u }}\" data-u=\"{{ u }}\">x</a></template>").unwrap();
+        assert!(out.contains("attrs: { \"href\": { type: 'static', value: \"/s\" }, \"hidden\": { type: 'static', value: true }, \"title\": { type: 'binding', value: `n ${u}`, factory: () => `n ${u}`, stateKeys: [\"u\"] }, \"data-u\": { type: 'binding', value: u,"), "{out}");
+    }
+
+    #[test]
+    fn typed_vars_become_reactive_and_get_setters() {
+        let out = compile("@vars(t: string, n: number = 1)\n<template><p>{{ t }} {{ n }}</p><b @click(setN(n + 1))>x</b></template>").unwrap();
+        assert!(out.contains("[\"t\"]") && out.contains("[\"n\"]"), "{out}");
+        assert!(out.contains("(event: any) => setN(n + 1)"));
+    }
+
+    #[test]
     fn typed_declarations_switch_to_typescript_arrows() {
         let out = compile("@states(n: number = 0)\n<template>\n<p>{{ n }}</p>\n</template>").unwrap();
         assert!(out.contains("(parentElement: any) =>"), "{out}");
@@ -145,10 +184,15 @@ mod tests {
         assert!(unsupported("<script setup>\nfunction f(){}\n</script>\n<template><p>x</p></template>").contains("script"));
         assert!(unsupported("<template>\n@foreach(xs as x)\n<p>{{ x }}</p>\n@endforeach\n</template>").contains("@foreach"));
         assert!(unsupported("<template><Foo /></template>").contains("component"));
-        assert!(unsupported("<template><a href=\"/x\">x</a></template>").contains("href"));
+        assert!(unsupported("<template><p style=\"color:red\">x</p></template>").contains("style"));
+        assert!(unsupported("<template><input type=text></template>").contains("không có nháy"));
+        assert!(unsupported("<template><a href=\"/a\" href=\"/b\">x</a></template>").contains("lặp"));
+        assert!(unsupported("<template><p :title=\"x\">x</p></template>").contains("rút gọn"));
         assert!(unsupported("@states({ n: 0 })\n<template><input @input(setN(Number($event.target.value)))></template>").contains("lồng nhau"));
+        assert!(unsupported("<template><button @click(go(1))>x</button></template>").contains("setter"));
         assert!(unsupported("<template><p>&copy;</p></template>").contains("entity"));
-        assert!(unsupported("@vars(a: string = 'x')\n<template><p>{{ a }}</p></template>").contains("có kiểu"));
+        assert!(unsupported("@props(a: string = 'x', b?: number)\n<template><p>{{ a }}</p></template>").contains("optional"));
+        assert!(unsupported("@vars(o: Record<string, any> = {})\n<template><p>x</p></template>").contains("generic"));
     }
 
     #[test]

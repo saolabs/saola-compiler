@@ -1,0 +1,4 @@
+@states({ n: 1 })
+<template>
+    <button @click(n)>x</button>
+</template>

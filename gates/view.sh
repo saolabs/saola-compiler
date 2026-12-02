@@ -29,4 +29,28 @@ else
   echo "❌ view-render: $vr_bad lỗi"; exit 1
 fi
 
+# DỮ LIỆU THẬT: mọi tệp .sao thật mà Rust chịu biên dịch PHẢI khớp PHP từng byte (bắt biên dịch sai trong im lặng mà fixture không lộ ra)
+real_ok=0; real_total=0
+for r in vn360plus lamson.ai saola; do
+  [ -d "$ROOT/$r/resources" ] || continue
+  while IFS= read -r f; do
+    real_total=$((real_total+1))
+    out="$("$BIN" view-render "$f" 2>/dev/null)"; rc=$?
+    [ "$rc" = "0" ] || continue
+    if [ "$out" = "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" 2>/dev/null)" ]; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
+  done < <(find "$ROOT/$r/resources" -name '*.sao' -not -path '*/node_modules/*' | sort)
+done
+echo "   dữ liệu thật: $real_ok/$real_total tệp .sao biên dịch được bằng Rust và khớp PHP từng byte"
+
+# khác biệt có chủ đích: Rust == PHP sau khi áp phép sed đã khai báo (khác biệt chỉ đúng như vậy)
+for f in "$HERE"/fixtures/view-divergent/*.sao; do
+  sedf="${f%.sao}.sed"
+  out="$("$BIN" view-render "$f")"
+  php_out="$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" | sed -f "$sedf")"
+  raw="$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f")"
+  if [ "$out" != "$php_out" ]; then echo "❌ view-render: $(basename "$f") khác PHP nhiều hơn khai báo"; vr_bad=$((vr_bad+1)); fi
+  if [ "$raw" = "$out" ]; then echo "❌ view-render: $(basename "$f") không còn khác PHP — xoá khỏi view-divergent"; vr_bad=$((vr_bad+1)); fi
+done
+if [ "$vr_bad" != "0" ]; then echo "❌ view-render (khác biệt có chủ đích): $vr_bad lỗi"; exit 1; fi
+
 exit 0

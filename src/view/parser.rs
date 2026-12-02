@@ -2,7 +2,7 @@
 //! nguồn (biểu thức đi qua parser IR, không qua dạng PHP).
 
 use super::ast::*;
-use crate::expr::{parse_expr, parse_handler, Expr, ParseError};
+use crate::expr::{parse_expr, parse_handler, Expr, ParseError, TemplatePart};
 use crate::rx;
 use crate::support::{extract_parens_at, php};
 
@@ -102,7 +102,7 @@ impl P {
     fn pop_frame(&mut self) {
         match self.stack.pop() {
             Some(Frame::Elem { tag, void, attrs, children }) => {
-                self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children }));
+                self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children }));
             }
             Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { branches })),
             Some(Frame::Root(c)) => self.stack.push(Frame::Root(c)),
@@ -196,7 +196,7 @@ impl P {
                     return Err(ViewError::Unsupported(format!("<{tag}> (nội dung rawtext/RCDATA)")));
                 }
                 if void {
-                    self.push_node(Node::Element(Element { tag, void: true, classes: attrs.classes, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children: vec![] }));
+                    self.push_node(Node::Element(Element { tag, void: true, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children: vec![] }));
                 } else {
                     self.stack.push(Frame::Elem { tag, void: false, attrs, children: vec![] });
                 }
@@ -325,14 +325,83 @@ fn scan_tag_end(line: &str, start: usize) -> (String, usize, bool) {
 /// Thuộc tính của lát cắt đầu: `class="a b"` tĩnh và `@sự_kiện(biểu thức)`. Còn lại: `Unsupported`.
 struct Attrs {
     classes: Vec<String>,
+    dynamic_classes: Vec<AttrTemplate>,
+    attrs: Vec<Attr>,
+    props: Vec<PropBinding>,
     events: Vec<EventBinding>,
     preserve: bool,
     inline: bool,
 }
 
+/// `{{ expr }}` trong giá trị thuộc tính → các phần văn bản/biểu thức. Văn bản giữ nguyên văn.
+fn parse_template(value: &str) -> R<Vec<TemplatePart>> {
+    let mut parts = Vec::new();
+    let mut rest = value;
+    while let Some(open) = rest.find("{{") {
+        if open > 0 {
+            parts.push(TemplatePart::Text(rest[..open].to_string()));
+        }
+        let after = &rest[open + 2..];
+        let close = after.find("}}").ok_or_else(|| ViewError::Structure("`{{` trong thuộc tính chưa đóng".into()))?;
+        let src = after[..close].trim();
+        let expr = parse_expr(src).map_err(|error| ViewError::Expr { source: src.to_string(), error })?;
+        parts.push(TemplatePart::Expr(expr));
+        rest = &after[close + 2..];
+    }
+    if !rest.is_empty() {
+        parts.push(TemplatePart::Text(rest.to_string()));
+    }
+    Ok(parts)
+}
+
+/// Tách giá trị `class` thành token theo khoảng trắng NGOÀI `{{ }}`.
+fn class_tokens(value: &str) -> Vec<String> {
+    let (mut out, mut cur, mut depth) = (Vec::new(), String::new(), 0i32);
+    let b = value.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if value[i..].starts_with("{{") {
+            depth += 1;
+            cur.push_str("{{");
+            i += 2;
+        } else if value[i..].starts_with("}}") && depth > 0 {
+            depth -= 1;
+            cur.push_str("}}");
+            i += 2;
+        } else {
+            let c = value[i..].chars().next().unwrap();
+            if c.is_whitespace() && depth == 0 {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            } else {
+                cur.push(c);
+            }
+            i += c.len_utf8();
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Tên thuộc tính DOM của directive boolean (`@readonly` → `readOnly`). Directive khác: chưa hỗ trợ.
+fn bool_prop(name: &str) -> Option<&'static str> {
+    match name {
+        "disabled" => Some("disabled"),
+        "checked" => Some("checked"),
+        "selected" => Some("selected"),
+        "readonly" => Some("readOnly"),
+        "required" => Some("required"),
+        _ => None,
+    }
+}
+
+/// Thuộc tính của phần tử: `class` (tĩnh/động), thuộc tính HTML (tĩnh/động/không giá trị), `@sự_kiện(…)`, `@disabled(…)`…,
+/// và chỉ dẫn `#preserve`/`#inline`. Còn lại: `Unsupported`.
 fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
-    let (mut classes, mut events) = (Vec::new(), Vec::new());
-    let (mut preserve, mut inline) = (false, false);
+    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], attrs: vec![], props: vec![], events: vec![], preserve: false, inline: false };
     let b = attrs.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -340,7 +409,7 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
             i += 1;
             continue;
         }
-        // @event(…)
+        // @sự_kiện(…) và @disabled(…)
         if b[i] == b'@' {
             let name_end = attrs[i + 1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(attrs.len(), |e| i + 1 + e);
             let name = &attrs[i + 1..name_end];
@@ -349,11 +418,15 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
             }
             let (inner, end) = extract_parens_at(attrs, name_end);
             let inner = inner.ok_or_else(|| ViewError::Structure(format!("@{name}( chưa đóng")))?;
-            if !matches!(name, "click" | "dblclick" | "change" | "input" | "submit" | "keyup" | "keydown" | "focus" | "blur") {
+            if let Some(prop) = bool_prop(name) {
+                let expr = parse_expr(inner.trim()).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
+                out.props.push(PropBinding { name: prop.to_string(), expr });
+            } else if matches!(name, "click" | "dblclick" | "change" | "input" | "submit" | "keyup" | "keydown" | "focus" | "blur") {
+                let handler = parse_handler(&inner).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
+                out.events.push(EventBinding { name: name.to_string(), handler });
+            } else {
                 return Err(ViewError::Unsupported(format!("directive thuộc tính `@{name}` trên <{tag}>")));
             }
-            let handler = parse_handler(&inner).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
-            events.push(EventBinding { name: name.to_string(), handler });
             i = end;
             continue;
         }
@@ -361,16 +434,22 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
         if b[i] == b'#' {
             let end = attrs[i..].find(|c: char| c.is_whitespace()).map_or(attrs.len(), |e| i + e);
             match &attrs[i..end] {
-                "#preserve" => preserve = true,
-                "#inline" => inline = true,
+                "#preserve" => out.preserve = true,
+                "#inline" => out.inline = true,
                 other => return Err(ViewError::Unsupported(format!("directive thuộc tính `{other}` trên <{tag}>"))),
             }
             i = end;
             continue;
         }
-        // name="value"
+        if b[i] == b':' {
+            return Err(ViewError::Unsupported(format!("thuộc tính rút gọn `:attr` trên <{tag}>")));
+        }
+        // name="value" | name='value' | name
         let name_end = attrs[i..].find(|c: char| c == '=' || c.is_whitespace()).map_or(attrs.len(), |e| i + e);
         let name = &attrs[i..name_end];
+        if name.is_empty() || name.contains(|c: char| matches!(c, '{' | '}' | '<' | '"' | '\'')) {
+            return Err(ViewError::Unsupported(format!("thuộc tính `{name}` trên <{tag}>")));
+        }
         let rest = attrs[name_end..].trim_start();
         let (value, after) = if let Some(r) = rest.strip_prefix('=') {
             let r = r.trim_start();
@@ -379,21 +458,42 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
                     Some(e) => (Some(r[1..1 + e].to_string()), attrs.len() - r.len() + 1 + e + 1),
                     None => return Err(ViewError::Structure("thuộc tính chưa đóng nháy".into())),
                 },
+                // compiler PHP hiểu `type=text` thành ba thuộc tính boolean: không sao chép lỗi đó
                 _ => return Err(ViewError::Unsupported(format!("thuộc tính `{name}` không có nháy"))),
             }
         } else {
             (None, name_end)
         };
-        if name == "class" {
-            let v = value.ok_or_else(|| ViewError::Unsupported("class không giá trị".into()))?;
-            if v.contains("{{") || v.contains('@') {
-                return Err(ViewError::Unsupported("class có nội suy".into()));
+        match name {
+            "class" => {
+                let v = value.ok_or_else(|| ViewError::Unsupported("class không giá trị".into()))?;
+                for tok in class_tokens(&v) {
+                    if tok.contains("{{") {
+                        out.dynamic_classes.push(AttrTemplate { parts: parse_template(&tok)? });
+                    } else if tok.contains('@') {
+                        return Err(ViewError::Unsupported("class chứa `@`".into()));
+                    } else {
+                        out.classes.push(tok);
+                    }
+                }
             }
-            classes.extend(v.split_whitespace().map(str::to_string));
-        } else {
-            return Err(ViewError::Unsupported(format!("thuộc tính `{name}` trên <{tag}>")));
+            "style" => return Err(ViewError::Unsupported(format!("thuộc tính `style` trên <{tag}> (PHP phát `styles`)"))),
+            _ => {
+                if out.attrs.iter().any(|a| a.name == name) {
+                    return Err(ViewError::Unsupported(format!("thuộc tính `{name}` lặp trên <{tag}>")));
+                }
+                let value = match value {
+                    None => AttrValue::True,
+                    Some(v) if v.contains("{{") => AttrValue::Binding(AttrTemplate { parts: parse_template(&v)? }),
+                    Some(v) if v.contains('@') && v.contains('(') => {
+                        return Err(ViewError::Unsupported(format!("thuộc tính `{name}` có directive nội dòng")));
+                    }
+                    Some(v) => AttrValue::Static(v),
+                };
+                out.attrs.push(Attr { name: name.to_string(), value });
+            }
         }
         i = after;
     }
-    Ok(Attrs { classes, events, preserve, inline })
+    Ok(out)
 }

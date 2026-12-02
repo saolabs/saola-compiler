@@ -122,20 +122,97 @@ impl<'a> Emitter<'a> {
         ))
     }
 
-    /// `{ classes: […], events: {…} }` theo thứ tự của `genOptions`.
+    /// Chuỗi có nội suy → `(template literal, biểu thức nếu nội suy phủ TRỌN chuỗi)`; gom state vào `keys`.
+    fn template_js(&self, t: &AttrTemplate, keys: &mut BTreeSet<String>) -> R<(String, Option<String>)> {
+        let mut lit = String::from("`");
+        for part in &t.parts {
+            match part {
+                TemplatePart::Text(txt) => {
+                    if txt.contains(['`', '\\', '$']) {
+                        return Err(ViewError::Unsupported("văn bản trong thuộc tính chứa ` \\ $ (PHP không thoát)".into()));
+                    }
+                    lit.push_str(txt);
+                }
+                TemplatePart::Expr(e) => {
+                    self.state_vars(e, keys);
+                    lit.push_str(&format!("${{{}}}", self.js_expr(e, false)));
+                }
+            }
+        }
+        lit.push('`');
+        let whole = match t.parts.as_slice() {
+            [TemplatePart::Expr(e)] => Some(self.js_expr(e, false)),
+            _ => None,
+        };
+        Ok((lit, whole))
+    }
+
+    /// `{ classes: […], attrs: {…}, props: {…}, events: {…} }` theo thứ tự của `genOptions`.
     fn options(&self, el: &Element) -> R<String> {
         let mut parts: Vec<String> = Vec::new();
-        if !el.classes.is_empty() {
-            let items: Vec<String> = el.classes.iter().map(|c| format!("{{ type: 'static', value: \"{c}\" }}")).collect();
+
+        // classes: tĩnh trước, rồi từng token động
+        let mut items: Vec<String> = el.classes.iter().map(|c| format!("{{ type: 'static', value: \"{c}\" }}")).collect();
+        for dynamic in &el.dynamic_classes {
+            let mut keys = BTreeSet::new();
+            let (lit, _) = self.template_js(dynamic, &mut keys)?;
+            items.push(format!("{{ type: 'dynamic', factory: () => {lit}, stateKeys: {} }}", Self::json_list(&keys)));
+        }
+        if !items.is_empty() {
             parts.push(format!("classes: [{}]", items.join(", ")));
         }
+
+        // attrs: tĩnh (theo thứ tự nguồn) rồi động
+        let mut attr_items: Vec<String> = Vec::new();
+        for a in el.attrs.iter().filter(|a| !matches!(a.value, AttrValue::Binding(_))) {
+            let v = match &a.value {
+                AttrValue::True => "true".to_string(),
+                AttrValue::Static(v) => format!("\"{}\"", v.replace('"', "\\\"")),
+                AttrValue::Binding(_) => unreachable!(),
+            };
+            attr_items.push(format!("\"{}\": {{ type: 'static', value: {v} }}", a.name));
+        }
+        for a in &el.attrs {
+            if let AttrValue::Binding(t) = &a.value {
+                let mut keys = BTreeSet::new();
+                let (lit, whole) = self.template_js(t, &mut keys)?;
+                let raw = whole.unwrap_or(lit);
+                attr_items.push(format!(
+                    "\"{}\": {{ type: 'binding', value: {raw}, factory: () => {raw}, stateKeys: {} }}",
+                    a.name,
+                    Self::json_list(&keys)
+                ));
+            }
+        }
+        if !attr_items.is_empty() {
+            parts.push(format!("attrs: {{ {} }}", attr_items.join(", ")));
+        }
+
+        // props (thuộc tính boolean của DOM)
+        if !el.props.is_empty() {
+            let mut items = Vec::new();
+            for p in &el.props {
+                let mut keys = BTreeSet::new();
+                self.state_vars(&p.expr, &mut keys);
+                items.push(format!("\"{}\": {{ type: 'binding', factory: () => {}, stateKeys: {} }}", p.name, self.js_expr(&p.expr, false), Self::json_list(&keys)));
+            }
+            parts.push(format!("props: {{ {} }}", items.join(", ")));
+        }
+
         if !el.events.is_empty() {
             let mut by_name: Vec<(String, Vec<String>)> = Vec::new();
             for ev in &el.events {
                 if ev.handler.len() != 1 {
                     return Err(ViewError::Unsupported("handler nhiều lệnh".into()));
                 }
-                if has_nested_call(&ev.handler[0]) || matches!(ev.handler[0], Expr::Assign { .. }) {
+                // Chỉ dạng đã đối chiếu: gọi SETTER của state (`setN(n + 1)`). Mọi dạng khác (gọi hàm/method, biểu thức trần…)
+                // PHP phát bằng descriptor `{"handler":…,"params":[…]}` hoặc dạng đặc biệt; chưa port nên từ chối.
+                let is_setter_call = matches!(&ev.handler[0], Expr::Call { callee, .. }
+                    if matches!(&**callee, Expr::Ident(n) if self.symbols.get(n).is_some_and(|s| s.ty == SymbolType::Setter)));
+                if !is_setter_call {
+                    return Err(ViewError::Unsupported("handler không phải lời gọi setter của state (PHP phát descriptor {handler, params} hoặc dạng đặc biệt)".into()));
+                }
+                if has_nested_call(&ev.handler[0]) {
                     return Err(ViewError::Unsupported("handler có lời gọi lồng nhau hoặc phép gán (PHP phát dạng descriptor {handler, params})".into()));
                 }
                 let h = format!("({}) => {}", self.param("event"), self.js_expr(&ev.handler[0], true));
