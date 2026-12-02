@@ -1,7 +1,7 @@
 //! CLI của rust-compiler. Hiện chỉ có `gate <tên>`: chạy một tầng theo hợp đồng
 //! stdin/stdout của các cổng golden PHP (`compiler/tests/Parity/<tên>/subject.php`).
-use laravel_rust_compiler::hydration::{hash, HydrateIdGenerator, IdMode};
-use laravel_rust_compiler::support as sup;
+use saola_compiler::hydration::{hash, HydrateIdGenerator, IdMode};
+use saola_compiler::support as sup;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
@@ -25,8 +25,8 @@ fn main() {
         }
         // `jinja-js`: mỗi dòng stdin là một biểu thức Jinja → in biểu thức JS đã hạ (mỗi dòng một kết quả, `ERROR: …` nếu bị từ chối)
         [cmd] if cmd == "jinja-js" => {
-            use laravel_rust_compiler::expr::{jinja_dialect, lower, parse_expr, print, LowerCtx};
-            use laravel_rust_compiler::preprocessor::SymbolTable;
+            use saola_compiler::expr::{jinja_dialect, lower, parse_expr, print, LowerCtx};
+            use saola_compiler::preprocessor::SymbolTable;
             let mut input = String::new();
             io::Read::read_to_string(&mut io::stdin(), &mut input).unwrap();
             let (table, methods) = (SymbolTable::default(), std::collections::HashSet::new());
@@ -180,7 +180,7 @@ fn repo_root(from: &std::path::Path) -> std::path::PathBuf {
 
 /// stdin: mỗi dòng một đường dẫn `.sao`. stdout: `đường_dẫn_tương_đối<TAB>json`.
 fn gate_source_split() {
-    use laravel_rust_compiler::source::SourceSplitter;
+    use saola_compiler::source::SourceSplitter;
     let splitter = SourceSplitter::default();
     let out = io::stdout();
     let mut out = io::BufWriter::new(out.lock());
@@ -211,7 +211,7 @@ fn gate_source_split() {
 
 /// stdin: đường dẫn `.sao`. stdout: `đường_dẫn_tương_đối<TAB>json` — bảng ký hiệu tầng gốc theo thứ tự khoá.
 fn gate_symbol_collector() {
-    use laravel_rust_compiler::preprocessor::SymbolCollector;
+    use saola_compiler::preprocessor::SymbolCollector;
     let out = io::stdout();
     let mut out = io::BufWriter::new(out.lock());
     for line in io::stdin().lock().lines() {
@@ -245,7 +245,7 @@ fn gate_symbol_collector() {
 /// Thống kê parser IR trên corpus (`tools/extract_expressions.py`): mỗi dòng `kind<TAB>tệp<TAB>JSON`.
 /// Kiểm: parse được hay lỗi theo loại, và round-trip `parse(print(parse(x))) == parse(x)`.
 fn expr_census(file: &str) {
-    use laravel_rust_compiler::expr::*;
+    use saola_compiler::expr::*;
     use std::collections::{BTreeMap, HashSet};
 
     #[derive(Default)]
@@ -371,9 +371,9 @@ fn expr_census(file: &str) {
 /// method của view. Với mỗi dòng: parse nguồn → hạ xuống JS (`lower`) → in; so với JS của PHP đã parse+in lại.
 /// Khác biệt CÓ CHỦ ĐÍCH (giữ phương thức JS gốc, giữ `{}`) được áp lên IR trước khi hạ để chứng minh phần còn lại khớp.
 fn expr_diff(args: &[String]) {
-    use laravel_rust_compiler::expr::*;
-    use laravel_rust_compiler::preprocessor::SymbolCollector;
-    use laravel_rust_compiler::source::SourceSplitter;
+    use saola_compiler::expr::*;
+    use saola_compiler::preprocessor::SymbolCollector;
+    use saola_compiler::source::SourceSplitter;
     use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
     let (file, root) = (&args[0], std::path::Path::new(&args[1]));
@@ -475,7 +475,7 @@ fn expr_diff(args: &[String]) {
     }
 
     // Bảng ký hiệu theo tệp (SymbolCollector + SourceSplitter của Rust), dùng lại cho mọi biểu thức cùng tệp.
-    let mut tables: HashMap<String, laravel_rust_compiler::preprocessor::SymbolTable> = HashMap::new();
+    let mut tables: HashMap<String, saola_compiler::preprocessor::SymbolTable> = HashMap::new();
     let splitter = SourceSplitter::default();
 
     let (mut total, mut exact, mut policy, mut src_fail, mut js_fail) = (0usize, 0usize, 0usize, 0usize, 0usize);
@@ -557,8 +557,8 @@ fn expr_diff(args: &[String]) {
 
 /// `view-render <tệp.sao>`: in thân `render()` (dạng cuối) do emitter IR view sinh, hoặc `UNSUPPORTED: lý do` (thoát 3).
 fn view_render(file: &str, flags: &[String], html_out: bool) {
-    use laravel_rust_compiler::source::SourceSplitter;
-    use laravel_rust_compiler::view::{compile_render_legacy, compile_render_with, CssFacts, Whitespace};
+    use saola_compiler::source::SourceSplitter;
+    use saola_compiler::view::{compile_render_legacy, compile_render_with, CssFacts, Whitespace};
     let (mut html_ws, mut css_files, mut branch, mut assume_no_css, mut legacy) = (false, Vec::new(), 0usize, false, false);
     let mut it = flags.iter();
     while let Some(f) = it.next() {
@@ -589,7 +589,7 @@ fn view_render(file: &str, flags: &[String], html_out: bool) {
         Whitespace::Php
     };
     if html_out {
-        match laravel_rust_compiler::view::view_html(&parts, ws, branch) {
+        match saola_compiler::view::view_html(&parts, ws, branch) {
             Ok(h) => println!("{h}"),
             Err(e) => {
                 println!("UNSUPPORTED: {e}");
@@ -610,7 +610,7 @@ fn view_render(file: &str, flags: &[String], html_out: bool) {
 
 /// `css-facts <css…>`: tóm tắt những gì bộ quét CSS biết, và có cho phép chuẩn hoá khoảng trắng không.
 fn css_facts(files: &[String]) {
-    use laravel_rust_compiler::view::CssFacts;
+    use saola_compiler::view::CssFacts;
     let css: Vec<String> = files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
     let refs: Vec<&str> = css.iter().map(String::as_str).collect();
     let f = CssFacts::from_sources(&refs);
@@ -634,8 +634,8 @@ fn css_facts(files: &[String]) {
 /// `handler-diff <oracle.tsv>` (tools/oracle_handler.php): so thân render() của view nhỏ chứa MỘT handler thật giữa PHP và Rust.
 /// Phân loại: khớp / Rust từ chối (nêu lý do) / khác PHP (in ví dụ).
 fn handler_diff(file: &str) {
-    use laravel_rust_compiler::source::SourceSplitter;
-    use laravel_rust_compiler::view::{compile_render, compile_render_legacy, Whitespace};
+    use saola_compiler::source::SourceSplitter;
+    use saola_compiler::view::{compile_render, compile_render_legacy, Whitespace};
     use std::collections::BTreeMap;
     let (mut total, mut same, mut same_fmt, mut php_err, mut policy, mut lazy_access, mut policy_keys) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let mut rejected: BTreeMap<String, (usize, String)> = BTreeMap::new();

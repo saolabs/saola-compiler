@@ -1,4 +1,4 @@
-//! laravel-rust-compiler: port của `saola/compiler` (PHP) sang Rust.
+//! saola-compiler: port của `saola/compiler` (PHP) sang Rust.
 //!
 //! Kiến trúc giữ nguyên: Preprocessor → Ast → Declaration/Directive → Expr →
 //! Hydration → Emit (`js`, `jinja`, `blade`). Xem `docs/RUST_LIBRARIES_PLAN_2026-12-02.md`.
