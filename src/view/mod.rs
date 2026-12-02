@@ -1,0 +1,146 @@
+//! IR view: cây view của một tệp `.sao` (phần tử, text, echo, rẽ nhánh…) và emitter `js`.
+//! Xem `docs/SAOLA_IR_SPEC_2026-12-02.md` §6 và §16.
+//!
+//! LÁT CẮT ĐẦU: phần tử HTML (kể cả void), text, `{{ }}`/`{!! !!}`, `class` tĩnh, `@event(…)`,
+//! `@if/@elseif/@else/@endif`. Mọi thứ ngoài tập này trả `ViewError::Unsupported` (không bao giờ
+//! biên dịch sai trong im lặng).
+//!
+//! Khoảng trắng đang theo quy tắc THEO DÒNG của compiler PHP (dòng nội dung → nguyên dòng + `\n`; dòng
+//! directive → chỉ thụt lề; dòng trống → `\n`). Quy tắc đó sinh ra để khớp khoảng trắng của Blade lúc SSR;
+//! khi SSR chuyển sang sidecar Node cần cân nhắc lại chính sách này (§16).
+
+mod ast;
+mod emit_js;
+mod parser;
+
+pub use ast::*;
+pub use emit_js::render_body;
+pub use parser::{parse_view, ViewError};
+
+use crate::preprocessor::{SymbolCollector, SymbolTable};
+use crate::source::SourceParts;
+
+/// Từ các phần đã tách của một tệp `.sao` tới thân `render()`. Nơi DUY NHẤT quyết định tệp có nằm trong
+/// phạm vi lát cắt hay không: thứ gì làm đổi đầu ra của PHP mà emitter chưa tái hiện thì phải bị từ chối ở đây
+/// (cổng `view-render` đã bắt được ba trường hợp biên dịch sai trong im lặng trước khi có bước này).
+pub fn compile_render(parts: &SourceParts, asset_prefix: &str) -> Result<String, ViewError> {
+    check_scope(parts)?;
+    let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
+    let table: SymbolTable = SymbolCollector::default().collect(&full).clone();
+    let view = parse_view(&parts.blade)?;
+    render_body(&view, &table, asset_prefix, is_typescript(&parts.declarations))
+}
+
+/// Khai báo có kiểu (`@vars(a: string = 'x')`, `@states(n: number = 0)`) đưa cả đầu ra sang TypeScript;
+/// dạng đối tượng `{ n: 0 }` thì không.
+fn is_typescript(declarations: &[String]) -> bool {
+    use crate::support::{extract_parens, find_assignment, split_top_level};
+    declarations.iter().any(|d| {
+        let name = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
+        if !matches!(name, "state" | "states" | "vars" | "props") {
+            return false;
+        }
+        let Some(open) = d.find('(') else { return false };
+        let Some(inner) = extract_parens(d, open) else { return false };
+        let body = inner.trim();
+        if body.starts_with('{') || body.starts_with('[') {
+            return false;
+        }
+        split_top_level(body, ",").iter().any(|part| {
+            let colon = part.find(':');
+            let eq = find_assignment(part);
+            matches!((colon, eq), (Some(c), Some(e)) if c < e) || matches!((colon, eq), (Some(_), None))
+        })
+    })
+}
+
+fn check_scope(parts: &SourceParts) -> Result<(), ViewError> {
+    let no = |what: &str| Err(ViewError::Unsupported(what.to_string()));
+    if !parts.script.is_empty() {
+        return no("<script> / <script setup> (method của view đổi cách phát handler)");
+    }
+    if !parts.style.is_empty() {
+        return no("<style> (scoped gắn class scope vào mọi phần tử)");
+    }
+    for d in &parts.declarations {
+        let name = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
+        if !matches!(name, "state" | "states" | "vars" | "props") {
+            return no(&format!("khai báo @{name} (đổi cách đọc biến, vd @computed → get$x())"));
+        }
+    }
+    // `@vars/@props` có kiểu bị `TypedDeclarations` (PHP) chuyển thành state; phần đó chưa port.
+    let typed_vars = parts.declarations.iter().any(|d| {
+        let name = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
+        matches!(name, "vars" | "props") && is_typescript(std::slice::from_ref(d))
+    });
+    if typed_vars {
+        return no("@vars/@props có kiểu (PHP biến thành state qua TypedDeclarations, chưa port)");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::SourceSplitter;
+
+    fn compile(src: &str) -> Result<String, ViewError> {
+        compile_render(&SourceSplitter::default().split(src).unwrap(), "assets/")
+    }
+
+    fn unsupported(src: &str) -> String {
+        match compile(src) {
+            Err(ViewError::Unsupported(s)) => s,
+            other => panic!("cần Unsupported, được {other:?}"),
+        }
+    }
+
+    #[test]
+    fn static_view_matches_php_shape() {
+        let out = compile("<template>\n<p class=\"a\">x</p>\n</template>").unwrap();
+        assert!(out.starts_with("            let parentElement = this.parentElement;"), "{out}");
+        assert!(out.contains("const __sc1 = { classes: [{ type: 'static', value: \"a\" }] };"));
+        assert!(out.ends_with("            ]);"));
+    }
+
+    #[test]
+    fn echo_with_state_becomes_output_without_state_becomes_text() {
+        let out = compile("@states({ n: 1 })\n<template>\n<p>{{ n }} {{ 'a' }}</p>\n</template>").unwrap();
+        assert!(out.contains("this.output(`e1o1`, parentElement, true, [\"n\"], (parentElement) => n)"));
+        assert!(out.contains("this.text(String('a' ?? ''))"));
+    }
+
+    #[test]
+    fn typed_declarations_switch_to_typescript_arrows() {
+        let out = compile("@states(n: number = 0)\n<template>\n<p>{{ n }}</p>\n</template>").unwrap();
+        assert!(out.contains("(parentElement: any) =>"), "{out}");
+    }
+
+    #[test]
+    fn out_of_scope_features_are_rejected_not_miscompiled() {
+        assert!(unsupported("@states({ a: 1 })\n@computed(b = a * 2)\n<template><p>{{ b }}</p></template>").contains("@computed"));
+        assert!(unsupported("<template><p>x</p></template>\n<style scoped>p{}</style>").contains("<style>"));
+        assert!(unsupported("<script setup>\nfunction f(){}\n</script>\n<template><p>x</p></template>").contains("script"));
+        assert!(unsupported("<template>\n@foreach(xs as x)\n<p>{{ x }}</p>\n@endforeach\n</template>").contains("@foreach"));
+        assert!(unsupported("<template><Foo /></template>").contains("component"));
+        assert!(unsupported("<template><a href=\"/x\">x</a></template>").contains("href"));
+        assert!(unsupported("@states({ n: 0 })\n<template><input @input(setN(Number($event.target.value)))></template>").contains("lồng nhau"));
+        assert!(unsupported("<template><p>&copy;</p></template>").contains("entity"));
+        assert!(unsupported("@vars(a: string = 'x')\n<template><p>{{ a }}</p></template>").contains("có kiểu"));
+    }
+
+    #[test]
+    fn structure_errors_are_reported() {
+        assert!(matches!(compile("<template>\n@if(a)\n<p>x</p>\n</template>"), Err(ViewError::Structure(_))));
+        assert!(matches!(compile("<template>\n@endif\n</template>"), Err(ViewError::Structure(_))));
+        assert!(matches!(compile("<template><p>{{ a == b }}</p></template>"), Err(ViewError::Expr { .. })));
+    }
+
+    #[test]
+    fn whitespace_follows_the_php_line_rules() {
+        // dòng nội dung → nguyên dòng + "\n"; dòng directive → chỉ thụt lề
+        let out = compile("<template>\n<div>\n  @if(a)\n  <b>x</b>\n  @endif\n</div>\n</template>").unwrap();
+        assert!(out.contains("this.text('  ')"));
+        assert!(out.contains("this.text('\\n')"));
+    }
+}

@@ -10,4 +10,5 @@ pub mod error;
 pub mod expr;
 pub mod preprocessor;
 pub mod source;
+pub mod view;
 pub mod support;

@@ -10,6 +10,7 @@ fn main() {
     match args.as_slice() {
         [cmd, gate] if cmd == "gate" => run_gate(gate),
         [cmd, file] if cmd == "expr-census" => expr_census(file),
+        [cmd, file] if cmd == "view-render" => view_render(file),
         [cmd, file, root] if cmd == "expr-diff" => expr_diff(&[file.clone(), root.clone()]),
         _ => {
             eprintln!("dùng: rust-saoc gate <hydrate-id|id-generator|balanced|source-split|symbol-collector>");
@@ -510,5 +511,20 @@ fn expr_diff(args: &[String]) {
     println!("--- {} cặp chưa giải thích", v.len());
     for ((a, b), n) in v.iter().take(25) {
         println!("{n:5}x  IR : {}\n        PHP: {}", &a[..a.len().min(150)], &b[..b.len().min(150)]);
+    }
+}
+
+/// `view-render <tệp.sao>`: in thân `render()` (dạng cuối) do emitter IR view sinh, hoặc `UNSUPPORTED: lý do` (thoát 3).
+fn view_render(file: &str) {
+    use laravel_rust_compiler::source::SourceSplitter;
+    use laravel_rust_compiler::view::compile_render;
+    let text = std::fs::read_to_string(file).expect("đọc được tệp");
+    let parts = SourceSplitter::default().split(&text).expect("tách được");
+    match compile_render(&parts, "static/saola/web/assets/") {
+        Ok(body) => println!("{body}"),
+        Err(e) => {
+            println!("UNSUPPORTED: {e}");
+            std::process::exit(3);
+        }
     }
 }

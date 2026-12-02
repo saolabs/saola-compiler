@@ -81,4 +81,7 @@ else
 fi
 rm -f "$corpus" "$oracle"
 
+# view-render: xem gates/view.sh
+if "$HERE/view.sh"; then :; else FAILED=$((FAILED+1)); fi
+
 exit $FAILED

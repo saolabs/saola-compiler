@@ -1,0 +1,4 @@
+<template>
+    <p>Tom &amp; Jerry &lt;3 &quot;hi&quot; it's a back\slash &#169; &#x41;</p>
+    <p>Dòng thứ hai có dấu ' và "</p>
+</template>

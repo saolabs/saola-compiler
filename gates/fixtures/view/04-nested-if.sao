@@ -1,0 +1,14 @@
+@states({ a: true, b: false, name: 'x' })
+<template>
+    <div>
+        @if(a)
+            <span>{{ name }}</span>
+            @if(b)
+                <i class="deep">b</i>
+            @else
+                <i>not b</i>
+            @endif
+        @endif
+        <p>sau</p>
+    </div>
+</template>
