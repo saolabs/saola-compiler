@@ -30,6 +30,8 @@ pub struct ScriptData {
     pub scripts: Vec<ScriptAsset>,
     /// `styles[]` của cấu hình: `<style>` thường (có nội dung) rồi `<link rel="stylesheet">`.
     pub styles: Vec<StyleAsset>,
+    /// Class scope của `<style scoped>` (rỗng nếu không có); mọi phần tử của view mang class này.
+    pub scope_class: String,
 }
 
 /// Thuộc tính của thẻ `<script>`/`<style>`/`<link>` ngoài `src`, `href`, `rel`, `scoped`, `lang`: `id`, `class`, và phần còn lại theo thứ tự nguồn.
@@ -224,6 +226,14 @@ fn parse_styles(content: &str, data: &mut ScriptData) -> Result<(), ViewError> {
     let scan = blade_comment::blank(content.as_bytes());
     let bytes = content.as_bytes();
     let style = rx!(r"(?-u)(?i)<style\b([^>]*?)>((?s:.)*?)</style>");
+    let scoped_re = rx!(r"(?-u)(?i)\bscoped\b");
+    // class scope suy từ MỌI khối scoped (kể cả rỗng, chưa trim), như `ScopedStyle::extract`
+    let blocks: Vec<String> = style
+        .captures_iter(&scan)
+        .filter(|m| scoped_re.is_match(&bytes[m.get(1).unwrap().start()..m.get(1).unwrap().end()]))
+        .map(|m| php::to_string(&bytes[m.get(2).unwrap().start()..m.get(2).unwrap().end()]))
+        .collect();
+    data.scope_class = super::scoped::class_for(&blocks);
     for m in style.captures_iter(&scan) {
         let (attrs, inner) = (m.get(1).unwrap(), m.get(2).unwrap());
         let css = php::to_string(&bytes[inner.start()..inner.end()]);
@@ -238,9 +248,7 @@ fn parse_styles(content: &str, data: &mut ScriptData) -> Result<(), ViewError> {
                 return Err(ViewError::Unsupported(format!("<style lang=\"{lang}\">: PHP báo lỗi (chỉ nhận CSS thuần)")));
             }
         }
-        if rx!(r"(?-u)(?i)\bscoped\b").is_match(a.as_bytes()) {
-            return Err(ViewError::Unsupported("<style scoped> (gắn class scope vào mọi phần tử và viết lại selector)".into()));
-        }
+        let css = if scoped_re.is_match(a.as_bytes()) { super::scoped::apply(&css, &data.scope_class) } else { css };
         data.styles.push(StyleAsset::Code { content: css, attrs: parse_asset_attrs(&a, &["scoped", "lang"]) });
     }
     let link = rx!(r"(?-u)(?i)<link\b([^>]*)>");
@@ -465,7 +473,9 @@ mod tests {
         assert_eq!((src.as_str(), attrs.id.as_str(), attrs.attributes.clone()), ("/a.js", "x", vec![("defer".to_string(), None)]));
         let d = parse_scripts("<style>.a{b:c}</style><link rel=\"stylesheet\" href=\"/x.css\"><link rel=\"icon\" href=\"/i.ico\">").unwrap();
         assert!(matches!(&d.styles[..], [StyleAsset::Code { .. }, StyleAsset::Href { href, .. }] if href == "/x.css"));
-        assert!(parse_scripts("<style scoped>.a{}</style>").is_err());
+        let d = parse_scripts("<style scoped>.a{}</style><style>.b{}</style>").unwrap();
+        assert!(d.scope_class.starts_with('s'));
+        assert!(matches!(&d.styles[..], [StyleAsset::Code { content: a, .. }, StyleAsset::Code { content: b, .. }] if a.contains(&d.scope_class) && b == ".b{}"));
         assert!(parse_scripts("<style lang=\"scss\">.a{}</style>").is_err());
         assert!(parse_scripts("<script>export default { a() {} }</script>").is_err());
         assert!(parse_scripts("<script setup>\n</script>").unwrap().setup_content.is_empty());

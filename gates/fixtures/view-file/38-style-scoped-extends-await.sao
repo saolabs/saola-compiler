@@ -1,0 +1,12 @@
+@await
+@vars(page: string = 'a')
+<template>
+    @extends(__layout__ + 'public')
+    @section('meta:title', 'T')
+    @block('content')
+        <h1 class="h">{{ page }}</h1><p>t</p>
+    @endblock
+</template>
+<style scoped>
+.h { color: blue }
+</style>

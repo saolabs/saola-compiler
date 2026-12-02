@@ -24,6 +24,8 @@ pub(super) struct Emitter<'a> {
     /// Method của view (hàm `<script setup>`) dùng cho arrow viết tay của listener `on$…`: PHP phân giải `go(x)` → `this.view.go(x)` ở nhánh này
     /// (khác nhánh biểu thức → arrow, nơi nó để trần).
     listener_methods: HashSet<String>,
+    /// Class scope của `<style scoped>`: đứng đầu danh sách class của mọi phần tử (rỗng nếu không có).
+    scope_class: String,
     asset_prefix: &'a str,
     /// `options` tĩnh đã đưa lên hằng, theo thứ tự xuất hiện.
     hoisted: Vec<(String, String)>,
@@ -34,25 +36,25 @@ pub(super) struct Emitter<'a> {
 /// Thân `render()` ở dạng CUỐI CÙNG (đã thụt lề như khi PHP nhúng vào khung): từ `let parentElement…`
 /// đến `]);`, mỗi dòng cách nhau `\n`, không có `\n` cuối.
 pub fn render_body(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool) -> R<String> {
-    render_body_with(view, symbols, asset_prefix, typescript, legacy_access_params, HashSet::new(), &HashSet::new())
+    render_body_with(view, symbols, asset_prefix, typescript, legacy_access_params, HashSet::new(), &HashSet::new(), "")
 }
 
 /// Như `render_body`; `user_methods` là tên method của view (hàm cấp ngoài cùng của `<script setup>`, method của `export default`);
 /// `pre` là tên section của view kế thừa mà `render()` bỏ ra vì chúng được phát ở `prerender()`.
-pub fn render_body_with(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>, pre: &HashSet<String>) -> R<String> {
-    render_inner(view, symbols, asset_prefix, typescript, legacy_access_params, user_methods, pre, false, false)
+pub fn render_body_with(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>, pre: &HashSet<String>, scope_class: &str) -> R<String> {
+    render_inner(view, symbols, asset_prefix, typescript, legacy_access_params, user_methods, pre, false, false, scope_class)
 }
 
 /// Phần TĨNH của view kế thừa mà `render()` bỏ ra khi trang có `@await`: các section trong `pre` cùng lời gọi `extendView`, ở dạng thô
 /// (chưa thụt lề). Đây là thân của `prerender()`; sinh bằng một bộ phát MỚI nên id và hằng `__scN` đánh số lại từ đầu.
-pub fn prerender_static_body(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, pre: &HashSet<String>) -> R<String> {
-    render_inner(view, symbols, asset_prefix, typescript, legacy_access_params, HashSet::new(), pre, true, true)
+pub fn prerender_static_body(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, pre: &HashSet<String>, scope_class: &str) -> R<String> {
+    render_inner(view, symbols, asset_prefix, typescript, legacy_access_params, HashSet::new(), pre, true, true, scope_class)
 }
 
 /// `pre`: tên section bị `render()` loại (khi `only_pre = false`) hoặc là thứ duy nhất được phát (khi `only_pre = true`). `raw`: không thụt lề.
 #[allow(clippy::too_many_arguments)]
-fn render_inner(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>, pre: &HashSet<String>, only_pre: bool, raw: bool) -> R<String> {
-    let mut e = Emitter { loop_scopes: vec![], legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: user_methods, asset_prefix, hoisted: vec![], ts: typescript };
+fn render_inner(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>, pre: &HashSet<String>, only_pre: bool, raw: bool, scope_class: &str) -> R<String> {
+    let mut e = Emitter { loop_scopes: vec![], legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: user_methods, scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
     let mut body: Vec<String> = Vec::new();
     if let Some(ext) = &view.extends {
         // View kế thừa layout: chỉ `@block/@section` ở gốc được phát (theo thứ tự nguồn); mọi thứ khác ở gốc bị bỏ, như PHP.
@@ -113,8 +115,8 @@ pub fn layout_expr(layout: &Layout) -> String {
 }
 
 /// Hai dòng `this.superViewPath = …; return this.extendView(…)` của view kế thừa (thân `prerender()` khi trang `@await` không có section tĩnh).
-pub fn extends_lines(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool) -> Option<[String; 2]> {
-    let e = Emitter { loop_scopes: vec![], legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), asset_prefix, hoisted: vec![], ts: typescript };
+pub fn extends_lines(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, scope_class: &str) -> Option<[String; 2]> {
+    let e = Emitter { loop_scopes: vec![], legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
     view.extends.as_ref().map(|x| e.extends_lines(x))
 }
 
@@ -366,6 +368,9 @@ impl<'a> Emitter<'a> {
 
         // classes (thứ tự của PHP): tĩnh (`class=` rồi mục không điều kiện của @class), rồi mục có điều kiện của @class, cuối cùng token động của `class=`
         let mut items: Vec<String> = el.classes.iter().map(|c| format!("{{ type: 'static', value: \"{c}\" }}")).collect();
+        if !self.scope_class.is_empty() {
+            items.insert(0, format!("{{ type: 'static', value: \"{}\" }}", self.scope_class));
+        }
         for c in el.class_items.iter().filter(|c| c.cond.is_none()) {
             items.push(format!("{{ type: 'static', value: \"{}\" }}", c.name));
         }

@@ -1,0 +1,18 @@
+@vars(a = 1, items: any[] = [])
+<template>
+    <div class="a-{{ a }} b" @class({'on': a}) id="x"><svg><path d="M0"/></svg><textarea>{{ a }}</textarea></div>
+    @foreach(items as it)<li>{{ it }}</li>@endforeach
+    @include('x.y', {k: a})
+    <br><img src="/a.png" alt="x">
+</template>
+<style scoped>
+.a-1 > li:not(.x)::before, [data-x="a,b"] i { content: "Chào"; }
+@keyframes spin { from { opacity: 0 } to { opacity: 1 } }
+@supports (display: grid) { .b { display: grid } }
+.c\:d { color: red }
+.x ~ .y, .m:hover+.n, .k:focus~.l, .p>.q { z: 3 }
+</style>
+<style>.plain { x: 1 }</style>
+<style scoped>
+.second { y: 2 }
+</style>

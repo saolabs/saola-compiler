@@ -18,6 +18,7 @@ mod html;
 mod memo;
 mod jinja;
 mod parser;
+mod scoped;
 mod script;
 mod shell;
 
@@ -356,14 +357,14 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     let pre: std::collections::HashSet<String> = if has_prerender && has_await { sections.iter().filter(|s| !s.use_vars).map(|s| s.name.clone()).collect() } else { Default::default() };
     // Tên method của view chỉ dùng cho arrow viết tay của listener `on$…` (PHP phân giải `this.view.<method>(…)` ở đó);
     // ở nhánh biểu thức → arrow nó để `go(1)` trần (đúng lúc chạy vì hàm nằm trong phạm vi constructor). Fixture view/53 khoá điều này.
-    let render = render_body_with(&view, &table, asset_prefix, ts, legacy_access_params, script_data.method_names(), &pre)?;
+    let render = render_body_with(&view, &table, asset_prefix, ts, legacy_access_params, script_data.method_names(), &pre, &script_data.scope_class)?;
     let prerender = if !has_prerender {
         prerender_function(false)
     } else if has_extends && !pre.is_empty() {
-        let body = prerender_static_body(&view, &table, asset_prefix, ts, legacy_access_params, &pre)?;
+        let body = prerender_static_body(&view, &table, asset_prefix, ts, legacy_access_params, &pre, &script_data.scope_class)?;
         let lines: Vec<String> = body.split('\n').map(|l| if l.trim().is_empty() { String::new() } else { format!("    {l}") }).collect();
         format!("function() {{\n{}\n}}", lines.join("\n"))
-    } else if let Some([a, b]) = extends_lines(&view, &table, asset_prefix, ts) {
+    } else if let Some([a, b]) = extends_lines(&view, &table, asset_prefix, ts, &script_data.scope_class) {
         format!("function() {{\n    {a}\n    {b}\n}}")
     } else {
         prerender_function(true)
@@ -704,7 +705,9 @@ mod tests {
         let out = compile("@states({ a: 1 })\n@computed(b = a * 2)\n<template><p>{{ b }}</p></template>").unwrap();
         assert!(out.contains("[\"b\"], (parentElement) => get$b()"), "{out}");
         assert!(unsupported("@states({ a: 1 })\n@computed(b)\n<template><p>x</p></template>").contains("@computed"));
-        assert!(unsupported("<template><p>x</p></template>\n<style scoped>p{}</style>").contains("<style scoped>"));
+        // `<style scoped>` đã hỗ trợ: mọi phần tử mang class scope
+        let out = compile("<template><p>x</p></template>\n<style scoped>p{}</style>").unwrap();
+        assert!(out.contains("classes: [{ type: 'static', value: \"s"), "{out}");
         // `<script>` thường nay thành `scripts[]` của cấu hình (khung tệp); `render()` không đổi
         assert!(compile("<script>let a = 1;</script>\n<template><p>x</p></template>").is_ok());
         assert!(compile("<script setup>\nfunction f(){}\n</script>\n<template><p>x</p></template>").is_ok());
