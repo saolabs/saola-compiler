@@ -132,9 +132,18 @@ pub fn parse_handler_items(src: &str) -> R<Vec<Expr>> {
     Ok(out)
 }
 
-/// `nguồn as item` hoặc `nguồn as khoá => item`.
+/// Đầu vòng lặp. Cú pháp MỚI (phần tử đứng trước, như Jinja/JS): `item in nguồn` hoặc `item of nguồn`.
+/// Cú pháp cũ của PHP/Blade (giữ để tương thích): `nguồn as item` hoặc `nguồn as khoá => item`.
 pub fn parse_foreach_head(src: &str) -> R<ForeachHead> {
     let toks = lex(src)?;
+    if let [first, kw, ..] = toks.as_slice() {
+        if let (Tok::Ident(item), Tok::Ident(k)) = (&first.tok, &kw.tok) {
+            if (k == "in" || k == "of") && (!item.starts_with('$') || SPECIAL_VARS.contains(&item.as_str())) {
+                let source = parse_expr(&src[kw.end..])?;
+                return Ok(ForeachHead { source, key: None, item: item.clone() });
+            }
+        }
+    }
     let (mut depth, mut at) = (0i32, None);
     for t in &toks {
         match &t.tok {

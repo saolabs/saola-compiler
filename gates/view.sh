@@ -63,6 +63,14 @@ for f in "$HERE"/fixtures/view-divergent/*.sao; do
   if [ "$out" != "$php_out" ]; then echo "❌ view-render: $(basename "$f") khác PHP nhiều hơn khai báo"; vr_bad=$((vr_bad+1)); fi
   if [ "$raw" = "$out" ]; then echo "❌ view-render: $(basename "$f") không còn khác PHP — xoá khỏi view-divergent"; vr_bad=$((vr_bad+1)); fi
 done
+
+# cú pháp MỚI: Rust(<tên>.sao) phải bằng PHP(<tên>.old) — cùng nghĩa, khác mặt chữ
+for f in "$HERE"/fixtures/view-syntax/*.sao; do
+  [ -e "$f" ] || continue
+  oldsrc="${f%.sao}.old"; oldsao="$(mktemp).sao"; cp "$oldsrc" "$oldsao"
+  if [ "$("$BIN" view-render "$f" --legacy-access-params)" != "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$oldsao")" ]; then echo "❌ view-render: cú pháp mới $(basename "$f") không bằng bản cũ của PHP"; vr_bad=$((vr_bad+1)); fi
+  rm -f "$oldsao"
+done
 if [ "$vr_bad" != "0" ] || [ "$vr_ok" -le 0 ]; then echo "❌ view-render: $vr_bad lỗi"; exit 1; fi
 echo "✅ $summary"
 exit 0

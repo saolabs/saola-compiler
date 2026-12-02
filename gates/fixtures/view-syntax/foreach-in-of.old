@@ -1,0 +1,13 @@
+@vars(items: any[] = [], rows: any = {})
+<template>
+<ul>
+    @foreach(items as it)
+        <li>{{ it }}</li>
+    @endforeach
+    @foreach(rows['a'] ?? [] as r)
+        <li>{{ r }}</li>
+    @endforeach
+    <li #foreach="items as x" #key="x">{{ x }}</li>
+    <li #foreach="items as y">{{ y }}</li>
+</ul>
+</template>

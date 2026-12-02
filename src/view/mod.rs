@@ -282,6 +282,14 @@ mod tests {
     }
 
     #[test]
+    fn foreach_item_first_syntax_equals_legacy_as() {
+        let new = compile("@states({ a: [] })\n<template>\n@foreach(i in a)\n<p>{{ i }}</p>\n@endforeach\n@foreach(j of a)\n<p>{{ j }}</p>\n@endforeach\n</template>").unwrap();
+        let old = compile("@states({ a: [] })\n<template>\n@foreach(a as i)\n<p>{{ i }}</p>\n@endforeach\n@foreach(a as j)\n<p>{{ j }}</p>\n@endforeach\n</template>").unwrap();
+        assert_eq!(new, old);
+        assert!(compile("@states({ a: [] })\n<template>\n@foreach((k, v) in a)\n<p>x</p>\n@endforeach\n</template>").is_err());
+    }
+
+    #[test]
     fn static_view_matches_php_shape() {
         let out = compile("<template>\n<p class=\"a\">x</p>\n</template>").unwrap();
         assert!(out.starts_with("            let parentElement = this.parentElement;"), "{out}");
