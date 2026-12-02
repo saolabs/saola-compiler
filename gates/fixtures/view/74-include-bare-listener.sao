@@ -1,0 +1,4 @@
+@vars(row: any = {})
+<template>
+@include('p.a', {row: row, on$edit: openIt, on$del: (id) => remove(id)})
+</template>

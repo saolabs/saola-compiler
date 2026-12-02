@@ -1,0 +1,6 @@
+<script setup lang="ts">
+    @state(o: any = {a: ''})
+</script>
+<template>
+    <input @bind(o.a)>
+</template>

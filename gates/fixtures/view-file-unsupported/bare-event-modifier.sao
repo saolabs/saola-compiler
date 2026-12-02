@@ -1,0 +1,3 @@
+<template>
+    <div @mousedown.prevent class="a">x</div>
+</template>

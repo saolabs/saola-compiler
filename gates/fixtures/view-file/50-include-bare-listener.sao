@@ -1,0 +1,11 @@
+<script setup lang="ts">
+    @vars(section: string = 'a')
+    @state(openPanel: string = '')
+    function changePanel(p: string) { setOpenPanel(p); }
+    function login() {}
+</script>
+
+<template>
+    @include('x.y', {section: section, open: openPanel === 'usage', on$panel: changePanel, on$login: login, on$nav: closeNav})
+    @include('x.z', {on$go: (v) => changePanel(v)})
+</template>

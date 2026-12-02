@@ -254,6 +254,19 @@ fn prerender_function(has_prerender: bool) -> String {
 }
 
 /// Bỏ các dòng chỉ có `@await` (cờ, không sinh nút nào) và trả cờ. `@await` trong chú thích hay giữa dòng không bị đụng.
+const CHILDREN_VAR: &str = "__ONE_CHILDREN_CONTENT__";
+
+fn contains_children(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Children => true,
+        Node::Element(e) => contains_children(&e.children),
+        Node::If(b) => b.branches.iter().any(|(_, c)| contains_children(c)),
+        Node::Foreach(f) => contains_children(&f.children),
+        Node::Block { children, .. } | Node::LongSection { children, .. } => contains_children(children),
+        _ => false,
+    })
+}
+
 fn strip_await(blade: &str) -> (String, bool) {
     let mut found = false;
     let kept: Vec<&str> = blade
@@ -300,6 +313,7 @@ pub fn compile_file(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, leg
     if parts.wrapper_type.as_deref().is_some_and(|t| !t.eq_ignore_ascii_case("template")) {
         return Err(ViewError::Unsupported("khung tệp: thẻ bọc <blade>/wrapper".into()));
     }
+    let parts = &*with_auth(parts)?;
     let ts = is_typescript(&parts.declarations);
     let c = compile_all(parts, asset_prefix, ws, legacy_access_params)?;
     // giá trị khai báo đi qua cùng bộ hạ biểu thức như `render()` (ngữ cảnh không phải handler)
@@ -310,7 +324,14 @@ pub fn compile_file(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, leg
         // PHP dịch object literal trong giá trị khai báo thành JSON: khoá có nháy kép
         Ok(crate::expr::print_with_json_keys(&quote_object_keys(crate::expr::lower(&e, &cx))))
     };
-    let decls = shell::parse_decls(&parts.declarations, &lower_src)?;
+    let mut decls = shell::parse_decls(&parts.declarations, &lower_src)?;
+    if c.has_children {
+        let child = VarDecl { name: CHILDREN_VAR.into(), ty: None, default: Some("''".into()) };
+        match decls.iter_mut().rev().find_map(|d| if let Decl::Data(v) = d { Some(v) } else { None }) {
+            Some(group) => group.push(child),
+            None => decls.push(Decl::Data(vec![child])),
+        }
+    }
     let script = c.script.fragments(&format!("{}\n{}", c.render, c.meta.prerender));
     Ok(shell::compose(names, &decls, &c.meta, &script, &c.render, ts, &c.script.scripts, &c.script.styles))
 }
@@ -325,13 +346,38 @@ struct Compiled {
     render: String,
     script: ScriptData,
     meta: ViewMeta,
+    /// view có `@children`: PHP khai thêm biến dữ liệu ngầm `__ONE_CHILDREN_CONTENT__` (kiểu any, mặc định `''`)
+    has_children: bool,
 }
 
 fn rx_asset_in_template() -> &'static regex::bytes::Regex {
     crate::rx!(r#"(?-u)(?i)<(?:style|script)\b|<link\b[^>]*\brel\s*=\s*["']?[^"'>]*stylesheet"#)
 }
 
+/// `@useAuth` = state ngầm `__auth__ = auth().user()` (đặt đúng chỗ khai báo) cộng một `<script setup>` đăng ký theo dõi đăng nhập đứng
+/// TRƯỚC mã tác giả (PHP `TypedDeclarations` + `SaolaCompiler`). Cờ `reserved`: tên `__auth__` là của framework, khai báo khác dùng nó bị từ chối.
+fn with_auth(parts: &SourceParts) -> Result<std::borrow::Cow<'_, SourceParts>, ViewError> {
+    let is_auth = |d: &String| crate::rx!(r"(?-u)(?i)\A@useauth(?:[ \t]*\(\s*\))?\z").is_match(d.as_bytes());
+    let count = parts.declarations.iter().filter(|d| is_auth(d)).count();
+    if count == 0 {
+        return Ok(std::borrow::Cow::Borrowed(parts));
+    }
+    if count > 1 {
+        return Err(ViewError::Structure("@useAuth khai báo hai lần".into()));
+    }
+    if parts.declarations.iter().any(|d| !is_auth(d) && d.contains("__auth__")) {
+        return Err(ViewError::Unsupported("khai báo dùng tên `__auth__` cùng @useAuth (PHP: tên dành riêng của framework)".into()));
+    }
+    let mut p = parts.clone();
+    for d in p.declarations.iter_mut().filter(|d| is_auth(d)) {
+        *d = "@state(__auth__ = auth().user())".to_string();
+    }
+    p.cleaned_content = format!("<script setup>\n$controller.scope.defer(App.Auth.subscribe(() => set__auth__(App.Auth.user())));\n</script>\n{}", p.cleaned_content);
+    Ok(std::borrow::Cow::Owned(p))
+}
+
 fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<Compiled, ViewError> {
+    let parts = &*with_auth(parts)?;
     check_scope(parts)?;
     let script_data = parse_scripts(&parts.cleaned_content)?;
     // `<link rel=stylesheet>`/`<style>`/`<script>` nằm TRONG `<template>`: PHP gom vào cấu hình rồi bỏ khỏi `render()`; chưa làm
@@ -364,6 +410,10 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     let (blade, cache) = strip_cache(&parts.blade)?;
     let (blade, has_await) = strip_await(&blade);
     let mut view = parse_view(&blade)?;
+    let has_children = contains_children(&view.children);
+    if has_children {
+        table.add(CHILDREN_VAR, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Var, "@children"));
+    }
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
     }
@@ -415,7 +465,7 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
         cache,
         sections,
     };
-    Ok(Compiled { table, render, script: script_data, meta })
+    Ok(Compiled { table, render, script: script_data, meta, has_children })
 }
 
 /// Tên khai báo bởi `@computed(tên[: kiểu] = biểu_thức)`. Phần biểu thức (giá trị được bộ nhớ đệm trong runtime) không đi vào `render()`.

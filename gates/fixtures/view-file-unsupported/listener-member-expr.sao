@@ -1,0 +1,6 @@
+<script setup lang="ts">
+    function login() {}
+</script>
+<template>
+    @include('x.w', {on$a: this.view.login})
+</template>

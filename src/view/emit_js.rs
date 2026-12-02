@@ -168,6 +168,7 @@ impl<'a> Emitter<'a> {
             Node::If(block) => self.if_block(block, indent),
             Node::Foreach(f) => self.foreach_block(f, indent),
             Node::Include(i) => Ok(self.include(i, indent)),
+            Node::Children => Ok(format!("{indent}...this.__children(__ONE_CHILDREN_CONTENT__, parentElement)")),
             Node::BlockOutlet(name) => {
                 let base = self.ids.next_block_outlet();
                 Ok(format!("{indent}this.blockOutlet({}, \"{name}\", parentElement)", self.format_id(&base)))
@@ -226,7 +227,7 @@ impl<'a> Emitter<'a> {
                     self.collect_state(&f.children, out);
                 }
                 Node::Include(i) => i.data.iter().for_each(|(_, v)| self.state_vars(v, out)),
-                Node::BlockOutlet(_) => {}
+                Node::BlockOutlet(_) | Node::Children => {}
                 Node::Element(e) => self.collect_state(&e.children, out),
                 Node::Block { children, .. } | Node::LongSection { children, .. } => self.collect_state(children, out),
                 Node::Section { value, .. } => self.state_vars(value, out),
@@ -251,7 +252,10 @@ impl<'a> Emitter<'a> {
 
     /// `(a, b) => thân`: luôn có ngoặc quanh tham số (PHP giữ cách viết của tác giả, thường có ngoặc).
     fn listener_js(&self, e: &Expr) -> String {
-        let Expr::Arrow { params, body } = e else { unreachable!("parser chỉ nhận arrow") };
+        if let Expr::Ident(name) = e {
+            return name.clone();
+        }
+        let Expr::Arrow { params, body } = e else { unreachable!("parser chỉ nhận arrow hoặc tên hàm") };
         let ps: Vec<String> = params.iter().map(|p| self.param(p)).collect();
         let cx = LowerCtx { symbols: self.symbols, user_methods: &self.listener_methods, event: true, asset_prefix: self.asset_prefix };
         let body_js = print(&lower(body, &cx));
@@ -453,6 +457,9 @@ impl<'a> Emitter<'a> {
                 let items = mods.iter().map(|(n, l)| format!("{n}: [{}]", l.iter().map(|m| format!("\"{m}\"")).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join(", ");
                 parts.push(format!("eventModifiers: {{ {items} }}"));
             }
+        }
+        if let Some(key) = &el.bind {
+            parts.push(format!("bind: {{ key: '{key}' }}"));
         }
         if let Some(content) = &el.content {
             parts.push(self.textarea_content_js(content)?);

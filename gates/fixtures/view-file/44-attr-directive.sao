@@ -1,0 +1,11 @@
+<script setup lang="ts">
+    @vars(current: string = 'x', n: number = 1)
+</script>
+
+<template>
+    <nav>
+        <a href="/c" @attr({'aria-current': current === 'profile' ? 'page' : 'false'})>T</a>
+        <a @attr({'data-n': n, 'title': 'hi', hidden: n > 3}) href="/d" id="{{ n }}" @disabled(n > 1)>U</a>
+        <a @attr({'a': n ? 1 : 2, 'b': [1, 2]}) class="k">V</a>
+    </nav>
+</template>

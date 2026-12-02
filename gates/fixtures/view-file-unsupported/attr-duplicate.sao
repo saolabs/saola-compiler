@@ -1,0 +1,6 @@
+<script setup lang="ts">
+    @vars(n: number = 1)
+</script>
+<template>
+    <a title="t" @attr({'title': n})>A</a>
+</template>

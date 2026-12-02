@@ -1,0 +1,8 @@
+<script setup lang="ts">
+    @vars(n: number = 1)
+    @useAuth
+    let a = 1;
+</script>
+<template>
+    <p>{{ n }}</p>
+</template>

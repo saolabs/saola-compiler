@@ -1,0 +1,10 @@
+<script setup lang="ts">
+    @state(name: string = '', other: string = '')
+</script>
+<template>
+    <textarea @bind(name) rows="3"></textarea>
+    <textarea @bind(name)>fixed</textarea>
+    <textarea @bind(name)>{{ other }}</textarea>
+    <textarea rows="2" @bind(name)>
+</textarea>
+</template>

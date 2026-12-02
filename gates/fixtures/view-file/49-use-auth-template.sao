@@ -1,0 +1,8 @@
+@vars(who: string = 'x')
+@state(first: number = 1)
+@useAuth()
+@state(last: string = 'z')
+<template>
+    <div #if="__auth__" class="u">{{ who }} {{ first }} {{ __auth__.name }}</div>
+    <p #else>login</p>
+</template>

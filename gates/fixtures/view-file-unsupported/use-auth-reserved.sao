@@ -1,0 +1,6 @@
+@state(x: number = 1)
+@useAuth
+@state(__auth__: any = 1)
+<template>
+    <p>{{ x }}</p>
+</template>

@@ -1,0 +1,4 @@
+<template>
+    <p>@children</p>
+    <p>@children</p>
+</template>

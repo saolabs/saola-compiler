@@ -53,10 +53,12 @@ struct P {
     chain_open: bool,
     /// dòng không-trống kế tiếp bắt đầu bằng thẻ mang `#elseif`/`#else`
     peek_cont: bool,
+    /// đã gặp `@children` (tối đa một)
+    children_seen: bool,
 }
 
 pub fn parse_view(template: &str) -> R<View> {
-    let mut p = P { pending: None, extends: None, inline_close: false, opener_flag: false, stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false };
+    let mut p = P { pending: None, extends: None, inline_close: false, opener_flag: false, stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false, children_seen: false };
     // Phần rìa (dòng trống đầu/cuối do cắt @states, <template>) không thuộc nội dung.
     // mặt chữ Jinja: hạ về dòng directive, đồng thời bật phương ngữ biểu thức Jinja cho cả lần parse này
     let lowered = super::jinja::lower(template)?;
@@ -179,7 +181,12 @@ impl P {
                         (Vec::new(), Some(Vec::new()))
                     }
                 } } else { (children, None) };
-                self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children, content }));
+                // `<textarea @bind(x)>` rỗng (hoặc chỉ khoảng trắng) lấy nội dung ban đầu từ state `x`, như `{{ x }}` (PHP tự thêm)
+                let content = match (&attrs.bind, content) {
+                    (Some(k), Some(c)) if c.iter().all(|p| matches!(p, Content::Text(t) if php::trim(t).is_empty())) => Some(vec![Content::Echo { expr: Expr::Ident(k.clone()), escaped: true }]),
+                    (_, c) => c,
+                };
+                self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, bind: attrs.bind, preserve: attrs.preserve, inline: attrs.inline, children, content }));
                 self.close_wrappers(n, chain, end_of_line, cont);
             }
             Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { branches })),
@@ -298,6 +305,10 @@ impl P {
                 return Err(ViewError::Structure("@endforeach ngoài @foreach".into()));
             }
             self.pop_frame();
+        } else if rx!(r"(?-u)\A@children\b[ \t]*(?:\([ \t]*\))?\z").is_match(b) {
+            self.add_children()?;
+            // khác các directive khác, `@children` không nuốt xuống dòng của chính dòng nó (PHP thêm "\n" ngay sau)
+            self.add_text("\n");
         } else if let Some(c) = rx!(r#"(?-u)\A@(?:useBlock|blockOutlet|blockoutlet)\s*\(\s*(?:'(\w+)'|"(\w+)")\s*\)\z"#).captures(b) {
             let name = php::to_string(c.get(1).or_else(|| c.get(2)).expect("tên outlet").as_bytes());
             self.push_node(Node::BlockOutlet(name));
@@ -494,7 +505,10 @@ impl P {
                 }
                 if void {
                     let (n, chain) = (wrapper_count(&attrs), chainable(&attrs));
-                    self.push_node(Node::Element(Element { tag, void: true, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, preserve: attrs.preserve, inline: attrs.inline, children: vec![], content: None }));
+                    if tag == "textarea" && attrs.bind.is_some() {
+                        return Err(ViewError::Unsupported("<textarea @bind(…)/> tự đóng".into()));
+                    }
+                    self.push_node(Node::Element(Element { tag, void: true, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, bind: attrs.bind, preserve: attrs.preserve, inline: attrs.inline, children: vec![], content: None }));
                     if n > 0 {
                         let cont = self.chain_continues(&line[pos..])?;
                         self.close_wrappers(n, chain, pos == line.len(), cont);
@@ -564,6 +578,12 @@ impl P {
                     continue;
                 }
             }
+            if let Some(m) = rx!(r"(?-u)\A@children\b[ \t]*(?:\([ \t]*\))?").find(rest.as_bytes()) {
+                self.flush(&mut buf);
+                self.add_children()?;
+                pos += m.end();
+                continue;
+            }
             // directive nằm GIỮA dòng (`<div>@include(…)</div>`): PHP tách chúng ra dòng riêng rồi xử lý; ở đây KHÔNG được coi là chữ thường.
             // Nhận diện: `@tên(` hoặc các từ khoá điều khiển (`@else`, `@endif`, `@endforeach`…) đứng sau ranh giới từ.
             if rx!(r"(?-u)\A@(?:[A-Za-z][A-Za-z0-9_]*\s*\(|else\b|end[a-z]+\b|empty\b|break\b|continue\b|default\b|children\b)").is_match(rest.as_bytes())
@@ -592,7 +612,21 @@ impl P {
         }
     }
 
+    /// PHP `addChildrenPlaceholder`: một view chỉ có MỘT chỗ nhận nội dung con.
+    fn add_children(&mut self) -> R<()> {
+        if self.children_seen {
+            return Err(ViewError::Structure("view chỉ được có một @children (hoặc {{ $children }})".into()));
+        }
+        self.children_seen = true;
+        self.push_node(Node::Children);
+        Ok(())
+    }
+
     fn echo(&mut self, src: &str, escaped: bool) -> R<()> {
+        // PHP đổi `{{ $children }}`/`{{ children }}` thành chỗ nhận nội dung con (còn `{!! $children !!}` thì không): mơ hồ, chưa làm
+        if matches!(php::trim(src), "children" | "$children") {
+            return Err(ViewError::Unsupported("echo `children` (PHP coi như @children tuỳ dạng viết); dùng @children".into()));
+        }
         let expr = parse_expr(src).map_err(|error| ViewError::Expr { source: src.to_string(), error })?;
         self.push_node(Node::Echo { expr, escaped });
         Ok(())
@@ -646,8 +680,8 @@ struct Attrs {
     attrs: Vec<Attr>,
     props: Vec<PropBinding>,
     events: Vec<EventBinding>,
-    preserve: bool,
-    inline: bool,
+    bind: Option<String>,
+    preserve: bool,    inline: bool,
     /// `#foreach="nguồn as phần_tử"` (+ `#key`) trên thẻ: bọc CHÍNH phần tử trong một vòng lặp.
     each: Option<(Expr, String, Option<Expr>)>,
     /// `#if`/`#elseif`/`#else` trên thẻ.
@@ -734,7 +768,7 @@ fn bool_prop(name: &str) -> Option<&'static str> {
 /// Thuộc tính của phần tử: `class` (tĩnh/động), thuộc tính HTML (tĩnh/động/không giá trị), `@sự_kiện(…)`, `@disabled(…)`…,
 /// và chỉ dẫn `#preserve`/`#inline`. Còn lại: `Unsupported`.
 fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
-    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], class_items: vec![], attrs: vec![], props: vec![], events: vec![], preserve: false, inline: false, each: None, branch: None };
+    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], class_items: vec![], attrs: vec![], props: vec![], events: vec![], bind: None, preserve: false, inline: false, each: None, branch: None };
     let mut each_key: Option<Expr> = None;
     let b = attrs.as_bytes();
     let mut i = 0;
@@ -772,6 +806,33 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
                         _ => return Err(ViewError::Unsupported(format!("mục @class không phải 'tên' hoặc 'tên': điều_kiện trên <{tag}>"))),
                     });
                 }
+            } else if name == "attr" && !has_dots {
+                // `@attr({'khoá': biểu_thức, …})`: mỗi mục là một thuộc tính động (PHP xếp chung với `x="{{ … }}"`, theo thứ tự nguồn)
+                let obj = parse_expr(inner.trim()).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
+                let Expr::Object(entries) = obj else {
+                    return Err(ViewError::Unsupported(format!("@attr không phải object literal trên <{tag}>")));
+                };
+                for e in entries {
+                    let ObjectEntry::Pair(ObjectKey::Str(k) | ObjectKey::Ident(k), v) = e else {
+                        return Err(ViewError::Unsupported(format!("mục @attr không phải 'khoá': giá_trị trên <{tag}>")));
+                    };
+                    if matches!(k.to_ascii_lowercase().as_str(), "class" | "style") || matches!(v, Expr::Object(_)) {
+                        return Err(ViewError::Unsupported(format!("@attr với khoá `{k}` hoặc giá trị object trên <{tag}> (PHP sinh JS sai/không hợp nhất)")));
+                    }
+                    if out.attrs.iter().any(|a| a.name == k) || out.props.iter().any(|p| p.name == k) {
+                        return Err(ViewError::Unsupported(format!("@attr `{k}` trùng thuộc tính khác trên <{tag}>")));
+                    }
+                    out.attrs.push(Attr { name: k, value: AttrValue::Binding(AttrTemplate { parts: vec![TemplatePart::Expr(v)] }) });
+                }
+            } else if name == "bind" && !has_dots {
+                // chỉ nhận tên state trần: PHP in nguyên biểu thức đã dịch làm `key`, dạng khác chưa được kiểm
+                let Ok(Expr::Ident(k)) = parse_expr(inner.trim()) else {
+                    return Err(ViewError::Unsupported(format!("@bind không phải tên biến trần trên <{tag}>")));
+                };
+                if out.bind.is_some() {
+                    return Err(ViewError::Unsupported(format!("<{tag}> mang hai @bind")));
+                }
+                out.bind = Some(k);
             } else if let Some(prop) = bool_prop(name) {
                 let expr = parse_expr(inner.trim()).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
                 out.props.push(PropBinding { name: prop.to_string(), expr });
@@ -1113,8 +1174,9 @@ fn parse_include(inner: &str) -> R<Include> {
             for e in entries {
                 match e {
                     ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) if k.starts_with("on$") && k.len() > 3 => {
-                        if !matches!(v, Expr::Arrow { .. }) {
-                            return Err(ViewError::Unsupported(format!("listener `{k}` không phải arrow `(đối_số) => …`")));
+                        // arrow viết tay, hoặc tên hàm trần (`on$panel: changePanel`, PHP chuyển nguyên tên); dạng biểu thức khác PHP bọc `() => …` (chưa làm)
+                        if !matches!(v, Expr::Arrow { .. } | Expr::Ident(_)) {
+                            return Err(ViewError::Unsupported(format!("listener `{k}` không phải arrow `(đối_số) => …` hay tên hàm trần")));
                         }
                         listeners.push((k[3..].to_string(), v));
                     }

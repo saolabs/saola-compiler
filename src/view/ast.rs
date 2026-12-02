@@ -33,6 +33,8 @@ pub enum Node {
     Include(Include),
     /// `@useBlock('tên')` / `@blockOutlet('tên')`: chỗ layout nhận nội dung `@block` của trang con.
     BlockOutlet(String),
+    /// `@children`: chỗ component nhận nội dung con do nơi dùng truyền vào (tối đa một mỗi view).
+    Children,
     /// `@block('tên') … @endblock` ở gốc của view có `@extends`: nội dung điền vào vùng của layout. Id hydrate bên trong có tiền tố `s<tên>-`.
     Block { name: String, children: Vec<Node>, src: String, registered: bool },
     /// `@section('tên', biểu_thức)`: giá trị ngắn (meta title…).
@@ -57,6 +59,8 @@ pub struct Element {
     pub props: Vec<PropBinding>,
     pub events: Vec<EventBinding>,
     /// `#preserve`: giữ nguyên khoảng trắng của cả cây con khi chuẩn hoá HTML.
+    /// `@bind(tên)`: ràng buộc hai chiều ô nhập với state `tên` → `bind: { key: 'tên' }`.
+    pub bind: Option<String>,
     pub preserve: bool,
     /// `#inline`: coi phần tử là inline-level dù thẻ mặc định là khối (khi CSS đổi `display`).
     pub inline: bool,

@@ -1,4 +1,4 @@
 @vars(row: any = {})
 <template>
-@include('p.a', {row: row, on$edit: openIt})
+@include('p.a', {row: row, on$edit: openIt(1)})
 </template>

@@ -1,0 +1,7 @@
+<script setup lang="ts">
+    @props(lang: string = 'none', dark: boolean = true)
+    @state(open: boolean = false)
+</script>
+<template>
+    <div class="x {{ lang }}"><pre><code>@children</code></pre></div>
+</template>

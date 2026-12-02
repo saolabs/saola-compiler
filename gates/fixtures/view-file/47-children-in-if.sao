@@ -1,0 +1,9 @@
+<script setup lang="ts">
+    @props(tone: string = 'a')
+</script>
+<template>
+    @if(tone === 'a')
+    <p>@children</p>
+    @endif
+    <i>{{ tone }}</i>
+</template>

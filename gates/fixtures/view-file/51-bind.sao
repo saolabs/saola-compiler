@@ -1,0 +1,9 @@
+<script setup lang="ts">
+    @state(name: string = '', agree: boolean = false, kind: string = 'a', n: number = 0)
+</script>
+<template>
+    <input type="text" @bind(name) class="f">
+    <input type="checkbox" @bind(agree)>
+    <select @bind(kind)><option value="a">A</option></select>
+    <input type="number" @bind(n) placeholder="x">
+</template>

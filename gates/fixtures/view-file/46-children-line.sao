@@ -1,0 +1,6 @@
+<template>
+    <section class="box">
+        <h3>t</h3>
+        @children
+    </section>
+</template>

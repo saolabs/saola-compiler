@@ -1,0 +1,13 @@
+<script setup lang="ts">
+    @state(name: string = '')
+</script>
+<template>
+    <textarea @bind(name)> </textarea>
+    <textarea @bind(name)>
+
+</textarea>
+    <textarea @bind(name)>
+x</textarea>
+    <textarea>
+</textarea>
+</template>
