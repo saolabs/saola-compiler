@@ -62,4 +62,22 @@ else
 fi
 rm -f "$files" "$files.rust" "$files.php"
 
+# IR-0 (parser biểu thức): trích corpus thật từ các dự án, chạy oracle PHP, so với IR. Ngưỡng cố định:
+# parse >= 99.9%, round-trip lệch = 0, biểu thức chưa giải thích <= 10. Cần python3 + php.
+corpus="$(mktemp)"; oracle="$(mktemp)"
+python3 "$HERE/../tools/extract_expressions.py" "$ROOT" > "$corpus"
+php "$HERE/../tools/oracle_expr.php" "$ROOT" < "$corpus" > "$oracle"
+census="$("$BIN" expr-census "$corpus")"
+diffout="$("$BIN" expr-diff "$oracle")"
+parsed="$(echo "$census" | awk '/== TỔNG/ {gsub("%","",$7); gsub("\\(","",$7); print $5}')"
+rt_bad="$(echo "$census" | grep -c 'ROUNDTRIP' || true)"
+unexplained="$(echo "$diffout" | sed -n 's/.*CHƯA GIẢI THÍCH \([0-9]*\).*/\1/p')"
+pct="$(echo "$census" | sed -n 's/.*(\([0-9.]*\)%).*/\1/p' | tail -1)"
+if [ "$rt_bad" = "0" ] && [ "${unexplained:-999}" -le 10 ] && awk "BEGIN{exit !($pct >= 99.9)}"; then
+  echo "✅ expr (IR-0): parse ${pct}%, round-trip lệch 0, chưa giải thích ${unexplained}"
+else
+  echo "❌ expr (IR-0): parse ${pct}%, round-trip lệch ${rt_bad}, chưa giải thích ${unexplained}"; FAILED=$((FAILED+1))
+fi
+rm -f "$corpus" "$oracle"
+
 exit $FAILED

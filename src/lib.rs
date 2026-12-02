@@ -7,6 +7,7 @@
 //! (`compiler/tests/Parity/<cổng>/`): cùng stdin, stdout phải khớp từng byte.
 pub mod hydration;
 pub mod error;
+pub mod expr;
 pub mod preprocessor;
 pub mod source;
 pub mod support;
