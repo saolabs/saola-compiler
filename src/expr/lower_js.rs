@@ -176,6 +176,13 @@ mod tests {
     }
 
     #[test]
+    fn view_functions_use_the_view_namespace() {
+        // Không biểu thức nào trong corpus gọi hàm thuộc App.View, nên chỉ test này bảo vệ nhánh đó.
+        assert_eq!(js("section('x')", false, &[]), "App.View.section('x')");
+        assert_eq!(js("can('edit') && foo()", false, &[]), "App.View.can('edit') && App.Helper.foo()");
+    }
+
+    #[test]
     fn route_drops_server_only_absolute_flag() {
         assert_eq!(js("route('a.b', {id: x}, false)", false, &[]), "App.Router.getURL('a.b', {id: x})");
     }
