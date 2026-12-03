@@ -15,6 +15,8 @@ type R<T> = Result<T, ViewError>;
 pub(super) struct Emitter<'a> {
     /// Khoá của từng vòng lặp đang mở (`__loopIdentity` hoặc biểu thức `@key`): mọi id trong vòng lặp có hậu tố `-${khoá}`.
     pub(super) loop_scopes: Vec<String>,
+    /// Tên `@useBlock` đã phát thành `{% block %}` (Jinja cấm định nghĩa trùng): lần sau dùng `self.tên()` (đích SSR).
+    pub(super) seen_blocks: HashSet<String>,
     /// Biến đếm của `@for` đang mở: PHP coi chúng là khoá phản ứng của mọi biểu thức trong thân.
     count_vars: HashSet<String>,
     /// `true` = hành vi cũ của PHP: tham số descriptor là chuỗi truy cập (`items[0]`, `row.id`) được đưa vào dưới dạng GIÁ TRỊ lúc gắn.
@@ -56,7 +58,7 @@ pub fn prerender_static_body(view: &View, symbols: &SymbolTable, asset_prefix: &
 /// `pre`: tên section bị `render()` loại (khi `only_pre = false`) hoặc là thứ duy nhất được phát (khi `only_pre = true`). `raw`: không thụt lề.
 #[allow(clippy::too_many_arguments)]
 fn render_inner(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>, pre: &HashSet<String>, only_pre: bool, raw: bool, scope_class: &str) -> R<String> {
-    let mut e = Emitter { loop_scopes: vec![], count_vars: HashSet::new(), legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: user_methods, scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
+    let mut e = Emitter { seen_blocks: HashSet::new(), loop_scopes: vec![], count_vars: HashSet::new(), legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: user_methods, scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
     let mut body: Vec<String> = Vec::new();
     if let Some(ext) = &view.extends {
         // View kế thừa layout: chỉ `@block/@section` ở gốc được phát (theo thứ tự nguồn); mọi thứ khác ở gốc bị bỏ, như PHP.
@@ -118,7 +120,7 @@ pub fn layout_expr(layout: &Layout) -> String {
 
 /// Hai dòng `this.superViewPath = …; return this.extendView(…)` của view kế thừa (thân `prerender()` khi trang `@await` không có section tĩnh).
 pub fn extends_lines(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, scope_class: &str) -> Option<[String; 2]> {
-    let e = Emitter { loop_scopes: vec![], count_vars: HashSet::new(), legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
+    let e = Emitter { seen_blocks: HashSet::new(), loop_scopes: vec![], count_vars: HashSet::new(), legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
     view.extends.as_ref().map(|x| e.extends_lines(x))
 }
 
@@ -141,7 +143,7 @@ fn reindent(body: &str) -> String {
 impl<'a> Emitter<'a> {
     /// Bộ phát cho đích SSR: chỉ dùng bộ sinh id và phân loại state, nên dùng chung đúng quyết định với emitter JS.
     pub(super) fn for_ssr(symbols: &'a SymbolTable, scope_class: &str) -> Self {
-        Emitter { loop_scopes: vec![], count_vars: HashSet::new(), legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), scope_class: scope_class.to_string(), asset_prefix: "", hoisted: vec![], ts: false }
+        Emitter { seen_blocks: HashSet::new(), loop_scopes: vec![], count_vars: HashSet::new(), legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), scope_class: scope_class.to_string(), asset_prefix: "", hoisted: vec![], ts: false }
     }
     pub(super) fn param(&self, name: &str) -> String {
         if self.ts { format!("{name}: any") } else { name.to_string() }

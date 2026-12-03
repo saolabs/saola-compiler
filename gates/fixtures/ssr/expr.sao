@@ -1,0 +1,25 @@
+<script setup>
+    @props({
+        a: null,
+        o: null,
+        p: { name: 'N' },
+        list: [],
+        k: 'x',
+        zero: 0,
+        s: 'abc'
+    })
+</script>
+<template>
+<ul>
+    <li>{{ a ?? 'dflt' }}</li>
+    <li>{{ o?.name ?? 'none' }}</li>
+    <li>{{ p?.name }}</li>
+    <li>{{ list.length }}</li>
+    <li>{{ ['x', 'y'].includes(k) ? 'in' : 'out' }}</li>
+    <li>{{ list.slice(1).length }}</li>
+    <li>{{ zero || 'falsy' }}</li>
+    <li>{{ list && 'truthy-list' }}</li>
+    <li>{{ s.toUpperCase() }}</li>
+    <li>{{ (zero ?? 5) + 1 }}</li>
+</ul>
+</template>

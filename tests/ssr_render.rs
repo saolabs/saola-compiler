@@ -59,3 +59,41 @@ fn fixtures_render_ra_html_mong_doi() {
     }
     assert!(n > 0, "không có fixture SSR");
 }
+
+/// Mọi tệp `.sao` THẬT mà emitter chịu phát phải cho ra template mà MiniJinja PHÂN TÍCH được (cú pháp hợp lệ). Không render (thiếu dữ liệu thật),
+/// nhưng bắt được lỗi cú pháp Jinja sinh ra (ngoặc, thoát, tên khối trùng…) mà cổng id không thấy.
+#[test]
+fn tep_that_ra_template_jinja_hop_le() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            if p.is_dir() {
+                if name != "node_modules" && name != "vendor" && name != ".git" && name != "target" {
+                    walk(&p, out);
+                }
+            } else if name.ends_with(".sao") {
+                out.push(p);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for r in ["vn360plus", "lamson.ai", "saola", "gehihi-app"] {
+        walk(&root.join(r), &mut files);
+    }
+    let (mut ok, mut bad) = (0, Vec::new());
+    for f in &files {
+        let src = std::fs::read_to_string(f).unwrap();
+        let Ok(parts) = SourceSplitter::default().split(&src) else { continue };
+        let Ok(tpl) = compile_ssr(&parts, Whitespace::Php) else { continue };
+        let mut env = minijinja::Environment::new();
+        match env.add_template_owned("t".to_string(), tpl.clone()) {
+            Ok(_) => ok += 1,
+            Err(e) => bad.push(format!("{}: {e}", f.display())),
+        }
+    }
+    assert!(bad.is_empty(), "{} template sai cú pháp Jinja:\n{}", bad.len(), bad.iter().take(8).cloned().collect::<Vec<_>>().join("\n"));
+    println!("{ok} tệp thật cho template Jinja hợp lệ");
+}

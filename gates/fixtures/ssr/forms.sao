@@ -1,0 +1,17 @@
+<script setup>
+    @props({
+        v: 'hi',
+        c: true,
+        sel: 'b',
+        path: '/docs/intro'
+    })
+    let name = 'n';
+</script>
+<template>
+<textarea rows="2">{{ v }} more & tail</textarea>
+<input type="text" @bind(name)>
+<input type="checkbox" @bind(c)>
+<select @bind(sel)><option value="a">A</option><option value="b">B</option></select>
+<p>Dùng {{ '{{' }} để in dấu ngoặc: <code>@verbatim{{ name }}@endverbatim</code></p>
+<a title='say "hi"' class="{{ path.startsWith('/docs') ? 'on' : 'off' }}">l</a>
+</template>

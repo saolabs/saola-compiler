@@ -105,7 +105,10 @@ fn node(e: &mut Emitter, n: &Node, out: &mut String) -> R<()> {
         Node::BlockOutlet(name) => {
             let base = e.ids.next_block_outlet();
             let id = id_in_scope(e, &base);
-            out.push_str(&format!("<!--s:bo:{{{{ __VIEW_ID__ }}}}-{id}-s-->{{% block {} %}}{{% endblock %}}<!--s:bo:{{{{ __VIEW_ID__ }}}}-{id}-e-->", ident(name)));
+            // Jinja cấm hai `{% block x %}` cùng tên (layout đặt `@useBlock('x')` ở nhiều nhánh `@if`): lần đầu định nghĩa, lần sau `self.x()` hiện lại cùng nội dung
+            let n = ident(name);
+            let body = if e.seen_blocks.insert(n.clone()) { format!("{{% block {n} %}}{{% endblock %}}") } else { format!("{{{{ self.{n}() }}}}") };
+            out.push_str(&format!("<!--s:bo:{{{{ __VIEW_ID__ }}}}-{id}-s-->{body}<!--s:bo:{{{{ __VIEW_ID__ }}}}-{id}-e-->"));
             Ok(())
         }
         Node::Block { .. } | Node::Section { .. } | Node::LongSection { .. } | Node::CaseMark(_) => no("@block/@section/@case"),
@@ -157,7 +160,7 @@ fn include(e: &mut Emitter, i: &Include, out: &mut String) -> R<()> {
     }
     let mut capture = String::new();
     if has {
-        let var = format!("__c_{}", hash(&base, IdMode::Terse));
+        let var = format!("__c_{}", ident(&hash(&base, IdMode::Terse)));
         capture.push_str(&format!("{{% set {var} %}}"));
         for ch in &i.children {
             node(e, ch, &mut capture)?;
@@ -229,7 +232,7 @@ pub fn prelude(decls: &[super::shell::Decl], lower: &dyn Fn(&str) -> R<String>) 
 fn switch_block(e: &mut Emitter, b: &IfBlock, subject: &Expr, out: &mut String) -> R<()> {
     let base = e.ids.push_reactive("switch");
     let id = id_in_scope(e, &base);
-    let var = format!("__sw_{}", hash(&base, IdMode::Terse));
+    let var = format!("__sw_{}", ident(&hash(&base, IdMode::Terse)));
     out.push_str(&format!("<!--s:r:{{{{ __VIEW_ID__ }}}}-{id}-s-->{{% set {var} = {} %}}", jinja(subject)?));
     let mut bodies: Vec<(Option<&Expr>, String)> = Vec::new();
     for (i, (test, children)) in b.branches.iter().enumerate() {
@@ -314,11 +317,13 @@ fn foreach(e: &mut Emitter, f: &Foreach, out: &mut String) -> R<()> {
     Ok(())
 }
 
+/// Văn bản nguyên văn chứa `{{`, `{%`, `{#` (vd trang tài liệu) → in lại đúng chữ đó bằng biểu thức Jinja.
+fn escape_literal(t: &str) -> String {
+    t.replace("{{", "{{ '{{' }}").replace("{%", "{{ '{%' }}").replace("{#", "{{ '{#' }}")
+}
+
 fn text(t: &str, out: &mut String) -> R<()> {
-    if t.contains("{{") || t.contains("{%") || t.contains("{#") {
-        return no("văn bản chứa `{{`, `{%` hay `{#` (cần thoát cú pháp Jinja)");
-    }
-    out.push_str(t);
+    out.push_str(&escape_literal(t));
     Ok(())
 }
 
@@ -343,14 +348,10 @@ fn echo(e: &mut Emitter, expr: &Expr, escaped: bool, out: &mut String) -> R<()> 
 }
 
 fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
-    if el.bind.is_some() {
-        return no("@bind (giá trị phía server của ô nhập chưa định nghĩa)");
-    }
-    if el.content.is_some() {
-        return no("<textarea> có nội suy");
-    }
+    // `@bind` KHÔNG phát gì khi SSR (Blade: `@bind` rỗng; client đặt giá trị từ state lúc hydrate) — như sự kiện, chỉ-CSR
     // cùng cách cấp id với `emit_js::html`: phần tử có cây con mở phạm vi id, phần tử void/rỗng thì không
-    let scoped = !el.void;
+    // như `emit_js::html`: `<textarea>` (nội dung là chuỗi) và phần tử void không mở phạm vi id
+    let scoped = !el.void && el.content.is_none();
     let base = if scoped { e.ids.push_element(&el.tag) } else { e.ids.next_element(&el.tag) };
     let id = id_in_scope(e, &base);
     out.push_str(&format!("<{} class=\"{{{{ __VIEW_ID__ }}}}-{id}", el.tag));
@@ -386,10 +387,7 @@ fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
         match &a.value {
             AttrValue::True => {}
             AttrValue::Static(v) => {
-                if v.contains("{{") || v.contains("{%") || v.contains("{#") || v.contains('"') {
-                    return no("giá trị thuộc tính tĩnh chứa `{{`, `{%`, `{#` hoặc dấu nháy kép");
-                }
-                out.push_str(&format!("=\"{v}\""));
+                out.push_str(&format!("=\"{}\"", escape_literal(&v.replace('"', "&quot;"))));
             }
             AttrValue::Binding(t) => {
                 // bỏ lệnh `out.push_str(&a.name)` đã chạy: dựng lại cả thuộc tính
@@ -407,6 +405,23 @@ fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
         out.push_str(&format!("{{% if {} %}} {}{{% endif %}}", cond_expr(&p.expr)?, p.name));
     }
     out.push('>');
+    if let Some(parts) = &el.content {
+        // `<textarea>`: nội dung là văn bản có nội suy (không marker; client đặt lại từ `content`). Dòng trống đầu bị HTML parser nuốt → bù một dòng.
+        let mut body = String::new();
+        for p in parts {
+            match p {
+                Content::Text(t) => body.push_str(&escape_literal(t)),
+                Content::Echo { expr, escaped: true } => body.push_str(&str_of(expr)?),
+                Content::Echo { .. } => return no("`{!! !!}` trong <textarea>"),
+            }
+        }
+        if body.starts_with('\n') {
+            body.insert(0, '\n');
+        }
+        out.push_str(&body);
+        out.push_str(&format!("</{}>", el.tag));
+        return Ok(());
+    }
     if scoped {
         for c in &el.children {
             node(e, c, out)?;
@@ -427,8 +442,51 @@ pub(super) fn jinja(e: &Expr) -> R<String> {
         Expr::Str(s) => quote(s),
         Expr::Ident(n) if matches!(n.as_str(), "none" | "None" | "true" | "false" | "True" | "False" | "loop") => return no(&format!("biến tên `{n}` (từ khoá của Jinja)")),
         Expr::Ident(n) => n.clone(),
+        // `x.length` của JS là số phần tử/ký tự: Jinja phải dùng bộ lọc `length`
+        Expr::Member { obj, name, optional: false } if name == "length" => format!("({} | length)", jinja(obj)?),
         Expr::Member { obj, name, optional: false } => format!("{}.{name}", jinja(obj)?),
         Expr::Index { obj, key, optional: false } => format!("{}[{}]", jinja(obj)?, jinja(key)?),
+        // `a?.b` / `a?.[k]`: null/undefined ở vế trái → null (không lỗi)
+        Expr::Member { obj, name, optional: true } => {
+            let o = jinja(obj)?;
+            format!("({o}.{name} if ({o} is defined and {o} is not none) else none)")
+        }
+        Expr::Index { obj, key, optional: true } => {
+            let o = jinja(obj)?;
+            format!("({o}[{}] if ({o} is defined and {o} is not none) else none)", jinja(key)?)
+        }
+        Expr::Cast { expr, .. } => jinja(expr)?,
+        // `a ?? b`: chỉ null/undefined mới rơi sang `b` (khác `||`)
+        Expr::Logical { op: LogicalOp::Nullish, left, right } => {
+            let l = jinja(left)?;
+            format!("({l} if ({l} is defined and {l} is not none) else {})", jinja(right)?)
+        }
+        // `a || b`, `a && b` ở vị trí GIÁ TRỊ trả toán hạng theo truthiness JS (ở vị trí điều kiện đi qua `cond`, thành bool)
+        Expr::Logical { op: LogicalOp::Or, left, right } => {
+            let l = jinja(left)?;
+            format!("({l} if truthy({l}) else {})", jinja(right)?)
+        }
+        Expr::Logical { op: LogicalOp::And, left, right } => {
+            let l = jinja(left)?;
+            format!("({} if truthy({l}) else {l})", jinja(right)?)
+        }
+        // vài phương thức JS có tương đương Jinja hiển nhiên; phương thức khác bị từ chối
+        Expr::Call { callee, args, optional: false } if matches!(&**callee, Expr::Member { optional: false, .. }) => {
+            let Expr::Member { obj, name, .. } = &**callee else { unreachable!() };
+            let o = jinja(obj)?;
+            let a = args.iter().map(jinja).collect::<R<Vec<_>>>()?;
+            match (name.as_str(), a.as_slice()) {
+                ("includes", [x]) => format!("({x} in {o})"),
+                ("slice", [from]) => format!("{o}[{from}:]"),
+                ("slice", [from, to]) => format!("{o}[{from}:{to}]"),
+                ("startsWith", [x]) => format!("(({o} | string)[:({x} | length)] == {x})"),
+                ("toUpperCase", []) => format!("({o} | upper)"),
+                ("toLowerCase", []) => format!("({o} | lower)"),
+                ("trim", []) => format!("({o} | trim)"),
+                ("join", [sep]) => format!("({o} | join({sep}))"),
+                _ => return no(&format!("phương thức `.{name}(…)`")),
+            }
+        }
         Expr::Call { callee, args, optional: false } if matches!(**callee, Expr::Ident(_)) => {
             let a = args.iter().map(jinja).collect::<R<Vec<_>>>()?;
             format!("{}({})", jinja(callee)?, a.join(", "))
@@ -454,8 +512,6 @@ pub(super) fn jinja(e: &Expr) -> R<String> {
             };
             format!("({} {o} {})", jinja(left)?, jinja(right)?)
         }
-        Expr::Logical { op: LogicalOp::And, left, right } => format!("({} and {})", jinja(left)?, jinja(right)?),
-        Expr::Logical { op: LogicalOp::Or, left, right } => format!("({} or {})", jinja(left)?, jinja(right)?),
         Expr::Ternary { cond: c, then, otherwise } => format!("({} if {} else {})", jinja(then)?, cond(c)?, jinja(otherwise)?),
         Expr::Array(items) => format!("[{}]", items.iter().map(jinja).collect::<R<Vec<_>>>()?.join(", ")),
         Expr::Object(entries) => {
@@ -478,7 +534,7 @@ pub(super) fn jinja(e: &Expr) -> R<String> {
             }
             format!("({})", items.join(" ~ "))
         }
-        _ => return no("dạng biểu thức này (optional chaining, `??`, arrow, gán, ép kiểu…)"),
+        other => return no(&format!("dạng biểu thức `{}`", format!("{other:?}").chars().take(60).collect::<String>())),
     })
 }
 
@@ -512,12 +568,7 @@ fn template_text(t: &AttrTemplate) -> R<String> {
     let mut out = String::new();
     for p in &t.parts {
         match p {
-            TemplatePart::Text(x) => {
-                if x.contains("{{") || x.contains("{%") || x.contains("{#") || x.contains('"') {
-                    return no("văn bản trong thuộc tính chứa `{{`, `{%`, `{#` hoặc dấu nháy kép");
-                }
-                out.push_str(x);
-            }
+            TemplatePart::Text(x) => out.push_str(&escape_literal(&x.replace('"', "&quot;"))),
             TemplatePart::Expr(x) => out.push_str(&str_of(x)?),
         }
     }
