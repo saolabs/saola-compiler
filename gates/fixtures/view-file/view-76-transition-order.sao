@@ -1,0 +1,5 @@
+@vars(v: string = '')
+@state(q: string = '')
+<template>
+    <input type="text" @bind(q) @transition('t') @click(go()) @disabled(v === '') id="x">
+</template>

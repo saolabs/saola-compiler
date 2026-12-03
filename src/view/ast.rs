@@ -63,6 +63,8 @@ pub struct Element {
     /// `#preserve`: giữ nguyên khoảng trắng của cả cây con khi chuẩn hoá HTML.
     /// `@bind(tên)`: ràng buộc hai chiều ô nhập với state `tên` → `bind: { key: 'tên' }`.
     pub bind: Option<String>,
+    /// `@transition('tên')`: lớp enter/leave của client.
+    pub transition: Option<String>,
     pub preserve: bool,
     /// `#inline`: coi phần tử là inline-level dù thẻ mặc định là khối (khi CSS đổi `display`).
     pub inline: bool,

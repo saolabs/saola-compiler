@@ -1,0 +1,8 @@
+@vars(open: boolean = true, rows: any[] = [])
+<template>
+    <ul>
+        <li #foreach="rows as r" #key="r['id']" class="a" @transition('row')>{{ r['n'] }}</li>
+    </ul>
+    <div #if="open" class="b" @transition('fade')>x</div>
+    <p @transition('plain')>y</p>
+</template>

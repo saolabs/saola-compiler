@@ -272,7 +272,7 @@ impl P {
                 if let Some(c) = case {
                     self.push_node(Node::CaseMark(c));
                 }
-                self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, bind: attrs.bind, preserve: attrs.preserve, inline: attrs.inline, children, content }));
+                self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, bind: attrs.bind, transition: attrs.transition, preserve: attrs.preserve, inline: attrs.inline, children, content }));
                 self.close_wrappers(n, chain, end_of_line, cont);
             }
             Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { switch: None, branches })),
@@ -657,7 +657,7 @@ impl P {
                     if tag == "textarea" && attrs.bind.is_some() {
                         return Err(ViewError::Unsupported("<textarea @bind(…)/> tự đóng".into()));
                     }
-                    self.push_node(Node::Element(Element { tag, void: true, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, bind: attrs.bind, preserve: attrs.preserve, inline: attrs.inline, children: vec![], content: None }));
+                    self.push_node(Node::Element(Element { tag, void: true, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, bind: attrs.bind, transition: attrs.transition, preserve: attrs.preserve, inline: attrs.inline, children: vec![], content: None }));
                     if n > 0 {
                         let cont = self.chain_continues(&line[pos..])?;
                         self.close_wrappers(n, chain, pos == line.len(), cont);
@@ -832,6 +832,8 @@ struct Attrs {
     props: Vec<PropBinding>,
     events: Vec<EventBinding>,
     bind: Option<String>,
+    /// `@transition('tên')` → tuỳ chọn `transition: { name }`
+    transition: Option<String>,
     preserve: bool,    inline: bool,
     /// `#foreach="nguồn as phần_tử"` (+ `#key`) trên thẻ: bọc CHÍNH phần tử trong một vòng lặp.
     each: Option<(Expr, String, Option<Expr>)>,
@@ -937,7 +939,7 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
     } else {
         attrs
     };
-    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], class_items: vec![], attrs: vec![], props: vec![], events: vec![], bind: None, preserve: false, inline: false, each: None, count: None, branch: None, switch: None, case: None };
+    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], class_items: vec![], attrs: vec![], props: vec![], events: vec![], bind: None, transition: None, preserve: false, inline: false, each: None, count: None, branch: None, switch: None, case: None };
     let mut each_key: Option<Expr> = None;
     let b = attrs.as_bytes();
     let mut i = 0;
@@ -1002,6 +1004,13 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
                     }
                     out.attrs.push(Attr { name: k, value: AttrValue::Binding(AttrTemplate { parts: vec![TemplatePart::Expr(v)] }) });
                 }
+            } else if name == "transition" && !has_dots {
+                let t = inner.trim();
+                let literal = t.len() >= 2 && ((t.starts_with('\'') && t.ends_with('\'')) || (t.starts_with('"') && t.ends_with('"'))) && !t[1..t.len() - 1].contains(['\'', '"', '\\']);
+                if !literal || out.transition.is_some() {
+                    return Err(ViewError::Unsupported(format!("@transition không phải một chuỗi tên (hoặc lặp) trên <{tag}>")));
+                }
+                out.transition = Some(t[1..t.len() - 1].to_string());
             } else if name == "bind" && !has_dots {
                 // chỉ nhận tên state trần: PHP in nguyên biểu thức đã dịch làm `key`, dạng khác chưa được kiểm
                 let Ok(Expr::Ident(k)) = parse_expr(inner.trim()) else {

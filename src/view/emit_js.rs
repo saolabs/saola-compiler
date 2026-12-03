@@ -550,6 +550,9 @@ impl<'a> Emitter<'a> {
         if let Some(key) = &el.bind {
             parts.push(format!("bind: {{ key: '{key}' }}"));
         }
+        if let Some(name) = &el.transition {
+            parts.push(format!("transition: {{ name: '{name}' }}"));
+        }
         if let Some(content) = &el.content {
             parts.push(self.textarea_content_js(content)?);
         }
