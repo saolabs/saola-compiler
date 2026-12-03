@@ -1,0 +1,13 @@
+<script setup>
+    let t = 'T';
+    let rows = [];
+</script>
+<template>
+<main>
+    @include('card', {title: t, count: 2})
+    @include('card', {title: 'Con'})
+    @foreach(rows as r)
+    @include('card', {title: r['n']})
+    @endforeach
+</main>
+</template>

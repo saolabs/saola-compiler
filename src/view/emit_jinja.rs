@@ -1,7 +1,7 @@
 //! Emitter `jinja` của IR view (đích SSR, lát 1): phần tử, văn bản, `{{ }}`/`{!! !!}`, marker `output`, id lớp `{viewId}-{id}`.
 //! Cùng IR và cùng bộ sinh id với `emit_js`, nên id/marker chỉ có MỘT nguồn (xem SPEC §17). Mọi thứ chưa làm bị TỪ CHỐI, không phát gần đúng.
 //!
-//! Hợp đồng với client: marker là comment `<!--s:o:{id}-s-->` … `<!--s:o:{id}-e-->` (`MarkerRegistry.openComment`); id lớp của thẻ là
+//! Hợp đồng với client: marker là comment `<!--s:o:{{ __VIEW_ID__ }}-{id}-s-->` … `<!--s:o:{{ __VIEW_ID__ }}-{id}-e-->` (`MarkerRegistry.openComment`); id lớp của thẻ là
 //! `{__VIEW_ID__}-{id}` (đúng như `@class([$__VIEW_ID__ . '-e1', …])` của Blade). Sự kiện, `@transition` là chỉ-CSR: bị bỏ, không để lại dấu vết.
 
 use super::ast::*;
@@ -27,10 +27,12 @@ pub fn render(view: &View, symbols: &SymbolTable, scope_class: &str) -> R<String
         return no("<style scoped> (thứ tự class scope chưa đối chiếu với Blade)");
     }
     let mut e = Emitter::for_ssr(symbols, scope_class);
-    let mut out = String::new();
+    // `@wrapper`: cặp marker `view` bao thân; client claim nó và (với component) đọc viewId của con từ đây
+    let mut out = String::from("<!--s:v:{{ __VIEW_ID__ }}-s-->");
     for n in &view.children {
         node(&mut e, n, &mut out)?;
     }
+    out.push_str("<!--s:v:{{ __VIEW_ID__ }}-e-->");
     Ok(out)
 }
 
@@ -41,8 +43,13 @@ fn node(e: &mut Emitter, n: &Node, out: &mut String) -> R<()> {
         Node::Element(el) => element(e, el, out),
         Node::If(b) => if_block(e, b, out),
         Node::Foreach(f) => foreach(e, f, out),
-        Node::Include(_) => no("@include/component"),
-        Node::BlockOutlet(_) | Node::Children => no("@useBlock/@children"),
+        Node::Include(i) => include(e, i, out),
+        // Blade: `{!! $__ONE_CHILDREN_CONTENT__ !!}` (không marker); chưa truyền thì rỗng
+        Node::Children => {
+            out.push_str("{{ __ONE_CHILDREN_CONTENT__ | default('') | safe }}");
+            Ok(())
+        }
+        Node::BlockOutlet(_) => no("@useBlock"),
         Node::Block { .. } | Node::Section { .. } | Node::LongSection { .. } | Node::CaseMark(_) => no("@block/@section/@case"),
     }
 }
@@ -59,7 +66,7 @@ fn if_block(e: &mut Emitter, b: &IfBlock, out: &mut String) -> R<()> {
     }
     let base = e.ids.push_reactive("if");
     let id = id_in_scope(e, &base);
-    out.push_str(&format!("<!--s:r:{id}-s-->"));
+    out.push_str(&format!("<!--s:r:{{{{ __VIEW_ID__ }}}}-{id}-s-->"));
     for (i, (test, children)) in b.branches.iter().enumerate() {
         e.ids.push_case((i + 1) as i64);
         match (i, test) {
@@ -74,8 +81,89 @@ fn if_block(e: &mut Emitter, b: &IfBlock, out: &mut String) -> R<()> {
     }
     out.push_str("{% endif %}");
     e.ids.pop_scope();
-    out.push_str(&format!("<!--s:r:{id}-e-->"));
+    out.push_str(&format!("<!--s:r:{{{{ __VIEW_ID__ }}}}-{id}-e-->"));
     Ok(())
+}
+
+/// `@include(đường_dẫn, {…})` và thẻ component. Dữ liệu truyền bằng `{% with %}` quanh `{% include %}` (include của MiniJinja thấy phạm vi hiện tại);
+/// nội dung con được bắt bằng `{% set %}…{% endset %}` (kết quả đã an toàn HTML) rồi đưa vào `__ONE_CHILDREN_CONTENT__`. Listener là chỉ-CSR: bỏ.
+fn include(e: &mut Emitter, i: &Include, out: &mut String) -> R<()> {
+    let has = !i.children.is_empty();
+    let base = if has { e.ids.push_component() } else { e.ids.next_component() };
+    let mut pairs = Vec::new();
+    for (k, v) in &i.data {
+        if !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || k.starts_with(|c: char| c.is_ascii_digit()) {
+            return no("khoá dữ liệu của include không phải định danh Jinja");
+        }
+        pairs.push(format!("{k}={}", jinja(v)?));
+    }
+    let mut capture = String::new();
+    if has {
+        let var = format!("__c_{}", hash(&base, IdMode::Terse));
+        capture.push_str(&format!("{{% set {var} %}}"));
+        for ch in &i.children {
+            node(e, ch, &mut capture)?;
+        }
+        capture.push_str("{% endset %}");
+        e.ids.pop_scope();
+        pairs.push(format!("__ONE_CHILDREN_CONTENT__={var}"));
+    }
+    // viewId của view con: duy nhất theo vị trí include (và dòng lặp), để id lớp của con không đụng id của cha
+    let mut vid = vec!["__VIEW_ID__".to_string(), quote(&format!("-{}", hash(&base, IdMode::Terse)))];
+    for v in &e.loop_scopes {
+        vid.push(quote("-"));
+        vid.push(v.clone());
+    }
+    pairs.push(format!("__VIEW_ID__={}", vid.join(" ~ ")));
+    let id = id_in_scope(e, &base);
+    let path = jinja(&concat_path(&i.path))?;
+    out.push_str(&capture);
+    out.push_str(&format!("<!--s:c:{{{{ __VIEW_ID__ }}}}-{id}-s-->"));
+    if pairs.is_empty() {
+        out.push_str(&format!("{{% include {path} %}}"));
+    } else {
+        out.push_str(&format!("{{% with {} %}}{{% include {path} %}}{{% endwith %}}", pairs.join(", ")));
+    }
+    out.push_str(&format!("<!--s:c:{{{{ __VIEW_ID__ }}}}-{id}-e-->"));
+    Ok(())
+}
+
+/// Đường dẫn view là chuỗi: `a + 'x'` của `.sao` nối chuỗi, ở Jinja phải là `~`.
+fn concat_path(e: &Expr) -> Expr {
+    match e {
+        Expr::Binary { op: BinaryOp::Add, left, right } => Expr::Binary { op: BinaryOp::Concat, left: Box::new(concat_path(left)), right: Box::new(concat_path(right)) },
+        other => other.clone(),
+    }
+}
+
+/// Dòng khai báo đầu template: `@vars/@props` nhận từ dữ liệu (mặc định chỉ khi vắng), state/`let`/`const`/computed theo thứ tự nguồn
+/// (state cũng nhận giá trị từ dữ liệu nếu có, như `commitConstructorData` của JS).
+pub fn prelude(decls: &[super::shell::Decl], lower: &dyn Fn(&str) -> R<String>) -> R<String> {
+    use super::shell::Decl;
+    let mut out = String::new();
+    for d in decls {
+        match d {
+            Decl::Data(vars) => {
+                for v in vars {
+                    if let Some(def) = &v.default {
+                        out.push_str(&format!("{{% set {0} = {0} | default({1}) %}}", v.name, lower(def)?));
+                    }
+                }
+            }
+            Decl::State(states) => {
+                for st in states {
+                    out.push_str(&format!("{{% set {0} = {0} | default({1}) %}}", st.name, st.initial));
+                }
+            }
+            Decl::Computed(cs) => {
+                for c in cs {
+                    out.push_str(&format!("{{% set {} = {} %}}", c.name, c.value));
+                }
+            }
+            Decl::Plain { name, value, .. } => out.push_str(&format!("{{% set {name} = {value} %}}")),
+        }
+    }
+    Ok(out)
 }
 
 fn foreach(e: &mut Emitter, f: &Foreach, out: &mut String) -> R<()> {
@@ -101,11 +189,11 @@ fn foreach(e: &mut Emitter, f: &Foreach, out: &mut String) -> R<()> {
     // cùng quyết định với `emit_js::foreach_block`: nguồn đụng state → bọc `reactive` (marker); không thì chỉ là dòng lặp trần
     let marker = if keys.is_empty() { None } else { Some(id_in_scope(e, &base)) };
     if let Some(id) = &marker {
-        out.push_str(&format!("<!--s:r:{id}-s-->"));
+        out.push_str(&format!("<!--s:r:{{{{ __VIEW_ID__ }}}}-{id}-s-->"));
     }
     out.push_str(&format!("{{% for {} in {} %}}{{% set {var} = {ident} %}}{body}{{% endfor %}}", f.item, jinja(&f.source)?));
     if let Some(id) = &marker {
-        out.push_str(&format!("<!--s:r:{id}-e-->"));
+        out.push_str(&format!("<!--s:r:{{{{ __VIEW_ID__ }}}}-{id}-e-->"));
     }
     Ok(())
 }
@@ -134,7 +222,7 @@ fn echo(e: &mut Emitter, expr: &Expr, escaped: bool, out: &mut String) -> R<()> 
     }
     let base = e.ids.next_output();
     let id = id_in_scope(e, &base);
-    out.push_str(&format!("<!--s:o:{id}-s-->{body}<!--s:o:{id}-e-->"));
+    out.push_str(&format!("<!--s:o:{{{{ __VIEW_ID__ }}}}-{id}-s-->{body}<!--s:o:{{{{ __VIEW_ID__ }}}}-{id}-e-->"));
     Ok(())
 }
 
@@ -189,7 +277,7 @@ fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
 
 // ─── biểu thức → Jinja ──────────────────────────────────────────────────────────────────────────────────────
 
-fn jinja(e: &Expr) -> R<String> {
+pub(super) fn jinja(e: &Expr) -> R<String> {
     Ok(match e {
         Expr::Null => "none".into(),
         Expr::Bool(b) => if *b { "true" } else { "false" }.into(),

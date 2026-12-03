@@ -1,0 +1,9 @@
+<script setup>
+    @props({
+        title: '',
+        count: 0
+    })
+</script>
+<template>
+<section class="card"><h2>{{ title }} ({{ count }})</h2><div class="body">@children</div></section>
+</template>

@@ -907,5 +907,11 @@ pub fn compile_ssr(parts: &SourceParts, ws: Whitespace) -> Result<String, ViewEr
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
     }
-    emit_jinja::render(&view, &table, &script_data.scope_class)
+    let lower = |src: &str| -> Result<String, ViewError> {
+        let e = crate::expr::parse_expr(src.trim()).map_err(|error| ViewError::Expr { source: src.to_string(), error })?;
+        emit_jinja::jinja(&e)
+    };
+    let decls = shell::parse_decls(&parts.declarations, &lower)?;
+    let head = emit_jinja::prelude(&decls, &lower)?;
+    Ok(head + &emit_jinja::render(&view, &table, &script_data.scope_class)?)
 }

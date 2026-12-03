@@ -17,9 +17,9 @@ for r in vn360plus lamson.ai saola gehihi-app; do
     js="$("$BIN" view-file "$f" 2>/dev/null)"
     if SSR="$out" python3 - "$js" <<'PY'
 import os, re, sys
-blade_ids = set(re.findall(r"this\.(?:html|output|reactive)\(`([^`$]+)`", sys.argv[1]))
+blade_ids = set(re.findall(r"this\.(?:html|output|reactive|include)\(`([^`$]+)`", sys.argv[1]))
 ssr = os.environ['SSR']
-rust_ids = set(re.findall(r"<!--s:[or]:([A-Za-z0-9_]+)-s-->", ssr)) | set(re.findall(r"\{\{ __VIEW_ID__ \}\}-([A-Za-z0-9_]+)(?=[ \"])", ssr))
+rust_ids = set(re.findall(r"<!--s:[orc]:\{\{ __VIEW_ID__ \}\}-([A-Za-z0-9_]+)-s-->", ssr)) | set(re.findall(r"\{\{ __VIEW_ID__ \}\}-([A-Za-z0-9_]+)(?=[ \"])", ssr))
 sys.exit(0 if blade_ids == rust_ids else 1)
 PY
     then ok=$((ok+1)); else echo "❌ ssr-jinja: $f lệch tập id so với JS"; bad=$((bad+1)); fi
