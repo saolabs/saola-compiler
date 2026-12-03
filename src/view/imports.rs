@@ -238,11 +238,12 @@ fn parse_attributes(source: &str) -> R<Vec<Attr>> {
             break;
         }
         let (mut binding, mut event) = (false, false);
+        let mut hash = false;
         if b[pos] == b'#' {
-            // `#foreach`/`#if`… trên thẻ component: PHP biến chúng thành prop `foreach`/`key` (không lặp), chưa có cách đúng ở đây
-            return Err(ViewError::Unsupported("directive thuộc tính `#…` trên thẻ component".into()));
-        }
-        if b[pos] == b':' {
+            // `#foreach`/`#key`/`#if` trên thẻ component là directive bọc quanh include (PHP biến chúng thành prop, sai)
+            hash = true;
+            pos += 1;
+        } else if b[pos] == b':' {
             binding = true;
             pos += 1;
         } else if b[pos] == b'@' {
@@ -258,7 +259,7 @@ fn parse_attributes(source: &str) -> R<Vec<Attr>> {
         while pos < b.len() && name_ok(b[pos]) {
             pos += 1;
         }
-        let name = src[start..pos].to_string();
+        let name = if hash { format!("#{}", &src[start..pos]) } else { src[start..pos].to_string() };
         while pos < b.len() && (b[pos] == b' ' || b[pos] == b'\t') {
             pos += 1;
         }
@@ -315,9 +316,29 @@ fn quoted_value(text: &str, pos: usize) -> (String, usize) {
     (text[pos + 1..].to_string(), b.len())
 }
 
-fn build_include(path: &str, attrs: &[Attr], children: Option<&str>) -> R<String> {
+fn build_include(path: &str, all: &[Attr], children: Option<&str>) -> R<String> {
+    let hash = |n: &str| all.iter().find(|a| a.name.strip_prefix('#') == Some(n)).and_then(|a| a.value.clone());
+    if let Some(bad) = all.iter().find(|a| a.name.starts_with('#') && !matches!(&a.name[1..], "foreach" | "key" | "if")) {
+        return Err(ViewError::Unsupported(format!("directive thuộc tính `{}` trên thẻ component", bad.name)));
+    }
+    let (foreach, key, cond) = (hash("foreach"), hash("key"), hash("if"));
+    if (foreach.is_some() && cond.is_some()) || (key.is_some() && foreach.is_none()) {
+        return Err(ViewError::Unsupported("`#foreach` cùng `#if`, hoặc `#key` không có `#foreach`, trên thẻ component".into()));
+    }
+    // `@on('tên:sự-kiện', handler)` là listener cho sự kiện có tên tuỳ ý
+    let renamed: Vec<Attr> = all
+        .iter()
+        .filter(|a| !a.name.starts_with('#'))
+        .map(|a| {
+            let split = (a.event && a.name == "on").then(|| a.value.as_deref().and_then(|v| v.strip_prefix(['\'', '"']).and_then(|r| r.split_once(['\'', '"'])).and_then(|(n, rest)| rest.trim_start().strip_prefix(',').map(|h| (n.to_string(), h.trim().to_string()))))).flatten();
+            match split {
+                Some((n, h)) => Attr { name: n, value: Some(h), binding: false, event: true },
+                None => Attr { name: a.name.clone(), value: a.value.clone(), binding: a.binding, event: a.event },
+            }
+        })
+        .collect();
     let mut items = Vec::new();
-    for a in attrs {
+    for a in &renamed {
         let is_static = !a.event && !a.binding && a.value.as_deref().is_some_and(|v| !(v.len() >= 2 && ((v.starts_with('\'') && v.ends_with('\'')) || (v.starts_with('"') && v.ends_with('"')))));
         let key = if a.event { format!("'on${}'", a.name) } else if is_static { format!("'\u{3}{}'", a.name) } else { format!("'{}'", a.name) };
         let value = match (&a.value, a.event, a.binding) {
@@ -338,9 +359,14 @@ fn build_include(path: &str, attrs: &[Attr], children: Option<&str>) -> R<String
         items.push(format!("{key}: {value}"));
     }
     let data = if items.is_empty() { String::new() } else { format!(", {{ {} }}", items.join(", ")) };
-    Ok(match children {
+    let core = match children {
         Some(c) => format!("@importInclude({path}{data})\n{c}\n@endImportInclude"),
         None => format!("@include({path}{data})"),
+    };
+    Ok(match (foreach, cond) {
+        (Some(f), _) => format!("@foreach({f}){}{core}@endforeach", key.map_or(String::new(), |k| format!("@key({k})"))),
+        (None, Some(c)) => format!("@if({c}){core}@endif"),
+        _ => core,
     })
 }
 

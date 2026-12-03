@@ -1,0 +1,8 @@
+@import('home/parts/card')
+@vars(items: any[] = [], show: boolean = true)
+<template>
+    <ul>
+        <card #foreach="items as it" #key="it['id']" :item="it" kind="row" />
+    </ul>
+    <card #if="show" kind="solo" />
+</template>
