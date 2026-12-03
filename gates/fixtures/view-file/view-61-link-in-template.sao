@@ -1,0 +1,7 @@
+@vars(show: boolean = true)
+<template>
+    @if(show)
+    <link rel="stylesheet" href="/css/a.css">
+    <p>x</p>
+    @endif
+</template>

@@ -351,6 +351,25 @@ struct Compiled {
     has_children: bool,
 }
 
+/// `<link rel="stylesheet" href="…">` tĩnh nằm trong `<template>` (kể cả trong `@if`) là tài nguyên của view: đưa lên cấu hình `styles`/`resources`
+/// như `<link>` đứng ngoài template, và bỏ khỏi `render()`. Link có `{{`/`@` trong thuộc tính thì giữ nguyên (sẽ bị từ chối ở bước sau).
+fn hoist_stylesheet_links(parts: std::borrow::Cow<'_, SourceParts>) -> std::borrow::Cow<'_, SourceParts> {
+    let re = crate::rx!(r#"(?-u)(?i)<link\b[^>{}@]*\brel\s*=\s*["']?stylesheet["']?[^>{}@]*>"#);
+    if !re.is_match(parts.blade.as_bytes()) {
+        return parts;
+    }
+    let mut p = parts.into_owned();
+    let mut found = String::new();
+    for m in re.find_iter(p.blade.as_bytes()) {
+        found.push('\n');
+        found.push_str(&p.blade[m.start()..m.end()]);
+    }
+    p.blade = String::from_utf8_lossy(&re.replace_all(p.blade.as_bytes(), &b""[..])).into_owned();
+    p.blade_with_ssr = String::from_utf8_lossy(&re.replace_all(p.blade_with_ssr.as_bytes(), &b""[..])).into_owned();
+    p.cleaned_content.push_str(&found);
+    std::borrow::Cow::Owned(p)
+}
+
 fn rx_asset_in_template() -> &'static regex::bytes::Regex {
     crate::rx!(r#"(?-u)(?i)<(?:style|script)\b|<link\b[^>]*\brel\s*=\s*["']?[^"'>]*stylesheet"#)
 }
@@ -391,7 +410,7 @@ fn with_imports(parts: std::borrow::Cow<'_, SourceParts>) -> Result<std::borrow:
 }
 
 fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<Compiled, ViewError> {
-    let parts = &*with_imports(with_auth(parts)?)?;
+    let parts = &*hoist_stylesheet_links(with_imports(with_auth(parts)?)?);
     check_scope(parts)?;
     let script_data = parse_scripts(&parts.cleaned_content)?;
     // `<link rel=stylesheet>`/`<style>`/`<script>` nằm TRONG `<template>`: PHP gom vào cấu hình rồi bỏ khỏi `render()`; chưa làm
