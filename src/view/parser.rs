@@ -836,6 +836,19 @@ fn bool_prop(name: &str) -> Option<&'static str> {
 /// Thuộc tính của phần tử: `class` (tĩnh/động), thuộc tính HTML (tĩnh/động/không giá trị), `@sự_kiện(…)`, `@disabled(…)`…,
 /// và chỉ dẫn `#preserve`/`#inline`. Còn lại: `Unsupported`.
 fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
+    // `:tên="biểu_thức"` trên phần tử thường = `tên="{{ biểu_thức }}"` (thẻ component giữ `:prop`, đã được `imports` xử lý trước đó)
+    let shorthand = rx!(r#"(?-u)(^|\s):([A-Za-z_][\w.-]*)="([^"]*)""#);
+    let rewritten;
+    let attrs = if shorthand.is_match(attrs.as_bytes()) {
+        let text = shorthand.replace_all(attrs.as_bytes(), |c: &regex::bytes::Captures| {
+            let g = |i: usize| php::to_string(c.get(i).unwrap().as_bytes());
+            format!("{}{}=\"{{{{ {} }}}}\"", g(1), g(2), g(3)).into_bytes()
+        });
+        rewritten = php::to_string(&text);
+        rewritten.as_str()
+    } else {
+        attrs
+    };
     let mut out = Attrs { classes: vec![], dynamic_classes: vec![], class_items: vec![], attrs: vec![], props: vec![], events: vec![], bind: None, preserve: false, inline: false, each: None, branch: None };
     let mut each_key: Option<Expr> = None;
     let b = attrs.as_bytes();

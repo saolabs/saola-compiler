@@ -238,6 +238,10 @@ fn parse_attributes(source: &str) -> R<Vec<Attr>> {
             break;
         }
         let (mut binding, mut event) = (false, false);
+        if b[pos] == b'#' {
+            // `#foreach`/`#if`… trên thẻ component: PHP biến chúng thành prop `foreach`/`key` (không lặp), chưa có cách đúng ở đây
+            return Err(ViewError::Unsupported("directive thuộc tính `#…` trên thẻ component".into()));
+        }
         if b[pos] == b':' {
             binding = true;
             pos += 1;

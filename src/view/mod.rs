@@ -808,7 +808,7 @@ mod tests {
         assert!(unsupported("@states({ a: 1 })\n<template><p @style({'color': 'red'})>x</p></template>").contains("style"));
         assert!(unsupported("<template><input type=text></template>").contains("không có nháy"));
         assert!(unsupported("<template><a href=\"/a\" href=\"/b\">x</a></template>").contains("lặp"));
-        assert!(unsupported("<template><p :title=\"x\">x</p></template>").contains("rút gọn"));
+        assert_eq!(compile("@states({ x: 1 })\n<template><p :title=\"x\">x</p></template>").unwrap(), compile("@states({ x: 1 })\n<template><p title=\"{{ x }}\">x</p></template>").unwrap());
         assert!(unsupported("@states({ n: 0 })\n<template><input @input(setN(go(1)))></template>").contains("lồng"));
         // nhiều lệnh `;` trong một handler: lỗi biểu thức (PHP phát JS hỏng)
         assert!(matches!(compile("<template><button @click(go(); other())>x</button></template>"), Err(ViewError::Expr { .. })));
