@@ -1,0 +1,8 @@
+@vars(open: boolean = true)
+<template>
+    @extends(__layout__ + 'main')
+    @block('content')
+        <p @transition('a')>1</p>
+        <div #if="open" @transition('b')>2</div>
+    @endblock
+</template>
