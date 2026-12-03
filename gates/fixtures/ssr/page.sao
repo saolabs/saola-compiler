@@ -1,0 +1,16 @@
+<script setup>
+    @props({
+        name: 'x',
+        rows: []
+    })
+</script>
+<template>
+@extends(__layout__ + 'main')
+@section('meta:title', 'Trang ' + name)
+@block('doc')
+<h1>{{ name }}</h1>
+@foreach(rows as r)
+<p>{{ r }}</p>
+@endforeach
+@endblock
+</template>

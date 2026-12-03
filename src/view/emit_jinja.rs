@@ -20,8 +20,8 @@ fn no<T>(what: &str) -> R<T> {
 
 /// Thân HTML Jinja của view (chưa có vỏ trang).
 pub fn render(view: &View, symbols: &SymbolTable, scope_class: &str) -> R<String> {
-    if view.extends.is_some() {
-        return no("@extends");
+    if let Some(ext) = &view.extends {
+        return render_extends(view, ext, symbols);
     }
     if !scope_class.is_empty() {
         return no("<style scoped> (thứ tự class scope chưa đối chiếu với Blade)");
@@ -34,6 +34,61 @@ pub fn render(view: &View, symbols: &SymbolTable, scope_class: &str) -> R<String
     }
     out.push_str("<!--s:v:{{ __VIEW_ID__ }}-e-->");
     Ok(out)
+}
+
+/// View kế thừa layout: `{% extends %}` + mỗi `@block/@section` là một `{% block %}`. Chỉ `@block/@section` ở gốc được phát (như PHP/emit_js).
+/// - id của trang giữ ở `__P…` (tên duy nhất theo layout + tên block, để chuỗi layout lồng nhau không ghi đè nhau);
+/// - viewId của layout = `__VIEW_ID__ ~ '-{hash}'` (client khám phá id layout từ marker `s:v:` khác id trang);
+/// - thân `@block` chạy lại với `__VIEW_ID__` = id trang (id phần tử/marker trong block thuộc về trang, không thuộc layout) và được bọc cặp marker `block`.
+/// - section `@section('a:b', …)` thành block `section__a_b` (giá trị cho vỏ trang; layout của Rust chưa có `@yield`).
+fn render_extends(view: &View, ext: &Extends, symbols: &SymbolTable) -> R<String> {
+    use crate::view::ast::Layout;
+    let layout = match &ext.layout {
+        Layout::Literal(l) => format!("(__layout__ ~ {})", quote(l)),
+        Layout::Concat(parts) => format!("({})", parts.join(" ~ ")),
+    };
+    let mut names = String::new();
+    for n in &view.children {
+        if let Node::Block { name, .. } | Node::LongSection { name, .. } | Node::Section { name, .. } = n {
+            names.push_str(name);
+        }
+    }
+    let tag = format!("{:x}", md5::compute(format!("{layout}{names}")));
+    let (pid, lid) = (format!("__P{}", &tag[..8]), &tag[8..14]);
+    let mut e = Emitter::for_ssr(symbols, "");
+    let mut out = format!("{{% set {pid} = __VIEW_ID__ %}}{{% set __VIEW_ID__ = __VIEW_ID__ ~ '-{lid}' %}}");
+    for (k, v) in &ext.data {
+        out.push_str(&format!("{{% set {k} = {} %}}", jinja(v)?));
+    }
+    out.push_str(&format!("{{% extends {layout} %}}"));
+    for n in &view.children {
+        match n {
+            Node::Block { name, children, .. } => {
+                e.ids.push_block(name);
+                let mut body = String::new();
+                for c in children {
+                    node(&mut e, c, &mut body)?;
+                }
+                e.ids.pop_scope();
+                out.push_str(&format!("{{% block {} %}}{{% set __VIEW_ID__ = {pid} %}}<!--s:b:{{{{ __VIEW_ID__ }}}}-block-{name}-s-->{body}<!--s:b:{{{{ __VIEW_ID__ }}}}-block-{name}-e-->{{% endblock %}}", ident(name)));
+            }
+            Node::Section { name, value, .. } => out.push_str(&format!("{{% block section__{} %}}{{% set __VIEW_ID__ = {pid} %}}{{{{ {} }}}}{{% endblock %}}", ident(name), jinja(value)?)),
+            Node::LongSection { name, children, .. } => {
+                let mut body = String::new();
+                for c in children {
+                    node(&mut e, c, &mut body)?;
+                }
+                out.push_str(&format!("{{% block section__{} %}}{{% set __VIEW_ID__ = {pid} %}}{body}{{% endblock %}}", ident(name)));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Tên block Jinja từ tên block/section của `.sao` (`meta:title` → `meta_title`).
+fn ident(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
 }
 
 fn node(e: &mut Emitter, n: &Node, out: &mut String) -> R<()> {
@@ -49,7 +104,13 @@ fn node(e: &mut Emitter, n: &Node, out: &mut String) -> R<()> {
             out.push_str("{{ __ONE_CHILDREN_CONTENT__ | default('') | safe }}");
             Ok(())
         }
-        Node::BlockOutlet(_) => no("@useBlock"),
+        // layout: chỗ nhận `@block` của trang con = marker `blockoutlet` bao một `{% block %}` Jinja (xem `render_extends`)
+        Node::BlockOutlet(name) => {
+            let base = e.ids.next_block_outlet();
+            let id = id_in_scope(e, &base);
+            out.push_str(&format!("<!--s:bo:{{{{ __VIEW_ID__ }}}}-{id}-s-->{{% block {} %}}{{% endblock %}}<!--s:bo:{{{{ __VIEW_ID__ }}}}-{id}-e-->", ident(name)));
+            Ok(())
+        }
         Node::Block { .. } | Node::Section { .. } | Node::LongSection { .. } | Node::CaseMark(_) => no("@block/@section/@case"),
     }
 }

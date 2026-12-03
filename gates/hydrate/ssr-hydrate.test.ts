@@ -32,7 +32,7 @@ describe('SSR Jinja → hydrate bằng client thật', () => {
     for (const stem of stems.filter((s) => existsSync(join(dir, `${s}.ctx.json`)))) {
         it(`${stem}: claim DOM của server, không nhân đôi`, async () => {
             const ctx = JSON.parse(readFileSync(join(dir, `${stem}.ctx.json`), 'utf8'));
-            const { __VIEW_ID__: viewId, __component__, ...data } = ctx;
+            const { __VIEW_ID__: viewId, __component__, __layout__, ...data } = ctx;
             const registry: Record<string, any> = {};
             for (const s of stems) {
                 const mod = await import(/* @vite-ignore */ join(tmp, `${s}.js`));
@@ -49,7 +49,7 @@ describe('SSR Jinja → hydrate bằng client thật', () => {
             const vm = new ViewManager(app() as any);
             vm.setApp(app() as any);
             (app() as any).set('View', vm);
-            vm.init({ container, registry, systemData: { __component__: __component__ ?? '' } });
+            vm.init({ container, registry, systemData: { __component__: __component__ ?? '', __layout__: __layout__ ?? '' } });
 
             const before = [...container.querySelectorAll('*')];
             // phần tử NẰM TRONG cặp marker `output` (`{!! !!}`) do client dựng lại từ chuỗi HTML nên không giữ node cũ — hợp lệ; mọi phần tử khác phải giữ

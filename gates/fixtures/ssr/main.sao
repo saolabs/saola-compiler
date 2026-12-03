@@ -1,0 +1,7 @@
+<template>
+<div class="shell">
+    <header>H</header>
+    @useBlock('doc')
+    <footer>F</footer>
+</div>
+</template>
