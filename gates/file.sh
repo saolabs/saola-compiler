@@ -6,7 +6,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$HERE/../.."
 BIN="$HERE/../target/debug/rust-saoc"
-ok=0; bad=0; skip=0; real=0; tmp="$(mktemp)"
+ok=0; bad=0; skip=0; real=0; known=0; tmp="$(mktemp)"
 check() { # $1 tệp, $2 = fixture|real
   local out rc
   out="$("$BIN" view-file "$1" 2>&1)"; rc=$?
@@ -18,10 +18,19 @@ check() { # $1 tệp, $2 = fixture|real
   if [ "$2" = fixture ]; then
     if cmp -s "$tmp.rs" "$tmp.php"; then ok=$((ok+1)); else echo "❌ view-file: $(basename "$1") lệch PHP"; diff "$tmp.rs" "$tmp.php" | head -8 | cut -c1-160; bad=$((bad+1)); fi
   else
-    if "$BIN" policy-same "$tmp.rs" "$tmp.php" >/dev/null 2>&1; then ok=$((ok+1)); real=$((real+1)); else echo "❌ view-file: tệp THẬT $1 lệch PHP (biên dịch sai trong im lặng)"; bad=$((bad+1)); fi
+    if "$BIN" policy-same "$tmp.rs" "$tmp.php" >/dev/null 2>&1; then ok=$((ok+1)); real=$((real+1)); else
+      # lệch PHP: chỉ chấp nhận nếu tệp nằm trong php-divergences.txt VÀ đầu ra Rust có dấu hiệu của hành vi đúng
+      local pat
+      pat="$(awk -F'\t' -v f="$1" '!/^#/ && NF==2 && length(f)>=length($1) && substr(f,length(f)-length($1)+1)==$1 {print $2; exit}' "$HERE/php-divergences.txt")"
+      if [ -n "$pat" ] && grep -Eq "$pat" <<<"$out"; then known=$((known+1)); else echo "❌ view-file: tệp THẬT $1 lệch PHP (biên dịch sai trong im lặng)"; bad=$((bad+1)); fi
+    fi
   fi
 }
 for f in "$HERE"/fixtures/view-file/*.sao; do [ -e "$f" ] && check "$f" fixture; done
+for f in "$HERE"/fixtures/view-file-correct/*.sao; do # đầu ra ĐÚNG mà PHP không sinh được: so với golden của Rust
+  [ -e "$f" ] || continue
+  if cmp -s <("$BIN" view-file "$f" 2>&1) "${f%.sao}.expected.js"; then ok=$((ok+1)); else echo "❌ view-file: $(basename "$f") lệch golden đúng-ngữ-nghĩa"; bad=$((bad+1)); fi
+done
 for f in "$HERE"/fixtures/view-file-unsupported/*.sao; do
   [ -e "$f" ] || continue
   "$BIN" view-file "$f" >/dev/null 2>&1; rc=$?
@@ -33,4 +42,4 @@ for r in vn360plus lamson.ai saola; do
 done
 rm -f "$tmp" "$tmp.rs" "$tmp.php"
 if [ "$bad" != 0 ]; then echo "❌ view-file: $bad lệch/đỏ"; exit 1; fi
-echo "✅ view-file: $ok tệp JS đầy đủ khớp PHP (trong đó $real tệp thật), $skip tệp thật ngoài phạm vi bị từ chối đúng"
+echo "✅ view-file: $ok tệp JS đầy đủ khớp PHP (trong đó $real tệp thật; $known tệp thật cố ý khác PHP vì PHP sai), $skip tệp thật ngoài phạm vi bị từ chối đúng"

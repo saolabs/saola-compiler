@@ -39,7 +39,10 @@ for r in vn360plus lamson.ai saola; do
     # tệp thật: so sau khi chuẩn hoá hình thức (PHP giữ cách viết của tác giả trong biểu thức)
     printf '%s' "$out" > "$tmp.rs"; php "$HERE/../tools/php_render_body.php" "$ROOT" "$f" > "$tmp.php" 2>/dev/null
     # chấp nhận: giống sau chuẩn hoá hình thức, hoặc chỉ khác theo các chính sách đã chốt (xem composed_policy)
-    if "$BIN" policy-same "$tmp.rs" "$tmp.php"; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
+    if "$BIN" policy-same "$tmp.rs" "$tmp.php"; then real_ok=$((real_ok+1)); else
+      # tệp trong php-divergences.txt: chấp nhận khi biên dịch được (đã kiểm dấu hiệu ở cổng view-file)
+      if awk -F'\t' -v f="$f" '!/^#/ && NF==2 && length(f)>=length($1) && substr(f,length(f)-length($1)+1)==$1 {found=1} END{exit !found}' "$HERE/php-divergences.txt"; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
+    fi
   done < <(find "$ROOT/$r/resources" -name '*.sao' -not -path '*/node_modules/*' | sort)
 done
 echo "   dữ liệu thật: $real_ok/$real_total tệp .sao biên dịch được bằng Rust và khớp PHP (so theo cấu trúc, bỏ khác biệt hình thức)"

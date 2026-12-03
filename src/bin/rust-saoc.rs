@@ -44,11 +44,18 @@ fn main() {
         }
         [cmd, rust, php] if cmd == "policy-same" => {
             let (r, p) = (std::fs::read_to_string(rust).unwrap(), std::fs::read_to_string(php).unwrap());
+            let (r, p) = normalize_bare_modifiers(&r, &p);
             if std::env::var("DEBUG_POLICY").is_ok() {
                 let pp = spurious_output_to_text(&in_array_to_includes(&p));
                 let (a, b) = (norm_js(&r.replace("{}", "[]")), norm_js(&pp));
                 let at = a.chars().zip(b.chars()).position(|(x, y)| x != y).unwrap_or(0);
                 eprintln!("lệch tại {at}:\n R: {}\n P: {}", &a[at.saturating_sub(60)..(at + 80).min(a.len())], &b[at.saturating_sub(60)..(at + 80).min(b.len())]);
+            }
+            let p = drop_extra_exports(&r, &p);
+            if std::env::var("DEBUG_POLICY").is_ok() {
+                let (rl, pl): (Vec<&str>, Vec<&str>) = (r.split('\n').collect(), p.split('\n').collect());
+                eprintln!("render dòng R={:?} P={:?}", rl.iter().position(|l| l.contains("render: function () {")), pl.iter().position(|l| l.contains("render: function () {")));
+                if let Some(i) = rl.iter().zip(&pl).position(|(a, b)| a != b) { eprintln!("dòng đầu lệch {i}:\n R {}\n P {}", rl[i].chars().take(160).collect::<String>(), pl[i].chars().take(160).collect::<String>()); }
             }
             std::process::exit(if file_policy(&r, &p) { 0 } else { 1 });
         }
@@ -732,7 +739,7 @@ fn handler_diff(file: &str) {
     sv.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
     println!("--- nhóm khác biệt theo chữ ký ({} nhóm)", sv.len());
     for (k, (n, h, a, b)) in sv.iter().take(14) {
-        println!("{n:5}x {}\n        ví dụ `{}`\n          PHP : {}\n          Rust: {}", &k[..k.len().min(150)], &h[..h.len().min(70)], &a[..a.len().min(130)], &b[..b.len().min(130)]);
+        println!("{n:5}x {}\n        ví dụ `{}`\n          PHP : {}\n          Rust: {}", &k[..k.len().min(150)], &h[..h.len().min(70)], &a[..a.len().min(2000)], &b[..b.len().min(2000)]);
     }
     println!("--- khác PHP ({} mẫu đầu)", differ.len().min(0));
     for (h, php, rust) in differ.iter().take(0) {
@@ -741,6 +748,98 @@ fn handler_diff(file: &str) {
         let (a, b) = pl.iter().zip(rl.iter()).find(|(a, b)| a != b).map(|(a, b)| (a.trim(), b.trim())).unwrap_or(("(số dòng khác)", "(số dòng khác)"));
         println!("  {h}\n     PHP : {}\n     Rust: {}", &a[..a.len().min(150)], &b[..b.len().min(150)]);
     }
+}
+
+/// `@sự_kiện.modifier` trần (không handler): PHP tạo thuộc tính tĩnh vô dụng `"tên.modifier": { type: 'static', value: true }`; Rust tạo sự kiện `tên: []` kèm
+/// `eventModifiers`. Cả hai cùng bị bỏ khỏi cấu hình phần tử trước khi so để phần còn lại vẫn được đối chiếu đầy đủ (xem fixtures/view-file-correct/).
+fn normalize_bare_modifiers(rust: &str, php: &str) -> (String, String) {
+    let attr = regex::Regex::new(r#""\w+\.(?:prevent|stop|self|once)[\w.]*": \{ type: 'static', value: true \}"#).unwrap();
+    let event = regex::Regex::new(r"(?:events: \{ |, )(\w+): \[\](?:,| \})").unwrap();
+    let tidy = |t: String| -> String {
+        let t = t.replace("{  }", "{ }");
+        let t = regex::Regex::new(r", (?:attrs|events|eventModifiers): \{ \}").unwrap().replace_all(&t, "").into_owned();
+        let t = regex::Regex::new(r"(?:attrs|events|eventModifiers): \{ \}, ").unwrap().replace_all(&t, "").into_owned();
+        let t = regex::Regex::new(r"\{ (?:attrs|events|eventModifiers): \{ \} \}").unwrap().replace_all(&t, "{}").into_owned();
+        t
+    };
+    let php_out: Vec<String> = php
+        .split('\n')
+        .map(|l| {
+            if !attr.is_match(l) {
+                return l.to_string();
+            }
+            let l = regex::Regex::new(&format!(r#"(?:, )?{}(?:, )?"#, attr.as_str())).unwrap().replace_all(l, |c: &regex::Captures| if c[0].starts_with(", ") && c[0].ends_with(", ") { ", ".to_string() } else { String::new() }).into_owned();
+            tidy(l)
+        })
+        .collect();
+    let rust_out: Vec<String> = rust
+        .split('\n')
+        .map(|l| {
+            let Some(mods) = l.find("eventModifiers: {") else { return l.to_string() };
+            let names: Vec<String> = event.captures_iter(&l[..mods]).map(|c| c[1].to_string()).filter(|n| l[mods..].contains(&format!("{n}: [\""))).collect();
+            if names.is_empty() {
+                return l.to_string();
+            }
+            let mut l = l.to_string();
+            for n in &names {
+                l = regex::Regex::new(&format!(r"(?:, )?\b{n}: \[\](?:, )?")).unwrap().replace(&l, |c: &regex::Captures| if c[0].starts_with(", ") && c[0].ends_with(", ") { ", ".to_string() } else { String::new() }).into_owned();
+                l = regex::Regex::new(&format!(r#"(?:, )?\b{n}: \["[a-z", ]*"\](?:, )?"#)).unwrap().replace(&l, |c: &regex::Captures| if c[0].starts_with(", ") && c[0].ends_with(", ") { ", ".to_string() } else { String::new() }).into_owned();
+            }
+            tidy(l)
+        })
+        .collect();
+    // PHP gọi hàm của view qua `this.view.tên(…)` ở một số handler; hàm nằm sẵn trong phạm vi constructor nên Rust gọi `tên(…)` — cùng nghĩa
+    (rust_out.join("\n").replace("this.view.", ""), php_out.join("\n").replace("this.view.", ""))
+}
+
+/// `{}` → `[]` NGOÀI chuỗi nháy: PHP chỉ đổi `{}` của biểu thức, còn chuỗi `'{}'` (vd `x || '{}'`) giữ nguyên.
+fn empty_obj_to_array(l: &str) -> String {
+    let (mut out, mut quote) = (String::with_capacity(l.len()), None::<char>);
+    let c: Vec<char> = l.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        match quote {
+            Some(q) => {
+                out.push(c[i]);
+                if c[i] == '\\' && i + 1 < c.len() {
+                    i += 1;
+                    out.push(c[i]);
+                } else if c[i] == q {
+                    quote = None;
+                }
+            }
+            None if matches!(c[i], '\'' | '"' | '`') => {
+                quote = Some(c[i]);
+                out.push(c[i]);
+            }
+            None if c[i] == '{' && c.get(i + 1) == Some(&'}') => {
+                out.push_str("[]");
+                i += 1;
+            }
+            None => out.push(c[i]),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// PHP xuất vào `setUserDefinedConfig` cả hàm mà template chỉ gọi lồng trong đối số (hoặc trùng tên thuộc tính HTML như `value`); Rust chỉ xuất hàm
+/// thật sự được tham chiếu. Hàm vẫn nằm trong phạm vi của constructor nên lệch này vô hại: bỏ các tên PHP thừa (có `function tên` trong đầu ra Rust) trước khi so.
+fn drop_extra_exports(rust: &str, php: &str) -> String {
+    const OPEN: &str = "this.__ctrl__.setUserDefinedConfig({";
+    let block = |t: &str| -> Option<(usize, usize)> {
+        let a = t.find(OPEN)? + OPEN.len();
+        Some((a, a + t[a..].find("\n        });")?))
+    };
+    let (Some((ra, rb)), Some((pa, pb))) = (block(rust), block(php)) else { return php.to_string() };
+    let names = |t: &str| -> Vec<String> { t.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect() };
+    let rust_names = names(&rust[ra..rb]);
+    let kept: Vec<String> = names(&php[pa..pb]).into_iter().filter(|n| rust_names.contains(n) || !rust.contains(&format!("function {n}("))).collect();
+    if kept.len() == names(&php[pa..pb]).len() {
+        return php.to_string();
+    }
+    let body = if kept.is_empty() { String::new() } else { format!("\n            {}", kept.join(",\n            ")) };
+    format!("{}{}{}", &php[..pa], body, &php[pb..])
 }
 
 /// So hai văn bản: nếu là TỆP JS đầy đủ (có dòng `render: function () {` ở cả hai) thì phần khung và khai báo (trước dòng đó) được so TỪNG DÒNG
@@ -756,11 +855,16 @@ fn file_policy(rust: &str, php: &str) -> bool {
         return false;
     }
     let head_ok = rl[..ri].iter().zip(&pl[..pi]).all(|(a, b)| a == b || composed_policy(a, b));
+    if std::env::var("DEBUG_POLICY").is_ok() {
+        eprintln!("head_ok={head_ok}");
+    }
     head_ok && composed_policy(&rl[ri..].join("\n"), &pl[pi..].join("\n"))
 }
 
 /// So Rust với PHP sau khi áp MỌI chính sách đã chốt cùng lúc (rewrite helper, `{}`, khoá phản ứng rộng hơn, `output` thừa do khoá sai).
 fn composed_policy(rust: &str, php: &str) -> bool {
+    let (rust, php) = normalize_bare_modifiers(rust, php);
+    let (rust, php) = (rust.as_str(), php.as_str());
     // PHP cấp id cho `output` giả (xem `spurious_output_to_text`) nên các id `o<N>` sau đó trong cùng phần tử lệch; đánh số lại cả hai phía
     // theo thứ tự xuất hiện (không đổi gì khi không có `output` giả vì số đã liên tục)
     let php = renumber_outputs(&spurious_foreach_to_spread(&spurious_output_to_text(&in_array_to_includes(php))));
@@ -793,7 +897,7 @@ fn composed_policy(rust: &str, php: &str) -> bool {
                 // `let x = {};` (giá trị đầu đúng bằng `{}`) PHP giữ nguyên; `{}` lồng trong biểu thức mới bị đổi thành `[]`
                 let pure_empty = t.starts_with("let ") && t.ends_with(" = {};");
                 if replace && !pure_empty && l != "        });" {
-                    l.replace("parentElement, {}", "\u{1}CFG\u{1}").replace("{}", "[]").replace("\u{1}CFG\u{1}", "parentElement, {}")
+                    empty_obj_to_array(&l.replace("parentElement, {}", "\u{1}CFG\u{1}")).replace("\u{1}CFG\u{1}", "parentElement, {}")
                 } else {
                     l.to_string()
                 }

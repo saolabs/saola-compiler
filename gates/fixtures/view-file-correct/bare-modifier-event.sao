@@ -1,0 +1,4 @@
+<template>
+<div @mousedown.prevent @click(go()) class="a">x</div>
+<div @dragover.prevent @drop.prevent(go($event))>y</div>
+</template>

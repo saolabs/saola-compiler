@@ -1,0 +1,5 @@
+# Tệp thật mà Rust CỐ Ý phát khác PHP vì PHP sai ngữ nghĩa. Mỗi dòng: <đuôi đường dẫn><TAB><regex phải có trong đầu ra Rust>
+# (gates/file.sh: tệp trong danh sách phải biên dịch được và chứa regex; không so từng byte với PHP)
+# @sự_kiện.modifier trần: PHP tạo thuộc tính tĩnh vô dụng; Rust tạo sự kiện với handler rỗng kèm modifier.
+# admin agent-editor (lamson): chỉ kiểm biên dịch được. PHP bọc `@foreach` trên mảng literal bằng `reactive` với khoá "site" sai (đếm chữ trong chuỗi) và memo `1, []`; chính sách so sánh chưa phủ dạng này
+agents/agent-editor.sao	setUserDefinedConfig

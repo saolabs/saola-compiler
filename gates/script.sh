@@ -22,6 +22,10 @@ check() { # $1 tệp, $2 = fixture|real
   printf '%s\n' "${m_rs#*---PRERENDER---}" > "$tmp.pr.rs"; printf '%s\n' "${m_php#*---PRERENDER---}" > "$tmp.pr.php"
   pr_same=1
   if [ "$2" = fixture ]; then diff -q "$tmp.pr.rs" "$tmp.pr.php" >/dev/null || pr_same=0; else "$BIN" policy-same "$tmp.pr.rs" "$tmp.pr.php" >/dev/null || pr_same=0; fi
+  if [ "$2" = real ]; then # PHP xuất thêm hàm chỉ được gọi lồng trong đối số handler (hàm vẫn trong phạm vi constructor): bỏ tên thừa mà Rust có `function tên(`
+    awk 'NR==FNR{rs[$0]=1; if (match($0,/function [A-Za-z_$][A-Za-z0-9_$]*\(/)) fn[substr($0,RSTART+9,RLENGTH-10)]=1; next}
+         { if ($0 ~ /^            [A-Za-z_$][A-Za-z0-9_$]*,$/ && !($0 in rs)) { n=$1; sub(/,$/,"",n); if (n in fn) next } print }' "$tmp.rs" "$tmp.php" > "$tmp.php2" && mv "$tmp.php2" "$tmp.php"
+  fi
   if diff -q "$tmp.rs" "$tmp.php" >/dev/null && [ "$pr_same" = 1 ]; then ok=$((ok+1)); [ "$2" = real ] && real=$((real+1)); else echo "❌ view-script: $(basename "$1") lệch PHP"; diff "$tmp.rs" "$tmp.php" | head -8; bad=$((bad+1)); fi
 }
 for f in "$HERE"/fixtures/view-script/*.sao "$HERE"/fixtures/view-await/*.sao "$HERE"/fixtures/view-extends/*.sao; do check "$f" fixture; done

@@ -533,7 +533,7 @@ impl P {
                 let tag_start = pos;
                 pos += m.get(0).unwrap().len();
                 let Some((attrs, end, self_closing)) = scan_tag_end(line, pos) else {
-                    return Err(ViewError::Unsupported(format!("thẻ mở <{tag}> không đóng trên dòng (trải nhiều dòng mà PHP không ghép)")));
+                    return Err(ViewError::Unsupported(format!("thẻ mở <{tag}> không đóng trên dòng (trải nhiều dòng mà PHP không ghép): {}", line[tag_start..].chars().take(120).collect::<String>())));
                 };
                 pos = end;
                 let void = VOID_ELEMENTS.contains(&tag.as_str()) || self_closing;
@@ -870,6 +870,15 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
             let modifiers: Vec<String> = attrs[name_end..mods_end].split('.').filter(|m| !m.is_empty()).map(|m| m.to_ascii_lowercase()).filter(|m| matches!(m.as_str(), "prevent" | "stop" | "self" | "once")).collect();
             let has_dots = mods_end > name_end;
             let name_end = mods_end;
+            // `@mousedown.prevent` TRẦN (không ngoặc): chỉ chặn hành vi mặc định/nổi bọt, không gọi handler nào. PHP biến nó thành thuộc tính tĩnh vô dụng;
+            // đầu ra đúng là sự kiện với danh sách handler rỗng kèm modifier.
+            if !name.is_empty() && has_dots && !modifiers.is_empty() && !attrs[name_end..].starts_with('(') {
+                if let Some(event) = event_name(name) {
+                    out.events.push(EventBinding { name: event.to_string(), handler: Vec::new(), modifiers });
+                    i = name_end;
+                    continue;
+                }
+            }
             if name.is_empty() || !attrs[name_end..].starts_with('(') {
                 return Err(ViewError::Unsupported(format!("thuộc tính `{}` trên <{tag}>", &attrs[i..])));
             }
