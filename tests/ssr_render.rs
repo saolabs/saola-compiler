@@ -23,6 +23,25 @@ fn env_with(dir: &std::path::Path) -> minijinja::Environment<'static> {
             _ => true,
         }
     });
+    // hợp đồng `saola-kit` (SPEC §17.14): `empty` = `App.Helper.empty` của client; `index_of` = `indexOf` (-1 khi vắng); `auth_user` = người dùng đăng nhập hoặc none
+    env.add_function("empty", |v: minijinja::Value| -> bool {
+        use minijinja::value::ValueKind::*;
+        match v.kind() {
+            Undefined | None => true,
+            Bool => !v.is_true(),
+            Number => v.as_i64().map(|n| n == 0).unwrap_or(false),
+            String => matches!(v.as_str(), Some("") | Some("0")),
+            Seq | Map => v.len() == Some(0),
+            _ => false,
+        }
+    });
+    env.add_function("index_of", |hay: minijinja::Value, x: minijinja::Value| -> i64 {
+        if let Some(s) = hay.as_str() {
+            return x.as_str().and_then(|n| s.find(n)).map(|i| i as i64).unwrap_or(-1);
+        }
+        hay.try_iter().ok().and_then(|it| it.into_iter().position(|e| e == x)).map(|i| i as i64).unwrap_or(-1)
+    });
+    env.add_function("auth_user", |state: &minijinja::State| -> minijinja::Value { state.lookup("__auth_user__").unwrap_or(minijinja::Value::from(())) });
     env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
     for entry in std::fs::read_dir(dir).unwrap() {
         let p = entry.unwrap().path();
@@ -112,4 +131,17 @@ fn ham_cua_script_bi_tu_choi_khi_ssr() {
     let ok = "<template>\n<p>{{ trans('a') }}</p>\n</template>\n";
     let parts = SourceSplitter::default().split(ok).unwrap();
     assert!(compile_ssr(&parts, Whitespace::Php).is_ok());
+}
+
+/// `auth().user()` / `auth().check()` phía server = helper `auth_user()`: khi có người dùng đăng nhập, nhánh đã-đăng-nhập phải hiện (fixture `helpers`
+/// chỉ chạy nhánh khách trong cổng hydrate, vì client trong jsdom không có phiên).
+#[test]
+fn auth_user_dang_nhap_thi_hien_nhanh_nguoi_dung() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gates/fixtures/ssr");
+    let env = env_with(&dir);
+    let ctx = serde_json::json!({"__VIEW_ID__": "vz", "__auth_user__": {"name": "Ann"}});
+    let html = env.get_template("helpers").unwrap().render(minijinja::Value::from_serialize(&ctx)).unwrap();
+    assert!(html.contains("<u class=\"vz-r1k11\">in</u>"), "{html}");
+    assert!(html.contains("-s-->Ann<!--"), "{html}");
+    assert!(!html.contains("guest"), "{html}");
 }

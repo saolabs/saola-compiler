@@ -1,0 +1,18 @@
+<script setup>
+    @props({ list: [], keys: ['a', 'b', 'c'], current: 'b' })
+    @useAuth
+</script>
+<template>
+<p>{{ empty(list) ? 'empty' : 'full' }}</p>
+<p>{{ empty('0') ? 'zero-empty' : 'zero-full' }}</p>
+<p>{{ keys.indexOf(current) }}</p>
+<p>{{ keys.indexOf('zz') }}</p>
+@if(auth().check())
+<u>in</u>
+@endif
+@if(__auth__)
+<b>user {{ __auth__['name'] }}</b>
+@else
+<i>guest</i>
+@endif
+</template>

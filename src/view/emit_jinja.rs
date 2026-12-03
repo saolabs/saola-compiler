@@ -16,7 +16,7 @@ type R<T> = Result<T, ViewError>;
 
 /// Hàm mà `saola-kit` PHẢI đăng ký trong MiniJinja (hợp đồng helper phía server; SPEC §17.14). Gọi tên khác khi SSR bị từ chối:
 /// helper chỉ có ở client (`App.Helper.*`) không tồn tại ở Jinja, nên phát lời gọi sẽ lỗi lúc render.
-pub const SSR_HELPERS: &[&str] = &["trans", "text", "__", "site_url", "site_app_url", "site_asset", "site_locale", "site_languages", "route", "count", "sprintf", "json_encode", "range", "truthy"];
+pub const SSR_HELPERS: &[&str] = &["trans", "text", "__", "site_url", "site_app_url", "site_asset", "site_locale", "site_languages", "route", "count", "sprintf", "json_encode", "range", "truthy", "empty", "index_of", "auth_user"];
 
 thread_local! {
     /// Tên hàm định nghĩa trong `<script setup>` của view đang biên dịch: chạy được ở client nhưng KHÔNG tồn tại ở Jinja.
@@ -484,12 +484,22 @@ pub(super) fn jinja(e: &Expr) -> R<String> {
             let l = jinja(left)?;
             format!("({} if truthy({l}) else {l})", jinja(right)?)
         }
+        // `@useAuth` = `auth().user()`: người dùng đang đăng nhập (hoặc null) — server cấp bằng helper `auth_user()`; `auth().check()` = đã đăng nhập
+        Expr::Call { callee, args, optional: false }
+            if args.is_empty()
+                && matches!(&**callee, Expr::Member { obj, name, optional: false } if (name == "user" || name == "check")
+                    && matches!(&**obj, Expr::Call { callee: c, args: a, optional: false } if a.is_empty() && matches!(&**c, Expr::Ident(n) if n == "auth"))) =>
+        {
+            let Expr::Member { name, .. } = &**callee else { unreachable!() };
+            if name == "check" { "(auth_user() is not none)".into() } else { "auth_user()".into() }
+        }
         // vài phương thức JS có tương đương Jinja hiển nhiên; phương thức khác bị từ chối
         Expr::Call { callee, args, optional: false } if matches!(&**callee, Expr::Member { optional: false, .. }) => {
             let Expr::Member { obj, name, .. } = &**callee else { unreachable!() };
             let o = jinja(obj)?;
             let a = args.iter().map(jinja).collect::<R<Vec<_>>>()?;
             match (name.as_str(), a.as_slice()) {
+                ("indexOf", [x]) => format!("index_of({o}, {x})"),
                 ("includes", [x]) => format!("({x} in {o})"),
                 ("slice", [from]) => format!("{o}[{from}:]"),
                 ("slice", [from, to]) => format!("{o}[{from}:{to}]"),
