@@ -532,6 +532,8 @@ pub(super) fn jinja(e: &Expr) -> R<String> {
         Expr::Unary { op: UnaryOp::Neg, expr } => format!("(-{})", jinja(expr)?),
         Expr::Binary { op, left, right } => {
             let o = match op {
+                // JS `+` nối chuỗi khi một vế là chuỗi (kể cả `2 + 'x'`), còn `+` của MiniJinja chỉ nối khi cả hai vế là chuỗi → dùng `~`.
+                BinaryOp::Add if is_str_lit(left) || is_str_lit(right) => "~",
                 BinaryOp::Add => "+",
                 BinaryOp::Sub => "-",
                 BinaryOp::Mul => "*",
@@ -613,4 +615,13 @@ fn template_text(t: &AttrTemplate) -> R<String> {
 
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'").replace('\n', "\\n"))
+}
+
+fn is_str_lit(e: &Expr) -> bool {
+    match e {
+        Expr::Str(_) | Expr::Template(_) => true,
+        Expr::Paren(x) => is_str_lit(x),
+        Expr::Binary { op: BinaryOp::Add | BinaryOp::Concat, left, right } => is_str_lit(left) || is_str_lit(right),
+        _ => false,
+    }
 }

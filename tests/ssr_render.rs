@@ -145,3 +145,17 @@ fn auth_user_dang_nhap_thi_hien_nhanh_nguoi_dung() {
     assert!(html.contains("-s-->Ann<!--"), "{html}");
     assert!(!html.contains("guest"), "{html}");
 }
+
+/// `@section('meta:title', 'Trang ' + name)` là block `section__meta_title` mà vỏ trang (saola-kit) render riêng: `+` với chuỗi phải thành `~`
+/// (MiniJinja không cộng số với chuỗi), kể cả khi `name` là số.
+#[test]
+fn section_meta_render_duoc_voi_chuoi_cong_so() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gates/fixtures/ssr");
+    let env = env_with(&dir);
+    let tpl = env.get_template("page").unwrap();
+    for (name, want) in [(serde_json::json!("x"), "Trang x"), (serde_json::json!(7), "Trang 7")] {
+        let ctx = minijinja::Value::from_serialize(serde_json::json!({ "name": name, "__layout__": "", "__VIEW_ID__": "v1" }));
+        let mut state = tpl.eval_to_state(ctx).unwrap();
+        assert_eq!(state.render_block("section__meta_title").unwrap(), want);
+    }
+}
