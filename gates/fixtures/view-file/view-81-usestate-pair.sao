@@ -1,0 +1,2 @@
+@let([n, setN] = useState(0))
+<template><p>{{ n }}</p><button @click(setN(n + 1))>x</button></template>

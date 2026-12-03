@@ -1,0 +1,3 @@
+@useState(label: string = 'a')
+@const([name, rename] = useState('a'))
+<template><p>{{ label }} {{ name }}</p><i @click(rename('b'))>y</i></template>

@@ -23,6 +23,8 @@ pub struct StateDecl {
     pub name: String,
     pub ty: Option<String>,
     pub initial: String,
+    /// tên setter do người dùng đặt (`[n, update] = useState(0)`); `None` = `setN`
+    pub setter: Option<String>,
 }
 
 /// `@computed(tên[: kiểu] = biểu_thức)`: `value` là JS đã dịch; `deps` là tên đã khai báo mà biểu thức nhắc tới (đã sắp).
@@ -133,6 +135,12 @@ pub fn parse_decls(declarations: &[String], lower: &dyn Fn(&str) -> Result<Strin
     for d in declarations {
         let kind = decl_kind(d);
         if let Some(inner) = d.find('(').and_then(|o| extract_parens(d, o)) {
+            if matches!(kind, "let" | "const") && inner.trim_start().starts_with('[') {
+                if let Some((state, _)) = pair_names(inner.trim()) {
+                    known.push(state);
+                }
+                continue;
+            }
             for (name, _, _) in entries(inner.trim(), kind)? {
                 known.push(name);
             }
@@ -155,11 +163,11 @@ pub fn parse_decls(declarations: &[String], lower: &dyn Fn(&str) -> Result<Strin
                 }
                 out.push(Decl::Data(vars));
             }
-            "state" | "states" => {
+            "state" | "states" | "useState" => {
                 let mut states = Vec::new();
                 for (name, ty, default) in entries(body, kind)? {
                     let raw = default.ok_or_else(|| ViewError::Unsupported(format!("@{kind}: `{name}` thiếu giá trị đầu")))?;
-                    states.push(StateDecl { initial: translate(&raw, lower)?, name, ty });
+                    states.push(StateDecl { initial: translate(&raw, lower)?, name, ty, setter: None });
                 }
                 out.push(Decl::State(states));
             }
@@ -181,9 +189,17 @@ pub fn parse_decls(declarations: &[String], lower: &dyn Fn(&str) -> Result<Strin
                 out.push(Decl::Computed(cs));
             }
             "let" | "const" => {
-                // dạng `[state, setter] = useState(…)` chưa được phát
+                // `[state, setter] = useState(đầu)`: state do người dùng đặt tên cả hai; phần tử thứ hai LUÔN là setter
                 if body.starts_with('[') {
-                    return Err(ViewError::Unsupported(format!("khung tệp: khai báo @{kind} dạng `[state, setter] = useState(…)` chưa được phát")));
+                    let (name, setter) = pair_names(body).ok_or_else(|| ViewError::Unsupported(format!("@{kind}: `{body}` không phải `[state, setter] = useState(…)`")))?;
+                    let rhs = body[find_assignment_top(body).unwrap_or(0) + 1..].trim();
+                    let init = rhs.strip_prefix("useState").map(str::trim_start).filter(|r| r.starts_with('(')).and_then(|r| extract_parens(r, 0)).ok_or_else(|| ViewError::Unsupported(format!("@{kind}: vế phải của `{body}` không phải `useState(…)`")))?;
+                    let init = init.trim();
+                    if init.is_empty() {
+                        return Err(ViewError::Unsupported(format!("@{kind}: `useState()` thiếu giá trị đầu")));
+                    }
+                    out.push(Decl::State(vec![StateDecl { initial: translate(init, lower)?, name, ty: None, setter: Some(setter) }]));
+                    continue;
                 }
                 for (name, ty, default) in entries(body, kind)? {
                     let raw = default.ok_or_else(|| ViewError::Unsupported(format!("@{kind}: `{name}` thiếu giá trị")))?;
@@ -196,6 +212,19 @@ pub fn parse_decls(declarations: &[String], lower: &dyn Fn(&str) -> Result<Strin
         }
     }
     Ok(out)
+}
+
+/// `[a, b] = …` → `(a, b)`.
+fn pair_names(body: &str) -> Option<(String, String)> {
+    let eq = find_assignment_top(body)?;
+    let lhs = body[..eq].trim().strip_prefix('[')?.strip_suffix(']')?;
+    let names: Vec<String> = lhs.split(',').map(|n| n.trim().trim_start_matches('$').to_string()).collect();
+    let word = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_');
+    (names.len() == 2 && names.iter().all(|n| word(n))).then(|| (names[0].clone(), names[1].clone()))
+}
+
+fn find_assignment_top(s: &str) -> Option<usize> {
+    crate::support::find_assignment(s)
 }
 
 /// Vị trí `}` khớp với `{` đầu chuỗi (bỏ qua nội dung nháy).
@@ -412,7 +441,7 @@ fn declare_lines(decls: &[Decl], ts: bool) -> Vec<String> {
             Decl::State(states) => {
                 for st in states {
                     let (k, ty) = (&st.name, if ts { format!(": {}", st.ty.as_deref().unwrap_or("any")) } else { String::new() });
-                    let setter = format!("set{}", crate::support::php::ucfirst(k));
+                    let setter = st.setter.clone().unwrap_or_else(|| format!("set{}", crate::support::php::ucfirst(k)));
                     lines.extend([
                         format!("    const set${k} = __STATE__.__.register('{k}');"),
                         format!("    let {k}{ty} = {};", st.initial),
