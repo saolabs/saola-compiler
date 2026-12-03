@@ -14,6 +14,20 @@ use std::collections::BTreeSet;
 
 type R<T> = Result<T, ViewError>;
 
+/// Hàm mà `saola-kit` PHẢI đăng ký trong MiniJinja (hợp đồng helper phía server; SPEC §17.14). Gọi tên khác khi SSR bị từ chối:
+/// helper chỉ có ở client (`App.Helper.*`) không tồn tại ở Jinja, nên phát lời gọi sẽ lỗi lúc render.
+pub const SSR_HELPERS: &[&str] = &["trans", "text", "__", "site_url", "site_app_url", "site_asset", "site_locale", "site_languages", "route", "count", "sprintf", "json_encode", "range", "truthy"];
+
+thread_local! {
+    /// Tên hàm định nghĩa trong `<script setup>` của view đang biên dịch: chạy được ở client nhưng KHÔNG tồn tại ở Jinja.
+    static USER_FNS: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+}
+
+/// Đặt tập hàm của script cho lần biên dịch SSR hiện tại (`compile_ssr` gọi trước khi phát).
+pub(super) fn set_user_fns(names: std::collections::HashSet<String>) {
+    USER_FNS.with(|u| *u.borrow_mut() = names);
+}
+
 fn no<T>(what: &str) -> R<T> {
     Err(ViewError::Unsupported(format!("SSR Jinja chưa hỗ trợ: {what}")))
 }
@@ -487,7 +501,19 @@ pub(super) fn jinja(e: &Expr) -> R<String> {
                 _ => return no(&format!("phương thức `.{name}(…)`")),
             }
         }
+        Expr::Call { callee, optional: false, .. } if matches!(&**callee, Expr::Ident(n) if USER_FNS.with(|u| u.borrow().contains(n))) => {
+            let Expr::Ident(n) = &**callee else { unreachable!() };
+            return no(&format!("hàm `{n}(…)` của <script setup> (chỉ chạy ở client)"));
+        }
+        Expr::Call { callee, optional: false, .. } if matches!(&**callee, Expr::Ident(n) if crate::expr::lower_js::JS_BUILTINS.contains(&n.as_str())) => {
+            let Expr::Ident(n) = &**callee else { unreachable!() };
+            return no(&format!("hàm có sẵn của JS `{n}(…)` (Jinja không có tương đương xác định)"));
+        }
         Expr::Call { callee, args, optional: false } if matches!(**callee, Expr::Ident(_)) => {
+            let Expr::Ident(n) = &**callee else { unreachable!() };
+            if !SSR_HELPERS.contains(&n.as_str()) {
+                return no(&format!("helper `{n}(…)` không có trong danh sách helper SSR"));
+            }
             let a = args.iter().map(jinja).collect::<R<Vec<_>>>()?;
             format!("{}({})", jinja(callee)?, a.join(", "))
         }

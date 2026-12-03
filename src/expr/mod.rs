@@ -6,7 +6,7 @@
 
 mod ast;
 mod lexer;
-mod lower_js;
+pub(crate) mod lower_js;
 mod parser;
 mod printer;
 

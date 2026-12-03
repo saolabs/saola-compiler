@@ -901,6 +901,11 @@ pub fn compile_ssr(parts: &SourceParts, ws: Whitespace) -> Result<String, ViewEr
     check_scope(parts)?;
     let script_data = parse_scripts(&parts.cleaned_content)?;
     let table = build_table(parts)?;
+    // hàm của view: `function` ở cấp ngoài của `<script setup>` và `@let/@const(f = (x) => …)` — chỉ chạy ở client
+    let mut fns = script_data.method_names();
+    fns.extend(table.root_entries().filter(|(_, s)| s.ty == crate::preprocessor::SymbolType::Func).map(|(n, _)| n.clone()));
+    fns.extend(imported_names(&script::split_setup_script(&script_data.setup_content.join("\n\n")).0));
+    emit_jinja::set_user_fns(fns);
     let (blade, _cache) = strip_cache(&parts.blade)?;
     let (blade, _has_await) = strip_await(&blade);
     let mut view = parse_view(&blade)?;
@@ -914,4 +919,30 @@ pub fn compile_ssr(parts: &SourceParts, ws: Whitespace) -> Result<String, ViewEr
     let decls = shell::parse_decls(&parts.declarations, &lower)?;
     let head = emit_jinja::prelude(&decls, &lower)?;
     Ok(head + &emit_jinja::render(&view, &table, &script_data.scope_class)?)
+}
+
+/// Tên được `import` trong `<script setup>` (`import { a, b as c } from …`, `import d from …`, `import * as e from …`): giá trị của module client, không có ở Jinja.
+fn imported_names(imports: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let re = regex::Regex::new(r#"(?s)\bimport\s+(?:type\s+)?([^;'"]*?)\s+from\s"#).unwrap();
+    for c in re.captures_iter(imports) {
+        let clause = &c[1];
+        let (braced, rest) = match (clause.find('{'), clause.find('}')) {
+            (Some(a), Some(b)) if b > a => (&clause[a + 1..b], format!("{}{}", &clause[..a], &clause[b + 1..])),
+            _ => ("", clause.to_string()),
+        };
+        for part in braced.split(',') {
+            let name = part.split(" as ").last().unwrap_or("").trim();
+            if !name.is_empty() {
+                out.insert(name.trim_start_matches("type ").to_string());
+            }
+        }
+        for part in rest.split(',') {
+            let name = part.trim().trim_start_matches("* as ").trim();
+            if !name.is_empty() {
+                out.insert(name.to_string());
+            }
+        }
+    }
+    out
 }

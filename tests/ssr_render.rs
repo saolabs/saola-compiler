@@ -97,3 +97,19 @@ fn tep_that_ra_template_jinja_hop_le() {
     assert!(bad.is_empty(), "{} template sai cú pháp Jinja:\n{}", bad.len(), bad.iter().take(8).cloned().collect::<Vec<_>>().join("\n"));
     println!("{ok} tệp thật cho template Jinja hợp lệ");
 }
+
+/// Hàm định nghĩa trong `<script setup>` chỉ tồn tại ở client: dùng nó trong template phải bị TỪ CHỐI khi SSR (không phát lời gọi hàm không có).
+#[test]
+fn ham_cua_script_bi_tu_choi_khi_ssr() {
+    let src = "<script setup>\n    function shout(x) { return x + '!'; }\n</script>\n<template>\n<p>{{ shout('a') }}</p>\n</template>\n";
+    let parts = SourceSplitter::default().split(src).unwrap();
+    let err = compile_ssr(&parts, Whitespace::Php).expect_err("phải từ chối");
+    assert!(err.to_string().contains("shout"), "{err}");
+    // helper chưa đăng ký cũng bị từ chối; helper trong danh sách thì qua (tập hàm của script đặt lại theo từng view)
+    let unknown = "<template>\n<p>{{ shout('a') }}</p>\n</template>\n";
+    let parts = SourceSplitter::default().split(unknown).unwrap();
+    assert!(compile_ssr(&parts, Whitespace::Php).expect_err("helper lạ").to_string().contains("danh sách helper SSR"));
+    let ok = "<template>\n<p>{{ trans('a') }}</p>\n</template>\n";
+    let parts = SourceSplitter::default().split(ok).unwrap();
+    assert!(compile_ssr(&parts, Whitespace::Php).is_ok());
+}

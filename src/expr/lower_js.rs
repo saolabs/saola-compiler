@@ -19,7 +19,7 @@ const VIEW_FUNCS: &[&str] = &[
 ];
 
 /// Tên có sẵn của JS/TS: không bao giờ gắn tiền tố. Khớp `KnownFunctions::JS_BUILTINS`.
-const JS_BUILTINS: &[&str] = &[
+pub(crate) const JS_BUILTINS: &[&str] = &[
     "function", "return", "if", "else", "for", "while", "do", "switch", "case", "break", "continue", "new",
     "delete", "typeof", "instanceof", "void", "throw", "try", "catch", "finally", "class", "extends", "import",
     "export", "default", "const", "let", "var", "async", "await", "yield", "super", "this", "true", "false",
