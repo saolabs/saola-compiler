@@ -142,7 +142,8 @@ mod tests {
     fn casts_and_php_arrays() {
         assert_eq!(rt("(event.target as HTMLInputElement).checked"), "(event.target as HTMLInputElement).checked");
         assert_eq!(rt("x as Foo.Bar[]"), "x as Foo.Bar[]");
-        assert_eq!(parse_expr("['a' => 1]").unwrap_err().kind, ParseErrorKind::PhpArray);
+        assert_eq!(parse_expr("['a' => 1, 2]").unwrap_err().kind, ParseErrorKind::PhpArray);
+        assert_eq!(parse_expr("['a' => 1]").unwrap(), parse_expr("{'a': 1}").unwrap());
         assert_eq!(rt("$view.emit('a', $event)"), "$view.emit('a', $event)");
     }
 

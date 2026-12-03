@@ -814,7 +814,7 @@ mod tests {
         assert!(matches!(compile("<template><button @click(go(); other())>x</button></template>"), Err(ViewError::Expr { .. })));
         assert!(unsupported("<template><button @click(go([1,2]))>x</button></template>").contains("mảng"));
         assert!(unsupported("<template><button @click(go(value(event)))>x</button></template>").contains("@EVENT"));
-        assert!(unsupported("<template><p>&copy;</p></template>").contains("entity"));
+        assert!(unsupported("<template><p>&zzunknown;</p></template>").contains("entity"));
         // directive nằm giữa dòng KHÔNG được biến thành chữ thường (lỗ hổng biên dịch sai trong im lặng do phép so khối thật phát hiện)
         // lệnh nội dòng sau `>` được PHP tách thành dòng riêng (cổng `view-render` khoá cách tách)
         assert!(compile("<template><div>@include('x')</div></template>").is_ok());

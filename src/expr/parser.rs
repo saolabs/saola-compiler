@@ -553,19 +553,37 @@ impl<'a> Parser<'a> {
             Tok::Punct("[") => {
                 self.bump();
                 let mut items = Vec::new();
+                // mảng kiểu PHP `['khoá' => giá_trị, …]`: PHP biên dịch thành object; chỉ nhận khi MỌI mục đều là cặp khoá chuỗi/định danh
+                let mut pairs: Vec<ObjectEntry> = Vec::new();
                 while !self.is_punct("]") {
                     if self.is_punct("...") {
                         return Err(self.err_here(ParseErrorKind::Spread, "spread trong mảng"));
                     }
-                    items.push(self.ternary()?);
+                    let item = self.ternary()?;
                     if self.is_punct("=>") {
-                        return Err(self.err_here(ParseErrorKind::PhpArray, "mảng kiểu PHP `key => value`"));
+                        let key = match item {
+                            Expr::Str(k) => ObjectKey::Str(k),
+                            Expr::Ident(k) => ObjectKey::Str(k),
+                            _ => return Err(self.err_here(ParseErrorKind::PhpArray, "mảng kiểu PHP `key => value` với khoá không phải chuỗi")),
+                        };
+                        if !items.is_empty() {
+                            return Err(self.err_here(ParseErrorKind::PhpArray, "mảng trộn mục có khoá và không khoá"));
+                        }
+                        self.bump();
+                        pairs.push(ObjectEntry::Pair(key, self.ternary()?));
+                    } else if !pairs.is_empty() {
+                        return Err(self.err_here(ParseErrorKind::PhpArray, "mảng trộn mục có khoá và không khoá"));
+                    } else {
+                        items.push(item);
                     }
                     if !self.eat_punct(",") {
                         break;
                     }
                 }
                 self.expect("]")?;
+                if !pairs.is_empty() {
+                    return Ok(Expr::Object(pairs));
+                }
                 Ok(Expr::Array(items))
             }
             Tok::Punct("{") => self.object(),
