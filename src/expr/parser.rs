@@ -613,6 +613,39 @@ impl<'a> Parser<'a> {
                         _ => return None,
                     }
                 }
+                // `...rest`
+                Tok::Punct("...") => {
+                    let Tok::Ident(n) = &self.toks.get(j + 1)?.tok else { return None };
+                    params.push(format!("...{n}"));
+                    j += 2;
+                    if !matches!(self.toks.get(j)?.tok, Tok::Punct(")")) {
+                        return None;
+                    }
+                }
+                // `{a, b}`
+                Tok::Punct("{") => {
+                    let mut names = Vec::new();
+                    j += 1;
+                    loop {
+                        match &self.toks.get(j)?.tok {
+                            Tok::Ident(n) => names.push(n.clone()),
+                            _ => return None,
+                        }
+                        j += 1;
+                        match &self.toks.get(j)?.tok {
+                            Tok::Punct(",") => j += 1,
+                            Tok::Punct("}") => break,
+                            _ => return None,
+                        }
+                    }
+                    j += 1;
+                    params.push(format!("{{{}}}", names.join(", ")));
+                    match &self.toks.get(j)?.tok {
+                        Tok::Punct(",") => j += 1,
+                        Tok::Punct(")") => {}
+                        _ => return None,
+                    }
+                }
                 _ => return None,
             }
         }
@@ -625,7 +658,20 @@ impl<'a> Parser<'a> {
         }
         self.bump();
         if self.is_punct("{") {
-            return Err(self.err_here(ParseErrorKind::BlockArrow, "thân arrow dạng khối"));
+            self.bump();
+            let mut stmts = Vec::new();
+            while !self.is_punct("}") {
+                let at = self.err_here(ParseErrorKind::BlockArrow, "thân arrow dạng khối");
+                stmts.push(self.assignment().map_err(|_| at)?);
+                if !self.eat_punct(";") && !self.is_punct("}") {
+                    return Err(self.err_here(ParseErrorKind::BlockArrow, "thân arrow dạng khối"));
+                }
+            }
+            self.bump();
+            if stmts.is_empty() {
+                return Err(self.err_here(ParseErrorKind::BlockArrow, "thân arrow rỗng"));
+            }
+            return Ok(Expr::Arrow { params, body: Box::new(Expr::Block(stmts)) });
         }
         let body = self.ternary()?;
         Ok(Expr::Arrow { params, body: Box::new(body) })

@@ -227,6 +227,16 @@ fn write(out: &mut String, e: &Expr) {
             out.push_str(" => ");
             wrap(out, body, 1);
         }
+        Expr::Block(items) => {
+            out.push_str("{ ");
+            for (i, x) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                wrap(out, x, 0);
+            }
+            out.push_str(" }");
+        }
         Expr::Cast { expr, ty } => {
             wrap(out, expr, 6);
             out.push_str(" as ");

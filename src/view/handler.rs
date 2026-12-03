@@ -28,7 +28,7 @@ fn unsupported<T>(why: &str) -> R<T> {
     Err(ViewError::Unsupported(format!("handler: {why}")))
 }
 
-fn mentions_event(e: &Expr) -> bool {
+pub(super) fn mentions_event(e: &Expr) -> bool {
     let mut found = false;
     walk_idents(e, &mut |n| {
         if n == "event" || n == "$event" {

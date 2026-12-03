@@ -1,0 +1,6 @@
+@import('home.parts.card')
+@vars(n: number = 0)
+@state(note: string = '')
+<template>
+    <card :n="n" @pick(setNote(event)) @done((id, t) => setNote(t)) @tag(({id, tag}) => setNote(tag)) @all((...args) => { setNote('x'); setNote(args[0]) }) @up($view.emit) {{-- chú thích --}} />
+</template>

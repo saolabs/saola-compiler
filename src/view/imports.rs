@@ -226,7 +226,10 @@ struct Attr {
 }
 
 fn parse_attributes(source: &str) -> R<Vec<Attr>> {
-    let src = source.trim();
+    // chú thích `{{-- … --}}` giữa các thuộc tính không phải thuộc tính
+    let cleaned = crate::rx!(r"(?-u)\{\{--(?s:.)*?--\}\}").replace_all(source.as_bytes(), &b""[..]).into_owned();
+    let cleaned = String::from_utf8_lossy(&cleaned);
+    let src = cleaned.trim();
     let b = src.as_bytes();
     let (mut attrs, mut pos) = (Vec::new(), 0);
     let ws = |c: u8| c == b' ' || c == b'\t' || c == b'\n' || c == b'\r';

@@ -1270,10 +1270,14 @@ fn parse_include(inner: &str) -> R<Include> {
             for e in entries {
                 match e {
                     ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) if k.starts_with("on$") && k.len() > 3 => {
-                        // arrow viết tay, hoặc tên hàm trần (`on$panel: changePanel`, PHP chuyển nguyên tên); dạng biểu thức khác PHP bọc `() => …` (chưa làm)
-                        if !matches!(v, Expr::Arrow { .. } | Expr::Ident(_)) {
-                            return Err(ViewError::Unsupported(format!("listener `{k}` không phải arrow `(đối_số) => …` hay tên hàm trần")));
-                        }
+                        // arrow viết tay, tên hàm trần, hoặc một lời gọi (`@pick(setPicked(event))`) mà PHP bọc thành `(event) => …`
+                        let v = match v {
+                            Expr::Arrow { .. } | Expr::Ident(_) => v,
+                            // chỉ `$view.emit` (chuyển tiếp); tham chiếu member khác bị PHP bọc `() => ref` mà không gọi, nên từ chối
+                            Expr::Member { ref obj, ref name, .. } if name == "emit" && matches!(&**obj, Expr::Ident(i) if i == "$view") => v,
+                            Expr::Call { .. } => Expr::Arrow { params: if super::handler::mentions_event(&v) { vec!["event".into()] } else { Vec::new() }, body: Box::new(v) },
+                            _ => return Err(ViewError::Unsupported(format!("listener `{k}` không phải arrow, tên hàm trần hay lời gọi"))),
+                        };
                         listeners.push((k[3..].to_string(), v));
                     }
                     ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) => {

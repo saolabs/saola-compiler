@@ -99,6 +99,7 @@ pub fn lower(e: &Expr, cx: &LowerCtx) -> Expr {
                 .collect(),
         ),
         Expr::Arrow { params, body } => Expr::Arrow { params: params.clone(), body: l(body) },
+        Expr::Block(items) => Expr::Block(items.iter().map(|x| lower(x, cx)).collect()),
         Expr::Cast { expr, ty } => Expr::Cast { expr: l(expr), ty: ty.clone() },
         Expr::Assign { target, value } => Expr::Assign { target: l(target), value: l(value) },
         lit => lit.clone(),

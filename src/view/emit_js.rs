@@ -254,12 +254,20 @@ impl<'a> Emitter<'a> {
     }
 
     /// `(a, b) => thân`: luôn có ngoặc quanh tham số (PHP giữ cách viết của tác giả, thường có ngoặc).
-    fn listener_js(&self, e: &Expr) -> String {
+    fn listener_js(&self, event: &str, e: &Expr) -> String {
+        // `emit` / `$view.emit`: chuyển tiếp sự kiện lên cha
+        let forward = matches!(e, Expr::Ident(n) if n == "emit") || matches!(e, Expr::Member { obj, name, optional: false } if name == "emit" && matches!(&**obj, Expr::Ident(v) if v == "$view"));
+        if forward {
+            return format!("({}) => $view.emit('{event}', ...args)", if self.ts { "...args: any[]" } else { "...args" });
+        }
         if let Expr::Ident(name) = e {
             return name.clone();
         }
         let Expr::Arrow { params, body } = e else { unreachable!("parser chỉ nhận arrow hoặc tên hàm") };
-        let ps: Vec<String> = params.iter().map(|p| self.param(p)).collect();
+        let ps: Vec<String> = params
+            .iter()
+            .map(|p| if p.starts_with("...") { if self.ts { format!("{p}: any[]") } else { p.clone() } } else { self.param(p) })
+            .collect();
         let cx = LowerCtx { symbols: self.symbols, user_methods: &self.listener_methods, event: true, asset_prefix: self.asset_prefix };
         let body_js = print(&lower(body, &cx));
         format!("({}) => {body_js}", ps.join(", "))
@@ -280,7 +288,7 @@ impl<'a> Emitter<'a> {
         let listeners = if i.listeners.is_empty() {
             String::new()
         } else {
-            let items: Vec<String> = i.listeners.iter().map(|(n, e)| format!("\"{n}\": {}", self.listener_js(e))).collect();
+            let items: Vec<String> = i.listeners.iter().map(|(n, e)| format!("\"{n}\": {}", self.listener_js(n, e))).collect();
             format!(", {{ {} }}", items.join(", "))
         };
         if !has {
@@ -732,6 +740,7 @@ pub(super) fn walk_idents(e: &Expr, f: &mut dyn FnMut(&str)) {
             }
         }),
         Expr::Arrow { body, .. } => walk_idents(body, f),
+        Expr::Block(items) => items.iter().for_each(|x| walk_idents(x, f)),
         Expr::Assign { target, value } => {
             walk_idents(target, f);
             walk_idents(value, f);

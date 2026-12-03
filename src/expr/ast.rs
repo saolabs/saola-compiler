@@ -23,6 +23,8 @@ pub enum Expr {
     Object(Vec<ObjectEntry>),
     /// Chỉ cho callback của helper/method biết sẵn (`filter`, `map`…).
     Arrow { params: Vec<String>, body: Box<Expr> },
+    /// Thân khối của arrow (`{ a(); b() }`): chỉ các câu lệnh biểu thức, ngăn bằng `;`.
+    Block(Vec<Expr>),
     /// Ép kiểu TS `x as T` (gợi ý kiểu; không đổi giá trị). `ty` là tên kiểu nguyên văn.
     Cast { expr: Box<Expr>, ty: String },
     /// Chỉ hợp lệ ở mức handler sự kiện (`x = 1`); chỗ khác là lỗi.
