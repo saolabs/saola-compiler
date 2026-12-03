@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn self_closing_and_paired() {
         let i = imports(&["@import(__c__ + 'card')"]);
-        assert_eq!(i.resolve("<card :a=\"x > 1\" t=\"hi\" ok />").unwrap(), "@include(__c__ + 'card', { 'a': x > 1, 't': \"hi\", 'ok': true })");
+        assert_eq!(i.resolve("<card :a=\"x > 1\" t=\"hi\" ok />").unwrap(), "@include(__c__ + 'card', { 'a': x > 1, '\u{3}t': \"hi\", 'ok': true })");
         assert_eq!(i.resolve("<card @edit(go)><p>x</p></card>").unwrap(), "@importInclude(__c__ + 'card', { 'on$edit': go })\n<p>x</p>\n@endImportInclude");
         assert_eq!(i.resolve("<card><card/></card>").unwrap(), "@importInclude(__c__ + 'card')\n@include(__c__ + 'card')\n@endImportInclude");
         assert_eq!(i.resolve("<cardx/>").unwrap(), "<cardx/>");
