@@ -30,6 +30,7 @@ fn nodes(out: &mut String, ns: &[Node], branch: usize) {
             Node::Include(_) => out.push_str("<!--include-->"),
             Node::BlockOutlet(_) => out.push_str("<!--outlet-->"),
             Node::Children => out.push_str("<!--children-->"),
+            Node::CaseMark(_) => {}
             Node::Block { children, .. } | Node::LongSection { children, .. } => nodes(out, children, branch),
             Node::Section { .. } => {}
             Node::Element(e) => {

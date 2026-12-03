@@ -169,6 +169,7 @@ impl<'a> Emitter<'a> {
             Node::Foreach(f) => self.foreach_block(f, indent),
             Node::Include(i) => self.include(i, indent),
             Node::Children => Ok(format!("{indent}...this.__children(__ONE_CHILDREN_CONTENT__, parentElement)")),
+            Node::CaseMark(_) => Err(ViewError::Structure("`#case`/`#default` ngoài thẻ `#switch`".into())),
             Node::BlockOutlet(name) => {
                 let base = self.ids.next_block_outlet();
                 Ok(format!("{indent}this.blockOutlet({}, \"{name}\", parentElement)", self.format_id(&base)))
@@ -215,6 +216,9 @@ impl<'a> Emitter<'a> {
             match n {
                 Node::Echo { expr, .. } => self.state_vars(expr, out),
                 Node::If(b) => {
+                    if let Some(s) = &b.switch {
+                        self.state_vars(s, out);
+                    }
                     for (cond, body) in &b.branches {
                         if let Some(c) = cond {
                             self.state_vars(c, out);
@@ -230,7 +234,7 @@ impl<'a> Emitter<'a> {
                     i.data.iter().for_each(|(_, v)| self.state_vars(v, out));
                     self.collect_state(&i.children, out);
                 }
-                Node::BlockOutlet(_) | Node::Children => {}
+                Node::BlockOutlet(_) | Node::Children | Node::CaseMark(_) => {}
                 Node::Element(e) => self.collect_state(&e.children, out),
                 Node::Block { children, .. } | Node::LongSection { children, .. } => self.collect_state(children, out),
                 Node::Section { value, .. } => self.state_vars(value, out),
@@ -574,7 +578,51 @@ impl<'a> Emitter<'a> {
         Ok(format!("{indent}this.html({id}, \"{}\", parentElement,\n{indent}    {options},\n{indent}    {arrow} [\n{children}\n{indent}    ])", el.tag))
     }
 
+    fn switch_block(&mut self, block: &IfBlock, subject: &Expr, indent: &str) -> R<String> {
+        let base = self.ids.push_reactive("switch");
+        let id = self.format_id(&base);
+        let mut keys = BTreeSet::new();
+        self.state_vars(subject, &mut keys);
+        for (cond, _) in &block.branches {
+            if let Some(c) = cond {
+                self.state_vars(c, &mut keys);
+            }
+        }
+        let mut lines = vec![
+            format!("{indent}this.reactive({id}, \"switch\", parentReactive, parentElement, {}, {} {{", Self::json_list(&keys), self.arrow_reactive()),
+            format!("{indent}    const reactiveContents = [];"),
+            format!("{indent}    switch ({}) {{", self.js_expr(subject, false)),
+        ];
+        for (i, (cond, children)) in block.branches.iter().enumerate() {
+            self.ids.push_case((i + 1) as i64);
+            lines.push(match cond {
+                Some(c) => format!("{indent}        case {}:", self.js_expr(c, false)),
+                None => format!("{indent}        default:"),
+            });
+            let inner = format!("{indent}            ");
+            let mut items = Vec::new();
+            for ch in children {
+                items.push(self.node(ch, &inner)?);
+            }
+            if !items.is_empty() {
+                lines.push(format!("{inner}reactiveContents.push("));
+                lines.push(items.join(",\n"));
+                lines.push(format!("{inner});"));
+            }
+            lines.push(format!("{inner}break;"));
+            self.ids.pop_scope();
+        }
+        lines.push(format!("{indent}    }}"));
+        lines.push(format!("{indent}    return reactiveContents;"));
+        lines.push(format!("{indent}}})"));
+        self.ids.pop_scope();
+        Ok(lines.join("\n"))
+    }
+
     fn if_block(&mut self, block: &IfBlock, indent: &str) -> R<String> {
+        if let Some(subject) = &block.switch {
+            return self.switch_block(block, subject, indent);
+        }
         let base = self.ids.push_reactive("if");
         let id = self.format_id(&base);
         let mut keys = BTreeSet::new();

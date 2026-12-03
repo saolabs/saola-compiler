@@ -1,0 +1,15 @@
+@vars(mode: string = 'a')
+<template>
+    <div>
+        @switch(mode)
+        @case('a')
+        <span>A</span>
+        @break
+        @case('b')
+        <span>B</span>
+        @break
+        @default
+        <span>D</span>
+        @endswitch
+    </div>
+</template>

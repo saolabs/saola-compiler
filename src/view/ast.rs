@@ -35,6 +35,8 @@ pub enum Node {
     BlockOutlet(String),
     /// `@children`: chỗ component nhận nội dung con do nơi dùng truyền vào (tối đa một mỗi view).
     Children,
+    /// Dấu nội bộ của parser: thẻ kế tiếp mang `#case`/`#default` (`None`). Không bao giờ ra khỏi parser.
+    CaseMark(Option<Expr>),
     /// `@block('tên') … @endblock` ở gốc của view có `@extends`: nội dung điền vào vùng của layout. Id hydrate bên trong có tiền tố `s<tên>-`.
     Block { name: String, children: Vec<Node>, src: String, registered: bool },
     /// `@section('tên', biểu_thức)`: giá trị ngắn (meta title…).
@@ -88,6 +90,8 @@ pub struct EventBinding {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IfBlock {
+    /// `@switch(expr)`: khối là `switch`, `cond` của nhánh là giá trị `@case`, `None` là `@default`.
+    pub switch: Option<Expr>,
     /// `cond = None` là nhánh `@else`.
     pub branches: Vec<(Option<Expr>, Vec<Node>)>,
 }

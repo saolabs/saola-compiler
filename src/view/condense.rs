@@ -121,7 +121,7 @@ fn count_text(nodes: &[Node]) -> usize {
             Node::If(b) => b.branches.iter().map(|(_, c)| count_text(c)).sum(),
             Node::Foreach(f) => count_text(&f.children),
             Node::Block { children, .. } | Node::LongSection { children, .. } => count_text(children),
-            Node::Echo { .. } | Node::Include(_) | Node::BlockOutlet(_) | Node::Children | Node::Section { .. } => 0,
+            Node::Echo { .. } | Node::Include(_) | Node::BlockOutlet(_) | Node::Children | Node::Section { .. } | Node::CaseMark(_) => 0,
         })
         .sum()
 }

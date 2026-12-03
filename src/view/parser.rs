@@ -33,6 +33,8 @@ enum Frame {
     Root(Vec<Node>),
     Elem { tag: String, void: bool, attrs: Attrs, children: Vec<Node> },
     If(Vec<(Option<Expr>, Vec<Node>)>),
+    /// `@switch(biểu_thức)`: các nhánh `@case`/`@default`; chữ trước `@case` đầu tiên bị bỏ
+    Switch(Expr, Vec<(Option<Expr>, Vec<Node>)>),
     Foreach { source: Expr, item: String, key: Option<Expr>, children: Vec<Node> },
     Block { name: String, children: Vec<Node>, src: String },
     LongSection { name: String, children: Vec<Node>, src: String },
@@ -178,6 +180,7 @@ fn parse_view_inner(template: &str) -> R<View> {
     while p.stack.len() > 1 {
         match p.stack.last() {
             Some(Frame::If(_)) => return Err(ViewError::Structure("@if chưa có @endif".into())),
+            Some(Frame::Switch(..)) => return Err(ViewError::Structure("@switch chưa có @endswitch".into())),
             Some(Frame::Foreach { .. }) => return Err(ViewError::Structure("@foreach chưa có @endforeach".into())),
             Some(Frame::Block { .. }) => return Err(ViewError::Structure("@block chưa có @endblock".into())),
             Some(Frame::Include(..)) => return Err(ViewError::Structure("thẻ component chưa đóng".into())),
@@ -200,8 +203,35 @@ impl P {
             Frame::Root(c) => c.push(node),
             Frame::Elem { children, .. } => children.push(node),
             Frame::If(branches) => branches.last_mut().expect("có nhánh").1.push(node),
+            Frame::Switch(_, branches) => {
+                if let Some(last) = branches.last_mut() {
+                    last.1.push(node)
+                }
+            }
             Frame::Foreach { children, .. } | Frame::Block { children, .. } | Frame::LongSection { children, .. } | Frame::Include(_, children) => children.push(node),
         }
+    }
+
+    /// Con của thẻ `#switch`: phần trước `#case` đầu tiên ở NGOÀI khối, rồi mỗi thẻ `#case`/`#default` mở một nhánh, nút đứng sau thuộc nhánh đó.
+    fn split_cases(&mut self, subject: Expr, children: Vec<Node>) -> Vec<Node> {
+        let (mut head, mut branches): (Vec<Node>, Vec<(Option<Expr>, Vec<Node>)>) = (Vec::new(), Vec::new());
+        for n in children {
+            match n {
+                // thụt lề (chữ chỉ có dấu cách/tab) giữa các nhánh bị bỏ, như PHP: chỉ một nhánh hiện nên khoảng trắng ấy vô nghĩa
+                Node::Text(t) if !t.is_empty() && t.bytes().all(|c| c == b' ' || c == b'\t') => {}
+                Node::CaseMark(c) => branches.push((c, Vec::new())),
+                other => match branches.last_mut() {
+                    Some(b) => b.1.push(other),
+                    None => head.push(other),
+                },
+            }
+        }
+        if branches.is_empty() {
+            self.pending.get_or_insert(ViewError::Structure("`#switch` không có thẻ con `#case`/`#default`".into()));
+            return head;
+        }
+        head.push(Node::If(IfBlock { switch: Some(subject), branches }));
+        head
     }
 
     fn add_text(&mut self, text: &str) {
@@ -234,10 +264,19 @@ impl P {
                     (Some(k), Some(c)) if c.iter().all(|p| matches!(p, Content::Text(t) if php::trim(t).is_empty())) => Some(vec![Content::Echo { expr: Expr::Ident(k.clone()), escaped: true }]),
                     (_, c) => c,
                 };
+                let (switch, case) = (attrs.switch.clone(), attrs.case.clone());
+                let children = match switch {
+                    Some(subject) => self.split_cases(subject, children),
+                    None => children,
+                };
+                if let Some(c) = case {
+                    self.push_node(Node::CaseMark(c));
+                }
                 self.push_node(Node::Element(Element { tag, void, classes: attrs.classes, dynamic_classes: attrs.dynamic_classes, class_items: attrs.class_items, attrs: attrs.attrs, props: attrs.props, events: attrs.events, bind: attrs.bind, preserve: attrs.preserve, inline: attrs.inline, children, content }));
                 self.close_wrappers(n, chain, end_of_line, cont);
             }
-            Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { branches })),
+            Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { switch: None, branches })),
+            Some(Frame::Switch(expr, branches)) => self.push_node(Node::If(IfBlock { switch: Some(expr), branches })),
             Some(Frame::Include(mut inc, children)) => {
                 inc.children = children;
                 self.push_node(Node::Include(inc))
@@ -322,6 +361,33 @@ impl P {
                 Some(Frame::If(br)) => br.push((None, Vec::new())),
                 _ => return Err(ViewError::Structure("@else ngoài @if".into())),
             }
+        } else if rx!(r"(?-u)\A@switch\s*\(").is_match(b) {
+            let c = cond(arg("@switch")?)?;
+            self.stack.push(Frame::Switch(c, Vec::new()));
+        } else if rx!(r"(?-u)\A@case\s*\(").is_match(b) {
+            let c = cond(arg("@case")?)?;
+            match self.stack.last_mut() {
+                Some(Frame::Switch(_, br)) => br.push((Some(c), Vec::new())),
+                _ => return Err(ViewError::Structure("@case ngoài @switch".into())),
+            }
+        } else if rx!(r"(?-u)\A@default\s*\z").is_match(b) {
+            match self.stack.last_mut() {
+                Some(Frame::Switch(_, br)) => br.push((None, Vec::new())),
+                _ => return Err(ViewError::Structure("@default ngoài @switch".into())),
+            }
+        } else if rx!(r"(?-u)\A@break\s*\z").is_match(b) && matches!(self.stack.last(), Some(Frame::Switch(..))) {
+            // `@break` chỉ kết thúc nhánh: mỗi nhánh tự `break` ở đầu ra
+        } else if rx!(r"(?-u)\A@endswitch\s*\z").is_match(b) {
+            while !matches!(self.stack.last(), Some(Frame::Switch(..)) | None) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
+                    return Err(ViewError::Structure("@endswitch ngoài @switch".into()));
+                }
+                self.pop_frame();
+            }
+            if !matches!(self.stack.last(), Some(Frame::Switch(..))) {
+                return Err(ViewError::Structure("@endswitch ngoài @switch".into()));
+            }
+            self.pop_frame();
         } else if rx!(r"(?-u)\A@endif\s*\z").is_match(b) {
             // đóng các phần tử mở dở trong nhánh, rồi chính khối if
             while !matches!(self.stack.last(), Some(Frame::If(_)) | None) {
@@ -345,7 +411,7 @@ impl P {
             self.stack.push(Frame::Include(include, Vec::new()));
         } else if rx!(r"(?-u)\A@endImportInclude\b").is_match(b) {
             while !matches!(self.stack.last(), Some(Frame::Include(..)) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. })) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. })) {
                     return Err(ViewError::Structure("thẻ component đóng không khớp khối đang mở".into()));
                 }
                 self.pop_frame();
@@ -364,7 +430,7 @@ impl P {
         } else if rx!(r"(?-u)\A@endforeach\b").is_match(b) {
             // đóng các phần tử mở dở trong thân, rồi chính vòng lặp
             while !matches!(self.stack.last(), Some(Frame::Foreach { .. }) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
                     return Err(ViewError::Structure("@endforeach không khớp @foreach (còn @if mở)".into()));
                 }
                 self.pop_frame();
@@ -477,7 +543,7 @@ impl P {
         let is_target = |f: &Frame| if block { matches!(f, Frame::Block { .. }) } else { matches!(f, Frame::LongSection { .. }) };
         let name = if block { "@endblock" } else { "@endsection" };
         while !self.stack.last().is_some_and(is_target) {
-            if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
+            if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
                 return Err(ViewError::Structure(format!("{name} không khớp khối đang mở")));
             }
             self.pop_frame();
@@ -602,7 +668,7 @@ impl P {
     fn close_tag(&mut self, tag: &str, end_of_line: bool, cont: bool) -> bool {
         let found = self.stack.iter().rposition(|f| matches!(f, Frame::Elem { tag: t, .. } if t == tag));
         // không đóng xuyên qua khối @if đang mở
-        let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))));
+        let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))));
         if let (Some(i), false) = (found, blocked) {
             while self.stack.len() > i + 1 {
                 self.pop_frame();
@@ -756,6 +822,9 @@ struct Attrs {
     each: Option<(Expr, String, Option<Expr>)>,
     /// `#if`/`#elseif`/`#else` trên thẻ.
     branch: Option<Branch>,
+    /// `#switch="biểu_thức"` trên thẻ cha; `#case="giá_trị"` / `#default` trên thẻ con (`Some(None)` là default).
+    switch: Option<Expr>,
+    case: Option<Option<Expr>>,
 }
 
 #[derive(Clone)]
@@ -851,7 +920,7 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
     } else {
         attrs
     };
-    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], class_items: vec![], attrs: vec![], props: vec![], events: vec![], bind: None, preserve: false, inline: false, each: None, branch: None };
+    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], class_items: vec![], attrs: vec![], props: vec![], events: vec![], bind: None, preserve: false, inline: false, each: None, branch: None, switch: None, case: None };
     let mut each_key: Option<Expr> = None;
     let b = attrs.as_bytes();
     let mut i = 0;
@@ -943,10 +1012,18 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
             continue;
         }
         // `#preserve` / `#inline`: chỉ dẫn cho bộ chuẩn hoá khoảng trắng, không sinh ra thuộc tính
-        if b[i] == b'#' && matches!(attrs[i..].split(|c: char| c == '=' || c.is_whitespace()).next(), Some("#foreach" | "#key" | "#if" | "#elseif" | "#else")) {
+        if b[i] == b'#' && matches!(attrs[i..].split(|c: char| c == '=' || c.is_whitespace()).next(), Some("#foreach" | "#key" | "#if" | "#elseif" | "#else" | "#switch" | "#case" | "#default")) {
             let name_end = attrs[i..].find(|c: char| c == '=' || c.is_whitespace()).map_or(attrs.len(), |e| i + e);
             let name = &attrs[i..name_end];
             let rest = attrs[name_end..].trim_start();
+            if name == "#default" {
+                if rest.starts_with('=') || out.case.is_some() {
+                    return Err(ViewError::Structure(format!("`#default` trên <{tag}> không nhận giá trị hoặc lặp")));
+                }
+                out.case = Some(None);
+                i = name_end;
+                continue;
+            }
             if name == "#else" {
                 if rest.starts_with('=') {
                     return Err(ViewError::Structure(format!("`#else` trên <{tag}> không nhận giá trị")));
@@ -985,6 +1062,18 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
                         return Err(ViewError::Structure(format!("<{tag}> mang hai `#key`")));
                     }
                     each_key = Some(parse_expr(php::trim(&value)).map_err(|error| ViewError::Expr { source: value.clone(), error })?);
+                }
+                "#switch" => {
+                    if out.switch.is_some() {
+                        return Err(ViewError::Structure(format!("<{tag}> mang hai `#switch`")));
+                    }
+                    out.switch = Some(parse_expr(php::trim(&value)).map_err(|error| ViewError::Expr { source: value.clone(), error })?);
+                }
+                "#case" => {
+                    if out.case.is_some() {
+                        return Err(ViewError::Structure(format!("<{tag}> mang hai `#case`/`#default`")));
+                    }
+                    out.case = Some(Some(parse_expr(php::trim(&value)).map_err(|error| ViewError::Expr { source: value.clone(), error })?));
                 }
                 _ => {
                     if out.branch.is_some() {
@@ -1073,7 +1162,7 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
 /// khi ngăn xếp sạch lúc gặp `@endblock`/`@endsection`. Thuộc tính `#if/#elseif/#else/#foreach/#for/#while/#key` (được nó đổi thành lệnh nội dòng không bao giờ đóng), nên khối chứa chúng bị bỏ khỏi cấu hình (nhưng vẫn được phát
 /// trong `render()`). Quy tắc suy ra từ đầu ra thật của PHP (cổng `view-meta` kiểm lại).
 fn legacy_registers(src: &str) -> bool {
-    let hash_attr = rx!(r#"(?-u)<[a-zA-Z][\w:-]*(?:[^<>"']|"[^"]*"|'[^']*')*?\s#(?:if|elseif|else|foreach|for|while|key)\b"#);
+    let hash_attr = rx!(r#"(?-u)<[a-zA-Z][\w:-]*(?:[^<>"']|"[^"]*"|'[^']*')*?\s#(?:if|elseif|else|foreach|for|while|key|switch|case|default)\b"#);
     // và dòng BẮT ĐẦU bằng lệnh khối mà đóng luôn trên dòng đó (`@if(a)<i>y</i>@endif`, `@else<s>n</s>@endif`, `@foreach(…)@key(k)<li>…</li>@endforeach`):
     // dòng chỉ mở (đóng ở dòng sau) hay nội dung đứng trước lệnh (`<b>x</b>@if(a)…@endif`) thì vẫn được ghi nhận (suy ra từ oracle)
     !hash_attr.is_match(src.as_bytes()) && !src.contains('\u{1}')

@@ -821,7 +821,7 @@ mod tests {
         // `<script>` thường nay thành `scripts[]` của cấu hình (khung tệp); `render()` không đổi
         assert!(compile("<script>let a = 1;</script>\n<template><p>x</p></template>").is_ok());
         assert!(compile("<script setup>\nfunction f(){}\n</script>\n<template><p>x</p></template>").is_ok());
-        assert!(unsupported("<template>\n@switch(x)\n@endswitch\n</template>").contains("@switch"));
+        assert!(unsupported("<template>\n@for(i in x)\n@endfor\n</template>").contains("@for"));
         assert!(unsupported("<template><Foo /></template>").contains("component"));
         assert!(compile("<template><p style=\"color:red\">x</p></template>").is_ok());
         assert!(unsupported("@states({ a: 1 })\n<template><p @style({'color': 'red'})>x</p></template>").contains("style"));

@@ -1,0 +1,8 @@
+@vars(mode: string = 'a')
+<template>
+    <div class="t" #switch="mode">
+        <span #case="'a'">A</span>
+        <span #case="'b'">B</span>
+        <span #default>D</span>
+    </div>
+</template>
