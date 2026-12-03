@@ -23,9 +23,6 @@ pub fn render(view: &View, symbols: &SymbolTable, scope_class: &str) -> R<String
     if let Some(ext) = &view.extends {
         return render_extends(view, ext, symbols);
     }
-    if !scope_class.is_empty() {
-        return no("<style scoped> (thứ tự class scope chưa đối chiếu với Blade)");
-    }
     let mut e = Emitter::for_ssr(symbols, scope_class);
     // `@wrapper`: cặp marker `view` bao thân; client claim nó và (với component) đọc viewId của con từ đây
     let mut out = String::from("<!--s:v:{{ __VIEW_ID__ }}-s-->");
@@ -122,8 +119,8 @@ fn id_in_scope(e: &Emitter, base: &str) -> String {
 }
 
 fn if_block(e: &mut Emitter, b: &IfBlock, out: &mut String) -> R<()> {
-    if b.switch.is_some() {
-        return no("@switch");
+    if let Some(subject) = &b.switch {
+        return switch_block(e, b, subject, out);
     }
     let base = e.ids.push_reactive("if");
     let id = id_in_scope(e, &base);
@@ -227,9 +224,67 @@ pub fn prelude(decls: &[super::shell::Decl], lower: &dyn Fn(&str) -> R<String>) 
     Ok(out)
 }
 
+/// `@switch`: Jinja không có switch → `{% set %}` giá trị rồi chuỗi `if/elif`; `@default` luôn là `else` cuối (JS chỉ rơi vào default khi không case nào khớp).
+/// Id nhánh theo VỊ TRÍ nguồn (`push_case(i+1)`) như `emit_js`.
+fn switch_block(e: &mut Emitter, b: &IfBlock, subject: &Expr, out: &mut String) -> R<()> {
+    let base = e.ids.push_reactive("switch");
+    let id = id_in_scope(e, &base);
+    let var = format!("__sw_{}", hash(&base, IdMode::Terse));
+    out.push_str(&format!("<!--s:r:{{{{ __VIEW_ID__ }}}}-{id}-s-->{{% set {var} = {} %}}", jinja(subject)?));
+    let mut bodies: Vec<(Option<&Expr>, String)> = Vec::new();
+    for (i, (test, children)) in b.branches.iter().enumerate() {
+        e.ids.push_case((i + 1) as i64);
+        let mut body = String::new();
+        for ch in children {
+            node(e, ch, &mut body)?;
+        }
+        e.ids.pop_scope();
+        bodies.push((test.as_ref(), body));
+    }
+    let mut first = true;
+    for (test, body) in bodies.iter().filter(|(t, _)| t.is_some()) {
+        out.push_str(&format!("{{% {} {var} == {} %}}{body}", if first { "if" } else { "elif" }, jinja(test.unwrap())?));
+        first = false;
+    }
+    if let Some((_, body)) = bodies.iter().find(|(t, _)| t.is_none()) {
+        out.push_str(&if first { body.clone() } else { format!("{{% else %}}{body}") });
+    }
+    if !first {
+        out.push_str("{% endif %}");
+    }
+    e.ids.pop_scope();
+    out.push_str(&format!("<!--s:r:{{{{ __VIEW_ID__ }}}}-{id}-e-->"));
+    Ok(())
+}
+
+/// `@for(i = a; i < b; i++)` → `{% for i in range(a, b) %}`; id trong thân có hậu tố `-{{ i }}` (biến đếm là khoá dòng, như JS).
+fn count_loop(e: &mut Emitter, f: &Foreach, c: &CountLoop, out: &mut String) -> R<()> {
+    let base = e.ids.push_reactive("for");
+    let mut keys = BTreeSet::new();
+    e.state_vars(&c.start, &mut keys);
+    e.state_vars(&c.end, &mut keys);
+    e.loop_scopes.push(f.item.clone());
+    let mut body = String::new();
+    for ch in &f.children {
+        node(e, ch, &mut body)?;
+    }
+    e.loop_scopes.pop();
+    e.ids.pop_scope();
+    let marker = if keys.is_empty() { None } else { Some(id_in_scope(e, &base)) };
+    if let Some(id) = &marker {
+        out.push_str(&format!("<!--s:r:{{{{ __VIEW_ID__ }}}}-{id}-s-->"));
+    }
+    let end = if c.op == "<=" { format!("({}) + 1", jinja(&c.end)?) } else { jinja(&c.end)? };
+    out.push_str(&format!("{{% for {} in range({}, {end}) %}}{body}{{% endfor %}}", f.item, jinja(&c.start)?));
+    if let Some(id) = &marker {
+        out.push_str(&format!("<!--s:r:{{{{ __VIEW_ID__ }}}}-{id}-e-->"));
+    }
+    Ok(())
+}
+
 fn foreach(e: &mut Emitter, f: &Foreach, out: &mut String) -> R<()> {
-    if f.count.is_some() {
-        return no("@for");
+    if let Some(c) = &f.count {
+        return count_loop(e, f, c, out);
     }
     let base = e.ids.push_reactive("foreach");
     let mut keys = BTreeSet::new();
@@ -288,11 +343,8 @@ fn echo(e: &mut Emitter, expr: &Expr, escaped: bool, out: &mut String) -> R<()> 
 }
 
 fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
-    if !el.dynamic_classes.is_empty() || !el.class_items.is_empty() {
-        return no("class động / @class");
-    }
-    if !el.props.is_empty() || el.bind.is_some() {
-        return no("@disabled/@checked/@bind (giá trị phía server chưa định nghĩa)");
+    if el.bind.is_some() {
+        return no("@bind (giá trị phía server của ô nhập chưa định nghĩa)");
     }
     if el.content.is_some() {
         return no("<textarea> có nội suy");
@@ -302,9 +354,27 @@ fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
     let base = if scoped { e.ids.push_element(&el.tag) } else { e.ids.next_element(&el.tag) };
     let id = id_in_scope(e, &base);
     out.push_str(&format!("<{} class=\"{{{{ __VIEW_ID__ }}}}-{id}", el.tag));
+    // thứ tự như `emit_js::options`: scope, class tĩnh, mục @class không điều kiện, mục có điều kiện, token động của `class=`
+    if !e.scope_class.is_empty() {
+        out.push(' ');
+        out.push_str(&e.scope_class.clone());
+    }
     for c in &el.classes {
         out.push(' ');
         out.push_str(c);
+    }
+    for c in el.class_items.iter().filter(|c| c.cond.is_none()) {
+        out.push(' ');
+        out.push_str(&c.name);
+    }
+    for c in &el.class_items {
+        if let Some(cond) = &c.cond {
+            out.push_str(&format!(" {{{{ {} if {} else '' }}}}", quote(&c.name), cond_expr(cond)?));
+        }
+    }
+    for d in &el.dynamic_classes {
+        out.push(' ');
+        out.push_str(&template_text(d)?);
     }
     out.push('"');
     for a in &el.attrs {
@@ -321,9 +391,20 @@ fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
                 }
                 out.push_str(&format!("=\"{v}\""));
             }
-            // Blade `@attr` bỏ thuộc tính khi giá trị là false/null: ngữ nghĩa này chưa được cố định cho Jinja
-            AttrValue::Binding(_) => return no("thuộc tính có `{{ }}` (ngữ nghĩa bỏ-thuộc-tính-khi-null chưa chốt)"),
+            AttrValue::Binding(t) => {
+                // bỏ lệnh `out.push_str(&a.name)` đã chạy: dựng lại cả thuộc tính
+                let cut = out.len() - a.name.len() - 1;
+                out.truncate(cut);
+                match t.parts.as_slice() {
+                    // `name="{{ expr }}"`: null/false → bỏ thuộc tính (như `setAttribute` của client với binding rỗng)
+                    [TemplatePart::Expr(x)] => out.push_str(&format!("{{% set __a = {} %}}{{% if __a is not none and __a is not false %}} {}=\"{{{{ __a }}}}\"{{% endif %}}", jinja(x)?, a.name)),
+                    _ => out.push_str(&format!(" {}=\"{}\"", a.name, template_text(t)?)),
+                }
+            }
         }
+    }
+    for p in &el.props {
+        out.push_str(&format!("{{% if {} %}} {}{{% endif %}}", cond_expr(&p.expr)?, p.name));
     }
     out.push('>');
     if scoped {
@@ -414,6 +495,33 @@ fn cond(e: &Expr) -> R<String> {
         Expr::Logical { op: LogicalOp::Or, left, right } => format!("({} or {})", cond(left)?, cond(right)?),
         _ => format!("truthy({})", jinja(e)?),
     })
+}
+
+fn cond_expr(e: &Expr) -> R<String> {
+    cond(e)
+}
+
+/// In giá trị như `String(x ?? '')` của JS: null → rỗng.
+fn str_of(e: &Expr) -> R<String> {
+    let j = jinja(e)?;
+    Ok(if matches!(e, Expr::Str(_) | Expr::Num(_) | Expr::Bool(_) | Expr::Template(_)) { format!("{{{{ {j} }}}}") } else { format!("{{{{ '' if ({j}) is none else ({j}) }}}}") })
+}
+
+/// Chuỗi có nội suy (token class động, thuộc tính nhiều mảnh) → văn bản Jinja.
+fn template_text(t: &AttrTemplate) -> R<String> {
+    let mut out = String::new();
+    for p in &t.parts {
+        match p {
+            TemplatePart::Text(x) => {
+                if x.contains("{{") || x.contains("{%") || x.contains("{#") || x.contains('"') {
+                    return no("văn bản trong thuộc tính chứa `{{`, `{%`, `{#` hoặc dấu nháy kép");
+                }
+                out.push_str(x);
+            }
+            TemplatePart::Expr(x) => out.push_str(&str_of(x)?),
+        }
+    }
+    Ok(out)
 }
 
 fn quote(s: &str) -> String {

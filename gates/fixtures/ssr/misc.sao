@@ -1,0 +1,23 @@
+<script setup>
+    @props({ mode: 'a', n: 3, on: true, k: 'x', link: '/l', nolink: null })
+</script>
+<template>
+@switch(mode)
+@case('a')
+<p>A</p>
+@break
+@default
+<p>D</p>
+@endswitch
+@for(i = 0; i <= n; i++)
+<b>{{ i }}</b>
+@endfor
+<div class="base c-{{ k }}" @class({'on': on, 'off': !on})>z</div>
+<a href="/u/{{ k }}" title="t">l</a>
+<a href="{{ link }}">m</a>
+<a href="{{ nolink }}">n</a>
+<button @disabled(!on)>b</button>
+</template>
+<style scoped>
+.base { color: red; }
+</style>

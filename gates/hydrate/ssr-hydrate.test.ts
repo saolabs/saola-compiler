@@ -60,6 +60,11 @@ describe('SSR Jinja → hydrate bằng client thật', () => {
                 }
                 return false;
             };
+            // thuộc tính của từng phần tử (class so theo TẬP token): hydrate không được làm đổi chúng — SSR và client phải đồng ý về class/thuộc tính
+            // thuộc tính boolean: `disabled`, `disabled=""`, `disabled="true"` cùng nghĩa (client ghi `true` cho thuộc tính tĩnh không giá trị)
+            const bool = new Set(['disabled', 'checked', 'readonly', 'required', 'hidden', 'selected', 'multiple', 'autofocus']);
+            const attrs = (el: Element) => [...el.attributes].map((a) => (bool.has(a.name) ? `${a.name}=∅` : a.name === 'class' ? `class=${[...el.classList].sort().join(' ')}` : `${a.name}=${a.value}`)).sort().join('|');
+            const snapshot = new Map(before.map((el) => [el, attrs(el)]));
             const raw = new Set(before.filter(insideOutput)); // tính TRƯỚC khi hydrate (sau đó node bị thay không còn anh em)
             const text = container.textContent;
             const result = await vm.hydrateView(stem, { __SSR_VIEW_ID__: viewId, ...data });
@@ -71,6 +76,8 @@ describe('SSR Jinja → hydrate bằng client thật', () => {
             expect(after.length, `sau hydrate: ${container.innerHTML}`).toBe(before.length);
             expect(before.filter((el) => !el.isConnected && !raw.has(el)).map((el) => el.outerHTML), "node của server bị thay").toEqual([]);
             expect(container.textContent).toBe(text);
+            const changed = before.filter((el) => el.isConnected && attrs(el) !== snapshot.get(el)).map((el) => `${snapshot.get(el)} → ${attrs(el)}`);
+            expect(changed, 'thuộc tính/class đổi sau hydrate').toEqual([]);
         });
     }
 });

@@ -27,7 +27,7 @@ pub(super) struct Emitter<'a> {
     /// (khác nhánh biểu thức → arrow, nơi nó để trần).
     listener_methods: HashSet<String>,
     /// Class scope của `<style scoped>`: đứng đầu danh sách class của mọi phần tử (rỗng nếu không có).
-    scope_class: String,
+    pub(super) scope_class: String,
     asset_prefix: &'a str,
     /// `options` tĩnh đã đưa lên hằng, theo thứ tự xuất hiện.
     hoisted: Vec<(String, String)>,
