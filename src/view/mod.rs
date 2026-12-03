@@ -809,11 +809,11 @@ mod tests {
         assert!(unsupported("<template><input type=text></template>").contains("không có nháy"));
         assert!(unsupported("<template><a href=\"/a\" href=\"/b\">x</a></template>").contains("lặp"));
         assert_eq!(compile("@states({ x: 1 })\n<template><p :title=\"x\">x</p></template>").unwrap(), compile("@states({ x: 1 })\n<template><p title=\"{{ x }}\">x</p></template>").unwrap());
-        assert!(unsupported("@states({ n: 0 })\n<template><input @input(setN(go(1)))></template>").contains("lồng"));
+        assert!(compile("@states({ n: 0 })\n<template><input @input(setN(go(1)))></template>").unwrap().contains("(event) => setN(go(1))"));
         // nhiều lệnh `;` trong một handler: lỗi biểu thức (PHP phát JS hỏng)
         assert!(matches!(compile("<template><button @click(go(); other())>x</button></template>"), Err(ViewError::Expr { .. })));
-        assert!(unsupported("<template><button @click(go([1,2]))>x</button></template>").contains("mảng"));
-        assert!(unsupported("<template><button @click(go(value(event)))>x</button></template>").contains("@EVENT"));
+        assert!(compile("<template><button @click(go([1,2]))></button></template>").unwrap().contains("() => [1, 2]"));
+        assert!(compile("<template><button @click(go(value(event)))>x</button></template>").unwrap().contains("(event) => value(event)"));
         assert!(unsupported("<template><p>&zzunknown;</p></template>").contains("entity"));
         // directive nằm giữa dòng KHÔNG được biến thành chữ thường (lỗ hổng biên dịch sai trong im lặng do phép so khối thật phát hiện)
         // lệnh nội dòng sau `>` được PHP tách thành dòng riêng (cổng `view-render` khoá cách tách)

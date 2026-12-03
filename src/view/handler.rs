@@ -18,6 +18,12 @@ type R<T> = Result<T, ViewError>;
 
 const BUILTIN_CALLS: &[&str] = &["Number", "String", "Boolean", "parseInt", "parseFloat", "encodeURIComponent", "decodeURIComponent"];
 
+/// Chế độ đối chiếu: `SAOC_STRICT_PHP=1` từ chối lại các dạng mà PHP phát SAI (cổng so PHP dùng để nhận ra "lệch vì PHP sai" thay vì lệch thật).
+/// Mặc định Rust phát đầu ra đúng ngữ nghĩa.
+pub(crate) fn strict_php() -> bool {
+    std::env::var_os("SAOC_STRICT_PHP").is_some()
+}
+
 fn unsupported<T>(why: &str) -> R<T> {
     Err(ViewError::Unsupported(format!("handler: {why}")))
 }
@@ -103,7 +109,7 @@ impl<'a> Emitter<'a> {
                 if self.is_setter(name) {
                     // SETTER của state: arrow, đối số tính lúc bấm. Lời gọi lồng nhau bằng tên trần bị PHP đổi thành descriptor.
                     for a in args {
-                        if has_bare_call(a) {
+                        if strict_php() && has_bare_call(a) {
                             return unsupported("lời gọi hàm lồng trong đối số của setter (PHP phát descriptor {handler, params} làm GIÁ TRỊ)");
                         }
                     }
@@ -157,16 +163,24 @@ impl<'a> Emitter<'a> {
         }
         // mảng: PHP quyết định theo khoảng trắng trong CÁCH VIẾT của tác giả (`[1,2]` thô, `[1, 2]` thành hàm) — IR in dạng chuẩn nên không tái hiện được
         if matches!(e, Expr::Array(_) | Expr::Arrow { .. } | Expr::Assign { .. } | Expr::Template(_) | Expr::Cast { .. }) {
-            return unsupported("tham số là mảng/arrow/template (PHP quyết định theo cách viết của tác giả, chưa port)");
+            if strict_php() {
+                return unsupported("tham số là mảng/arrow/template (PHP quyết định theo cách viết của tác giả, chưa port)");
+            }
+            // đúng ngữ nghĩa: giá trị tính LÚC BẤM; arrow làm tham số được truyền như một hàm (client gọi `p(event)` nhận lại arrow đó)
+            let body = arrow_body(&self.js_expr(e, true));
+            return Ok(if matches!(e, Expr::Arrow { .. }) { format!("() => ({body})") } else { self.arrow_for(e, &body) });
         }
         // lời gọi hàm bằng TÊN TRẦN: `() => …` (hàm tính lúc bấm). Có `event` bên trong thì PHP thay bằng "@EVENT" (mất lời gọi): từ chối.
         if matches!(e, Expr::Call { callee, .. } if matches!(&**callee, Expr::Ident(_))) {
             if mentions_event(e) {
-                return unsupported("tham số là lời gọi có `event` bên trong (PHP thay bằng \"@EVENT\", mất lời gọi)");
+                if strict_php() {
+                    return unsupported("tham số là lời gọi có `event` bên trong (PHP thay bằng \"@EVENT\", mất lời gọi)");
+                }
+                return Ok(format!("({}) => {}", self.param("event"), arrow_body(&self.js_expr(e, true))));
             }
             return Ok(format!("() => {}", arrow_body(&self.js_expr(e, true))));
         }
-        if mentions_event(e) && contains_call(e) && !matches!(e, Expr::Call { .. }) {
+        if strict_php() && mentions_event(e) && contains_call(e) && !matches!(e, Expr::Call { .. }) {
             return unsupported("tham số có lời gọi và `event` trộn lẫn (PHP phát dạng khác nhau tuỳ vị trí)");
         }
         let text = self.js_expr(e, true);

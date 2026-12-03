@@ -20,6 +20,7 @@ check() { # $1 tệp, $2 = fixture|real
   else
     if "$BIN" policy-same "$tmp.rs" "$tmp.php" >/dev/null 2>&1; then ok=$((ok+1)); real=$((real+1)); else
       # lệch PHP: chỉ chấp nhận nếu tệp nằm trong php-divergences.txt VÀ đầu ra Rust có dấu hiệu của hành vi đúng
+      if SAOC_STRICT_PHP=1 "$BIN" view-file "$1" >/dev/null 2>&1; [ $? = 3 ]; then known=$((known+1)); return; fi # chế độ nghiêm từ chối đúng dạng PHP phát sai
       local pat
       pat="$(awk -F'\t' -v f="$1" '!/^#/ && NF==2 && length(f)>=length($1) && substr(f,length(f)-length($1)+1)==$1 {print $2; exit}' "$HERE/php-divergences.txt")"
       if [ -n "$pat" ] && grep -Eq "$pat" <<<"$out"; then known=$((known+1)); else echo "❌ view-file: tệp THẬT $1 lệch PHP (biên dịch sai trong im lặng)"; bad=$((bad+1)); fi

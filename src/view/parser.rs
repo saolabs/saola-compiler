@@ -872,7 +872,7 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
             let name_end = mods_end;
             // `@mousedown.prevent` TRẦN (không ngoặc): chỉ chặn hành vi mặc định/nổi bọt, không gọi handler nào. PHP biến nó thành thuộc tính tĩnh vô dụng;
             // đầu ra đúng là sự kiện với danh sách handler rỗng kèm modifier.
-            if !name.is_empty() && has_dots && !modifiers.is_empty() && !attrs[name_end..].starts_with('(') {
+            if !super::handler::strict_php() && !name.is_empty() && has_dots && !modifiers.is_empty() && !attrs[name_end..].starts_with('(') {
                 if let Some(event) = event_name(name) {
                     out.events.push(EventBinding { name: event.to_string(), handler: Vec::new(), modifiers });
                     i = name_end;
@@ -1116,6 +1116,12 @@ fn in_open_tag(cur: &str) -> bool {
     cur.rfind('<').is_some_and(|i| cur[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic()) && !cur[i..].contains('>'))
 }
 
+/// Dòng có thuộc tính sự kiện `@click(…)`: PHP vẫn ghi nhận khối chứa cặp lệnh cùng dòng (suy ra từ oracle).
+fn has_event_attr(line: &str) -> bool {
+    let re = rx!(r"(?-u)@([a-zA-Z]+)(?:\.[a-zA-Z]+)*\(");
+    re.captures_iter(line.as_bytes()).any(|c| event_name(&php::to_string(c.get(1).unwrap().as_bytes())).is_some())
+}
+
 fn inline_pair_line() -> &'static regex::bytes::Regex {
     rx!(r"(?-u)^\s*(?:@(?:if|elseif|else|foreach|for|while|switch|unless)\b[^\n]*@end(?:if|foreach|for|while|switch|unless)\b|@(?:block|section)\s*\([^\n]*@end(?:block|section)\b)")
 }
@@ -1190,7 +1196,7 @@ fn split_inline_directives(template: &str) -> String {
         }
         let joined = segs.join("\n");
         // dấu `\u{1}` báo cho `legacy_registers` biết dòng nguồn này là cặp lệnh mở/đóng viết cùng dòng (sau khi tách không còn thấy được)
-        out.push(if segs.len() > 1 && inline_pair_line().is_match(line.as_bytes()) { format!("\u{1}{joined}") } else { joined });
+        out.push(if segs.len() > 1 && inline_pair_line().is_match(line.as_bytes()) && !has_event_attr(line) { format!("\u{1}{joined}") } else { joined });
     }
     out.join("\n")
 }

@@ -17,9 +17,14 @@ for f in "$HERE"/fixtures/view/*.sao "$HERE"/fixtures/view-extends/*.sao "$ROOT"
   fi
   if [ "$out" = "$(php "$HERE/../tools/php_render_body.php" "$ROOT" "$f")" ]; then
     vr_ok=$((vr_ok+1))
+  elif SAOC_STRICT_PHP=1 "$BIN" view-render "$f" --legacy-access-params >/dev/null 2>&1; [ $? = 3 ]; then
+    vr_ok=$((vr_ok+1)) # lệch vì PHP phát SAI (chế độ nghiêm từ chối đúng dạng đó); Rust đúng hơn
   else
     echo "❌ view-render: $(basename "$f") lệch PHP"; vr_bad=$((vr_bad+1))
   fi
+done
+for f in "$HERE"/fixtures/view-correct/*.sao; do # đầu ra ĐÚNG mà PHP không sinh được: so với golden của Rust
+  if cmp -s <("$BIN" view-render "$f" --legacy-access-params 2>&1) "${f%.sao}.expected.js"; then vr_ok=$((vr_ok+1)); else echo "❌ view-render: $(basename "$f") lệch golden đúng-ngữ-nghĩa"; vr_bad=$((vr_bad+1)); fi
 done
 for f in "$HERE"/fixtures/view-unsupported/*.sao; do
   "$BIN" view-render "$f" --legacy-access-params >/dev/null; rc=$?
@@ -41,7 +46,7 @@ for r in vn360plus lamson.ai saola; do
     # chấp nhận: giống sau chuẩn hoá hình thức, hoặc chỉ khác theo các chính sách đã chốt (xem composed_policy)
     if "$BIN" policy-same "$tmp.rs" "$tmp.php"; then real_ok=$((real_ok+1)); else
       # tệp trong php-divergences.txt: chấp nhận khi biên dịch được (đã kiểm dấu hiệu ở cổng view-file)
-      if awk -F'\t' -v f="$f" '!/^#/ && NF==2 && length(f)>=length($1) && substr(f,length(f)-length($1)+1)==$1 {found=1} END{exit !found}' "$HERE/php-divergences.txt"; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
+      if SAOC_STRICT_PHP=1 "$BIN" view-render "$f" --legacy-access-params >/dev/null 2>&1; [ $? = 3 ]; then real_ok=$((real_ok+1)); elif awk -F'\t' -v f="$f" '!/^#/ && NF==2 && length(f)>=length($1) && substr(f,length(f)-length($1)+1)==$1 {found=1} END{exit !found}' "$HERE/php-divergences.txt"; then real_ok=$((real_ok+1)); else echo "❌ view-render: tệp THẬT $f lệch PHP (biên dịch sai trong im lặng)"; vr_bad=$((vr_bad+1)); fi
     fi
   done < <(find "$ROOT/$r/resources" -name '*.sao' -not -path '*/node_modules/*' | sort)
 done

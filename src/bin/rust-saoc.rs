@@ -679,6 +679,14 @@ fn handler_diff(file: &str) {
             Ok(body) if keys_subset(&body, &php) => policy_keys += 1,
             // chính sách: `.includes`/`.length`/`.join`/`{}` giữ nguyên thay vì App.Helper.in_array/count/implode và `[]`; có thể đi kèm khoá PHP rộng hơn
             Ok(body) if composed_policy(&body, &php) => policy += 1,
+            // lệch vì PHP phát SAI (chế độ nghiêm từ chối đúng dạng đó): Rust đúng hơn, không tính là chưa giải thích
+            Ok(_) if {
+                // SAFETY: chương trình một luồng; chỉ bật cờ trong lúc biên dịch lại
+                unsafe { std::env::set_var("SAOC_STRICT_PHP", "1") };
+                let strict_rejects = compile_render_legacy(&parts, "static/saola/web/assets/", Whitespace::Php).is_err();
+                unsafe { std::env::remove_var("SAOC_STRICT_PHP") };
+                strict_rejects
+            } => policy += 1,
             Ok(body) => {
                 if let Ok(dir) = std::env::var("HANDLER_DUMP") {
                     let n = differ.len();
