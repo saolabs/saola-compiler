@@ -1,0 +1,8 @@
+@import(__component__ + 'panel')
+
+<template>
+    <panel title="app/a.php" label="Hi">
+        <p>x</p>
+    </panel>
+    <panel title="app/a.php" label="Hi" />
+</template>

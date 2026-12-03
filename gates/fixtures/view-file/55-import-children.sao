@@ -1,0 +1,10 @@
+@import({ panel: __component__ + 'panel', chip: __component__ + 'chip' })
+@states({ open: true })
+
+<template>
+    <panel title="Hello" :open="open">
+        <p>one</p>
+        <chip>inner</chip>
+    </panel>
+    <panel />
+</template>

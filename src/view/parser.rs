@@ -36,6 +36,8 @@ enum Frame {
     Foreach { source: Expr, item: String, key: Option<Expr>, children: Vec<Node> },
     Block { name: String, children: Vec<Node>, src: String },
     LongSection { name: String, children: Vec<Node>, src: String },
+    /// `@importInclude(…) … @endImportInclude`: thẻ component có nội dung
+    Include(Include, Vec<Node>),
 }
 
 struct P {
@@ -57,7 +59,52 @@ struct P {
     children_seen: bool,
 }
 
+/// `@verbatim … @endverbatim` là văn bản nguyên văn. PHP thay bằng dấu `__VERBATIM_BLOCK_n__` ngay từ đầu rồi đặt lại nội dung vào đầu ra JS;
+/// nó chỉ ra JS hợp lệ khi dấu là TOÀN BỘ một nút chữ (`'__VERBATIM_BLOCK_n__'`). Chỗ khác (lẫn chữ, thụt lề, trong thuộc tính) → bị từ chối.
 pub fn parse_view(template: &str) -> R<View> {
+    let re = rx!(r"(?-u)(?i)@verbatim(?s:.)*?@endverbatim");
+    if !re.is_match(template.as_bytes()) {
+        return parse_view_inner(template);
+    }
+    let mut blocks: Vec<String> = Vec::new();
+    let mut protected = String::with_capacity(template.len());
+    let mut last = 0;
+    for m in re.find_iter(template.as_bytes()) {
+        protected.push_str(&template[last..m.start()]);
+        let whole = &template[m.start()..m.end()];
+        blocks.push(whole["@verbatim".len()..whole.len() - "@endverbatim".len()].to_string());
+        protected.push_str(&format!("__VERBATIM_BLOCK_{}__", blocks.len() - 1));
+        last = m.end();
+    }
+    protected.push_str(&template[last..]);
+    let mut view = parse_view_inner(&protected)?;
+    let mut restored = 0;
+    fn walk(nodes: &mut [Node], blocks: &[String], restored: &mut usize) {
+        for n in nodes {
+            match n {
+                Node::Text(t) => {
+                    if let Some(i) = t.strip_prefix("__VERBATIM_BLOCK_").and_then(|r| r.strip_suffix("__")).and_then(|i| i.parse::<usize>().ok()).filter(|i| *i < blocks.len()) {
+                        *t = blocks[i].clone();
+                        *restored += 1;
+                    }
+                }
+                Node::Element(e) => walk(&mut e.children, blocks, restored),
+                Node::If(b) => b.branches.iter_mut().for_each(|(_, c)| walk(c, blocks, restored)),
+                Node::Foreach(f) => walk(&mut f.children, blocks, restored),
+                Node::Include(i) => walk(&mut i.children, blocks, restored),
+                Node::Block { children, .. } | Node::LongSection { children, .. } => walk(children, blocks, restored),
+                _ => {}
+            }
+        }
+    }
+    walk(&mut view.children, &blocks, &mut restored);
+    if restored != blocks.len() {
+        return Err(ViewError::Unsupported("@verbatim không chiếm trọn một nút chữ (PHP: dấu giữ chỗ lọt vào đầu ra JS)".into()));
+    }
+    Ok(view)
+}
+
+fn parse_view_inner(template: &str) -> R<View> {
     let mut p = P { pending: None, extends: None, inline_close: false, opener_flag: false, stack: vec![Frame::Root(Vec::new())], newline_done: false, chain_open: false, peek_cont: false, children_seen: false };
     // Phần rìa (dòng trống đầu/cuối do cắt @states, <template>) không thuộc nội dung.
     // mặt chữ Jinja: hạ về dòng directive, đồng thời bật phương ngữ biểu thức Jinja cho cả lần parse này
@@ -133,6 +180,7 @@ pub fn parse_view(template: &str) -> R<View> {
             Some(Frame::If(_)) => return Err(ViewError::Structure("@if chưa có @endif".into())),
             Some(Frame::Foreach { .. }) => return Err(ViewError::Structure("@foreach chưa có @endforeach".into())),
             Some(Frame::Block { .. }) => return Err(ViewError::Structure("@block chưa có @endblock".into())),
+            Some(Frame::Include(..)) => return Err(ViewError::Structure("thẻ component chưa đóng".into())),
             Some(Frame::LongSection { .. }) => return Err(ViewError::Structure("@section chưa có @endsection".into())),
             _ => p.pop_frame(),
         }
@@ -152,7 +200,7 @@ impl P {
             Frame::Root(c) => c.push(node),
             Frame::Elem { children, .. } => children.push(node),
             Frame::If(branches) => branches.last_mut().expect("có nhánh").1.push(node),
-            Frame::Foreach { children, .. } | Frame::Block { children, .. } | Frame::LongSection { children, .. } => children.push(node),
+            Frame::Foreach { children, .. } | Frame::Block { children, .. } | Frame::LongSection { children, .. } | Frame::Include(_, children) => children.push(node),
         }
     }
 
@@ -190,6 +238,10 @@ impl P {
                 self.close_wrappers(n, chain, end_of_line, cont);
             }
             Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { branches })),
+            Some(Frame::Include(mut inc, children)) => {
+                inc.children = children;
+                self.push_node(Node::Include(inc))
+            }
             Some(Frame::Foreach { source, item, key, children }) => self.push_node(Node::Foreach(Foreach { source, item, key, children })),
             Some(Frame::Block { name, children, src }) => {
                 let registered = !self.inline_close && legacy_registers(&src);
@@ -273,7 +325,7 @@ impl P {
         } else if rx!(r"(?-u)\A@endif\s*\z").is_match(b) {
             // đóng các phần tử mở dở trong nhánh, rồi chính khối if
             while !matches!(self.stack.last(), Some(Frame::If(_)) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. })) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
                     return Err(ViewError::Structure("@endif ngoài @if".into()));
                 }
                 self.pop_frame();
@@ -286,6 +338,22 @@ impl P {
             let inner = arg("@include")?;
             let include = parse_include(&inner)?;
             self.push_node(Node::Include(include));
+        } else if rx!(r"(?-u)\A@importInclude\s*\(").is_match(b) {
+            // do `view::imports` sinh ra từ thẻ component có nội dung: `@importInclude(đường_dẫn[, {dữ_liệu}])` … `@endImportInclude`
+            let inner = arg("@importInclude")?;
+            let include = parse_include(&inner)?;
+            self.stack.push(Frame::Include(include, Vec::new()));
+        } else if rx!(r"(?-u)\A@endImportInclude\b").is_match(b) {
+            while !matches!(self.stack.last(), Some(Frame::Include(..)) | None) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. })) {
+                    return Err(ViewError::Structure("thẻ component đóng không khớp khối đang mở".into()));
+                }
+                self.pop_frame();
+            }
+            if !matches!(self.stack.last(), Some(Frame::Include(..))) {
+                return Err(ViewError::Structure("@endImportInclude ngoài @importInclude".into()));
+            }
+            self.pop_frame();
         } else if rx!(r"(?-u)\A@foreach\s*\(").is_match(b) {
             let inner = arg("@foreach")?;
             let head = parse_foreach_head(&inner).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
@@ -296,7 +364,7 @@ impl P {
         } else if rx!(r"(?-u)\A@endforeach\b").is_match(b) {
             // đóng các phần tử mở dở trong thân, rồi chính vòng lặp
             while !matches!(self.stack.last(), Some(Frame::Foreach { .. }) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Block { .. } | Frame::LongSection { .. })) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
                     return Err(ViewError::Structure("@endforeach không khớp @foreach (còn @if mở)".into()));
                 }
                 self.pop_frame();
@@ -409,7 +477,7 @@ impl P {
         let is_target = |f: &Frame| if block { matches!(f, Frame::Block { .. }) } else { matches!(f, Frame::LongSection { .. }) };
         let name = if block { "@endblock" } else { "@endsection" };
         while !self.stack.last().is_some_and(is_target) {
-            if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. })) {
+            if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
                 return Err(ViewError::Structure(format!("{name} không khớp khối đang mở")));
             }
             self.pop_frame();
@@ -534,7 +602,7 @@ impl P {
     fn close_tag(&mut self, tag: &str, end_of_line: bool, cont: bool) -> bool {
         let found = self.stack.iter().rposition(|f| matches!(f, Frame::Elem { tag: t, .. } if t == tag));
         // không đóng xuyên qua khối @if đang mở
-        let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. })));
+        let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))));
         if let (Some(i), false) = (found, blocked) {
             while self.stack.len() > i + 1 {
                 self.pop_frame();
@@ -978,7 +1046,7 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
 /// khi ngăn xếp sạch lúc gặp `@endblock`/`@endsection`. Thuộc tính `#if/#elseif/#else/#foreach/#for/#while/#key` (được nó đổi thành lệnh nội dòng không bao giờ đóng), nên khối chứa chúng bị bỏ khỏi cấu hình (nhưng vẫn được phát
 /// trong `render()`). Quy tắc suy ra từ đầu ra thật của PHP (cổng `view-meta` kiểm lại).
 fn legacy_registers(src: &str) -> bool {
-    let hash_attr = rx!(r#"(?-u)[\s"']#(?:if|elseif|else|foreach|for|while|key)\b"#);
+    let hash_attr = rx!(r#"(?-u)<[a-zA-Z][\w:-]*(?:[^<>"']|"[^"]*"|'[^']*')*?\s#(?:if|elseif|else|foreach|for|while|key)\b"#);
     // và dòng BẮT ĐẦU bằng lệnh khối mà đóng luôn trên dòng đó (`@if(a)<i>y</i>@endif`, `@else<s>n</s>@endif`, `@foreach(…)@key(k)<li>…</li>@endforeach`):
     // dòng chỉ mở (đóng ở dòng sau) hay nội dung đứng trước lệnh (`<b>x</b>@if(a)…@endif`) thì vẫn được ghi nhận (suy ra từ oracle)
     !hash_attr.is_match(src.as_bytes()) && !src.contains('\u{1}')
@@ -1052,7 +1120,7 @@ fn remove_page_directives(template: &str) -> String {
 }
 
 fn split_inline_directives(template: &str) -> String {
-    let head = rx!(r"(?-u)\A@(?:(?:if|elseif|foreach|key|include|useBlock)\s*\(|(?:else|endif|endforeach)\b)");
+    let head = rx!(r"(?-u)\A@(?:(?:if|elseif|foreach|key|include|importInclude|useBlock)\s*\(|(?:else|endif|endforeach|endImportInclude)\b)");
     let mut out: Vec<String> = Vec::new();
     for line in template.split('\n') {
         let b = line.as_bytes();
@@ -1167,7 +1235,7 @@ fn parse_include(inner: &str) -> R<Include> {
     }
     let data = if items.len() == 2 { Some(items.remove(1)) } else { None };
     let path = items.remove(0);
-    let (mut pairs, mut listeners) = (Vec::new(), Vec::new());
+    let (mut pairs, mut listeners, mut static_keys) = (Vec::new(), Vec::new(), Vec::<String>::new());
     match data {
         None => {}
         Some(Expr::Object(entries)) => {
@@ -1180,14 +1248,23 @@ fn parse_include(inner: &str) -> R<Include> {
                         }
                         listeners.push((k[3..].to_string(), v));
                     }
-                    ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) => pairs.push((k, v)),
+                    ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) => {
+                        // khoá mang dấu `\u{3}` do `view::imports` sinh ra: thuộc tính tĩnh của thẻ component
+                        match k.strip_prefix('\u{3}') {
+                            Some(real) => {
+                                static_keys.push(real.to_string());
+                                pairs.push((real.to_string(), v));
+                            }
+                            None => pairs.push((k, v)),
+                        }
+                    }
                     _ => return Err(ViewError::Unsupported("dữ liệu @include có khoá tính toán/số/mục không giá trị".into())),
                 }
             }
         }
         Some(_) => return Err(ViewError::Unsupported("dữ liệu @include không phải object literal".into())),
     }
-    Ok(Include { path, data: pairs, listeners })
+    Ok(Include { path, data: pairs, listeners, children: Vec::new(), static_keys })
 }
 
 fn wrapper_count(a: &Attrs) -> usize {

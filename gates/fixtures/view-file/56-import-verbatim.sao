@@ -1,0 +1,10 @@
+@import(__component__ + 'code-block')
+
+<template>
+    <code-block lang="sao">
+@verbatim
+@states({ a: 1 })
+<template><p>{{ a }}</p></template>
+@endverbatim
+    </code-block>
+</template>

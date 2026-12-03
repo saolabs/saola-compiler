@@ -167,7 +167,7 @@ impl<'a> Emitter<'a> {
             Node::Echo { expr, escaped } => self.echo(expr, *escaped, indent),
             Node::If(block) => self.if_block(block, indent),
             Node::Foreach(f) => self.foreach_block(f, indent),
-            Node::Include(i) => Ok(self.include(i, indent)),
+            Node::Include(i) => self.include(i, indent),
             Node::Children => Ok(format!("{indent}...this.__children(__ONE_CHILDREN_CONTENT__, parentElement)")),
             Node::BlockOutlet(name) => {
                 let base = self.ids.next_block_outlet();
@@ -226,7 +226,10 @@ impl<'a> Emitter<'a> {
                     self.state_vars(&f.source, out);
                     self.collect_state(&f.children, out);
                 }
-                Node::Include(i) => i.data.iter().for_each(|(_, v)| self.state_vars(v, out)),
+                Node::Include(i) => {
+                    i.data.iter().for_each(|(_, v)| self.state_vars(v, out));
+                    self.collect_state(&i.children, out);
+                }
                 Node::BlockOutlet(_) | Node::Children => {}
                 Node::Element(e) => self.collect_state(&e.children, out),
                 Node::Block { children, .. } | Node::LongSection { children, .. } => self.collect_state(children, out),
@@ -263,14 +266,15 @@ impl<'a> Emitter<'a> {
     }
 
     /// `this.include(id, đường_dẫn, parentElement, khoá, (parentElement) => ({"tên": giá_trị, …}))`. Khoá phản ứng chỉ lấy từ DỮ LIỆU (như PHP), không từ đường dẫn.
-    fn include(&mut self, i: &Include, indent: &str) -> String {
+    fn include(&mut self, i: &Include, indent: &str) -> R<String> {
         let mut keys = BTreeSet::new();
         for (_, v) in &i.data {
             self.state_vars(v, &mut keys);
         }
-        let path = self.js_expr(&i.path, false);
-        let data = i.data.iter().map(|(k, v)| format!("{}: {}", json_key(k), self.js_expr(v, false))).collect::<Vec<_>>().join(", ");
-        let base = self.ids.next_component();
+        let path = compact_plus(&self.js_expr(&i.path, false));
+        let data = i.data.iter().map(|(k, v)| format!("{}: {}", json_key(k), self.include_value(i, k, v))).collect::<Vec<_>>().join(", ");
+        let has = !i.children.is_empty();
+        let base = if has { self.ids.push_component() } else { self.ids.next_component() };
         let id = self.format_id(&base);
         // listener: `{ "tên": (đối_số) => …, … }`; thân arrow giữ như tác giả viết, chỉ `emit`/`__`/`text` được phân giải (như PHP), tham số `: any` ở đầu ra TS
         let listeners = if i.listeners.is_empty() {
@@ -279,7 +283,30 @@ impl<'a> Emitter<'a> {
             let items: Vec<String> = i.listeners.iter().map(|(n, e)| format!("\"{n}\": {}", self.listener_js(e))).collect();
             format!(", {{ {} }}", items.join(", "))
         };
-        format!("{indent}this.include({id}, {path}, parentElement, {}, {} ({{{data}}}){listeners})", Self::json_list(&keys), self.arrow_parent())
+        if !has {
+            return Ok(format!("{indent}this.include({id}, {path}, parentElement, {}, {} ({{{data}}}){listeners})", Self::json_list(&keys), self.arrow_parent()));
+        }
+        // thẻ component có nội dung: mỗi mục một dòng, nội dung là `__ONE_CHILDREN_CONTENT__` (PHP `genImportInclude`)
+        let mut parts: Vec<String> = i.data.iter().map(|(k, v)| format!("{}: {}", json_key(k), self.include_value(i, k, v))).collect();
+        let list = self.children_list(&i.children, &format!("{indent}        "))?;
+        parts.push(format!("__ONE_CHILDREN_CONTENT__: {} [\n{list}\n{indent}    ]", self.arrow_parent()));
+        self.ids.pop_scope();
+        let inner = parts.iter().map(|p| format!("{indent}        {p}")).collect::<Vec<_>>().join(",\n");
+        Ok(format!("{indent}this.include({id}, {path}, parentElement, {}, {} ({{\n{inner}\n{indent}    }}){listeners})", Self::json_list(&keys), self.arrow_parent()))
+    }
+
+    /// Giá trị một khoá dữ liệu của include. Thuộc tính tĩnh của thẻ component: `"giá trị"`, hoặc `` `giá trị` `` khi có dấu chấm VÀ thẻ có nội dung (đường `genImportInclude` của PHP đổi chuỗi kép thành template literal; thẻ tự đóng giữ `"…"`).
+    fn include_value(&self, i: &Include, key: &str, v: &Expr) -> String {
+        match v {
+            Expr::Str(s) if i.static_keys.iter().any(|k| k == key) => {
+                if s.contains('.') && !i.children.is_empty() {
+                    format!("`{s}`")
+                } else {
+                    format!("\"{s}\"")
+                }
+            }
+            _ => self.js_expr(v, false),
+        }
     }
 
     fn foreach_block(&mut self, f: &Foreach, indent: &str) -> R<String> {
@@ -679,4 +706,27 @@ pub(super) fn walk_idents(e: &Expr, f: &mut dyn FnMut(&str)) {
 /// Khoá object theo kiểu JSON (PHP phát `{"tên": …}`).
 fn json_key(k: &str) -> String {
     format!("\"{}\"", k.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Đường dẫn `a + 'b'`: PHP giữ nguyên văn bản đã chuẩn hoá của preprocessor, không có khoảng trắng quanh `+` (ngoài chuỗi nháy).
+fn compact_plus(js: &str) -> String {
+    let (mut out, mut quote) = (String::with_capacity(js.len()), None::<char>);
+    let chars: Vec<char> = js.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        match quote {
+            Some(q) => {
+                out.push(c);
+                if c == q && chars.get(i.wrapping_sub(1)) != Some(&'\\') {
+                    quote = None;
+                }
+            }
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                out.push(c);
+            }
+            None if c == ' ' && (chars.get(i + 1) == Some(&'+') || (i > 0 && chars[i - 1] == '+')) => {}
+            None => out.push(c),
+        }
+    }
+    out
 }

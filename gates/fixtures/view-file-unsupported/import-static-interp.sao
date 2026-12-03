@@ -1,0 +1,5 @@
+@import(__component__ + 'badge')
+
+<template>
+    <badge text="a {{ b }} c" />
+</template>

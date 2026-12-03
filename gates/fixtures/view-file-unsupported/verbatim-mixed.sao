@@ -1,0 +1,3 @@
+<template>
+    <p>before @verbatim {{ raw }} @endverbatim after</p>
+</template>

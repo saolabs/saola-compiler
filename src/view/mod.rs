@@ -15,6 +15,7 @@ mod css;
 mod emit_js;
 mod handler;
 mod html;
+mod imports;
 mod memo;
 mod jinja;
 mod parser;
@@ -313,7 +314,7 @@ pub fn compile_file(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, leg
     if parts.wrapper_type.as_deref().is_some_and(|t| !t.eq_ignore_ascii_case("template")) {
         return Err(ViewError::Unsupported("khung tệp: thẻ bọc <blade>/wrapper".into()));
     }
-    let parts = &*with_auth(parts)?;
+    let parts = &*with_imports(with_auth(parts)?)?;
     let ts = is_typescript(&parts.declarations);
     let c = compile_all(parts, asset_prefix, ws, legacy_access_params)?;
     // giá trị khai báo đi qua cùng bộ hạ biểu thức như `render()` (ngữ cảnh không phải handler)
@@ -376,8 +377,21 @@ fn with_auth(parts: &SourceParts) -> Result<std::borrow::Cow<'_, SourceParts>, V
     Ok(std::borrow::Cow::Owned(p))
 }
 
+/// `@import(…)` ra khỏi khai báo; thẻ component trong template (và bản SSR) thành `@include`/`@importInclude`.
+fn with_imports(parts: std::borrow::Cow<'_, SourceParts>) -> Result<std::borrow::Cow<'_, SourceParts>, ViewError> {
+    let (imports, rest) = imports::Imports::collect(&parts.declarations)?;
+    if imports.0.is_empty() && rest.len() == parts.declarations.len() {
+        return Ok(parts);
+    }
+    let mut p = parts.into_owned();
+    p.declarations = rest;
+    p.blade = imports.resolve(&p.blade)?;
+    p.blade_with_ssr = imports.resolve(&p.blade_with_ssr)?;
+    Ok(std::borrow::Cow::Owned(p))
+}
+
 fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<Compiled, ViewError> {
-    let parts = &*with_auth(parts)?;
+    let parts = &*with_imports(with_auth(parts)?)?;
     check_scope(parts)?;
     let script_data = parse_scripts(&parts.cleaned_content)?;
     // `<link rel=stylesheet>`/`<style>`/`<script>` nằm TRONG `<template>`: PHP gom vào cấu hình rồi bỏ khỏi `render()`; chưa làm
@@ -831,6 +845,7 @@ mod tests {
 
 /// Dựng view đã (hoặc chưa) chuẩn hoá thành HTML tĩnh để kiểm bố cục. Cùng đường đi và kiểm phạm vi với `compile_render_with`.
 pub fn view_html(parts: &SourceParts, ws: Whitespace, branch: usize) -> Result<String, ViewError> {
+    let parts = &*with_imports(std::borrow::Cow::Borrowed(parts))?;
     check_scope(parts)?;
     let (blade, _has_await) = strip_await(&parts.blade);
     let mut view = parse_view(&blade)?;

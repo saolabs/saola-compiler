@@ -1,0 +1,11 @@
+@import(__component__ + 'badge')
+@import(__module__ + 'cards.item' as itemcard)
+@states({ count: 0, label: 'x' })
+
+<template>
+    <div class="box">
+        <badge tone="ok" size="s.m" disabled />
+        <badge :text="label" :n="count + 1" />
+        <itemcard :uid="count" @edit(save) />
+    </div>
+</template>

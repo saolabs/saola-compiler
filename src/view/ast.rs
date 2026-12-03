@@ -137,6 +137,10 @@ pub struct Include {
     pub data: Vec<(String, Expr)>,
     /// `on$tên: (đối_số) => …` của dữ liệu: callback của view con, truyền làm đối số thứ sáu của `this.include`.
     pub listeners: Vec<(String, Expr)>,
+    /// thẻ component có nội dung (`<tên>…</tên>` hoặc `@importInclude`): truyền xuống làm `__ONE_CHILDREN_CONTENT__`
+    pub children: Vec<Node>,
+    /// khoá của thuộc tính TĨNH `tên="giá trị"` trên thẻ component: PHP in `"giá trị"` (hoặc `` `giá trị` `` khi có dấu chấm), không phải `'giá trị'`
+    pub static_keys: Vec<String>,
 }
 
 /// Một mục của `@class`: tên class (có thể nhiều token) và điều kiện bật (`None` = luôn bật).
