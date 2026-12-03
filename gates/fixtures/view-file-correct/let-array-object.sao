@@ -1,0 +1,5 @@
+@vars(n: number = 1)
+@let(a: number = n * 2 - 1, b = [1, 2], c: string = n > 1 ? 'x' : 'y', d = {k: n + 1}, e = __base__ + 'x.y')
+@const(step: number = 1)
+@asset(logo = 'images/logo.svg')
+<template><p>{{ a }} {{ c }} {{ step }} {{ logo }}</p></template>

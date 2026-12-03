@@ -1,0 +1,4 @@
+@state(count: number = 0)
+@computed(doubled: number = count * 2)
+@const(step: number = 1)
+<template><p>{{ doubled }} {{ step }}</p></template>

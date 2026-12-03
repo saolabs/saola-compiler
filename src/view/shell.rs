@@ -40,6 +40,8 @@ pub enum Decl {
     Data(Vec<VarDecl>),
     State(Vec<StateDecl>),
     Computed(Vec<ComputedDecl>),
+    /// `@let(x: T = v)` / `@const(x: T = v)`: biến thường của view (không phản ứng), phát đúng thứ tự khai báo.
+    Plain { keyword: String, name: String, ty: Option<String>, value: String },
 }
 
 /// Tên và hàm của tệp (PHP lấy từ đường dẫn view; ở đây truyền thẳng).
@@ -178,7 +180,19 @@ pub fn parse_decls(declarations: &[String], lower: &dyn Fn(&str) -> Result<Strin
                 }
                 out.push(Decl::Computed(cs));
             }
-            other => return Err(ViewError::Unsupported(format!("khung tệp: khai báo @{other} (let/const/useState chưa được phát)"))),
+            "let" | "const" => {
+                // dạng `[state, setter] = useState(…)` chưa được phát
+                if body.starts_with('[') {
+                    return Err(ViewError::Unsupported(format!("khung tệp: khai báo @{kind} dạng `[state, setter] = useState(…)` chưa được phát")));
+                }
+                for (name, ty, default) in entries(body, kind)? {
+                    let raw = default.ok_or_else(|| ViewError::Unsupported(format!("@{kind}: `{name}` thiếu giá trị")))?;
+                    out.push(Decl::Plain { keyword: kind.to_string(), value: super::emit_js::compact_plus(&translate(&raw, lower)?), name, ty });
+                }
+            }
+            // `@asset(tên = 'đường/dẫn')`: chỉ là ký hiệu (mỗi lần dùng `tên` được hạ thành lời gọi asset), không có dòng khai báo
+            "asset" => {}
+            other => return Err(ViewError::Unsupported(format!("khung tệp: khai báo @{other} chưa được phát"))),
         }
     }
     Ok(out)
@@ -417,12 +431,20 @@ fn declare_lines(decls: &[Decl], ts: bool) -> Vec<String> {
                     ]);
                 }
             }
-            Decl::Computed(cs) => {
-                for c in cs {
-                    let ret = if ts { c.ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default() } else { String::new() };
-                    let deps: Vec<String> = c.deps.iter().map(|d| format!("\"{d}\"")).collect();
-                    lines.push(format!("    const get${0} = __STATE__.__.computed('{0}', (){ret} => {1}, [{2}]);", c.name, c.value, deps.join(",")));
-                }
+            Decl::Plain { keyword, name, ty, value } => {
+                let ty = if ts { ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default() } else { String::new() };
+                lines.push(format!("    {keyword} {name}{ty} = {value};"));
+            }
+            // computed được phát SAU mọi khai báo còn lại (PHP gom chúng cuối khối, không theo thứ tự nguồn)
+            Decl::Computed(_) => {}
+        }
+    }
+    for decl in decls {
+        if let Decl::Computed(cs) = decl {
+            for c in cs {
+                let ret = if ts { c.ty.as_ref().map(|t| format!(": {t}")).unwrap_or_default() } else { String::new() };
+                let deps: Vec<String> = c.deps.iter().map(|d| format!("\"{d}\"")).collect();
+                lines.push(format!("    const get${0} = __STATE__.__.computed('{0}', (){ret} => {1}, [{2}]);", c.name, c.value, deps.join(",")));
             }
         }
     }

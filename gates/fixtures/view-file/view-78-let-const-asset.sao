@@ -1,0 +1,8 @@
+@state(count: number = 0)
+@let(label: string = 'a' + 'b')
+@const(step: number = 1)
+@asset(logo = 'images/logo.svg')
+<template><p>{{ count }} {{ label }} {{ step }} {{ logo }}</p><button @click(go())>x</button></template>
+<script setup lang="ts">
+    function go() { setCount(count + step); }
+</script>

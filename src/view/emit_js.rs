@@ -856,7 +856,7 @@ fn json_key(k: &str) -> String {
 }
 
 /// Đường dẫn `a + 'b'`: PHP giữ nguyên văn bản đã chuẩn hoá của preprocessor, không có khoảng trắng quanh `+` (ngoài chuỗi nháy).
-fn compact_plus(js: &str) -> String {
+pub(super) fn compact_plus(js: &str) -> String {
     let (mut out, mut quote) = (String::with_capacity(js.len()), None::<char>);
     let chars: Vec<char> = js.chars().collect();
     for (i, &c) in chars.iter().enumerate() {

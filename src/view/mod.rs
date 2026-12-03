@@ -719,7 +719,7 @@ fn check_scope(parts: &SourceParts) -> Result<(), ViewError> {
     let no = |what: &str| Err(ViewError::Unsupported(what.to_string()));
     for d in &parts.declarations {
         let name = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");
-        if !matches!(name, "state" | "states" | "useState" | "vars" | "props" | "let" | "const" | "computed") {
+        if !matches!(name, "state" | "states" | "useState" | "vars" | "props" | "let" | "const" | "computed" | "asset") {
             return no(&format!("khai báo @{name} (đổi cách đọc biến, vd @computed → get$x())"));
         }
         usestate_pair(d)?; // kiểm cấu trúc sớm; việc đăng ký ký hiệu làm ở `compile_render`
