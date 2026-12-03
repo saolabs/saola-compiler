@@ -1,0 +1,25 @@
+<script setup>
+    let list = [];
+    let zero = 0;
+    let text = '0';
+    let none = null;
+    let big = 5;
+</script>
+<template>
+@if(list)
+<p>list</p>
+@endif
+@if(zero)
+<p>zero</p>
+@endif
+@if(text)
+<p>text</p>
+@endif
+@if(none || big > 3)
+<p>or</p>
+@endif
+@if(!list)
+<p>notlist</p>
+@endif
+<p>{{ list ? 'a' : 'b' }}</p>
+</template>

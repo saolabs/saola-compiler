@@ -60,11 +60,11 @@ fn if_block(e: &mut Emitter, b: &IfBlock, out: &mut String) -> R<()> {
     let base = e.ids.push_reactive("if");
     let id = id_in_scope(e, &base);
     out.push_str(&format!("<!--s:r:{id}-s-->"));
-    for (i, (cond, children)) in b.branches.iter().enumerate() {
+    for (i, (test, children)) in b.branches.iter().enumerate() {
         e.ids.push_case((i + 1) as i64);
-        match (i, cond) {
-            (0, Some(c)) => out.push_str(&format!("{{% if {} %}}", jinja(c)?)),
-            (_, Some(c)) => out.push_str(&format!("{{% elif {} %}}", jinja(c)?)),
+        match (i, test) {
+            (0, Some(c)) => out.push_str(&format!("{{% if {} %}}", cond(c)?)),
+            (_, Some(c)) => out.push_str(&format!("{{% elif {} %}}", cond(c)?)),
             (_, None) => out.push_str("{% else %}"),
         }
         for ch in children {
@@ -225,7 +225,7 @@ fn jinja(e: &Expr) -> R<String> {
         }
         Expr::Logical { op: LogicalOp::And, left, right } => format!("({} and {})", jinja(left)?, jinja(right)?),
         Expr::Logical { op: LogicalOp::Or, left, right } => format!("({} or {})", jinja(left)?, jinja(right)?),
-        Expr::Ternary { cond, then, otherwise } => format!("({} if {} else {})", jinja(then)?, jinja(cond)?, jinja(otherwise)?),
+        Expr::Ternary { cond: c, then, otherwise } => format!("({} if {} else {})", jinja(then)?, cond(c)?, jinja(otherwise)?),
         Expr::Array(items) => format!("[{}]", items.iter().map(jinja).collect::<R<Vec<_>>>()?.join(", ")),
         Expr::Object(entries) => {
             let mut parts = Vec::new();
@@ -248,6 +248,21 @@ fn jinja(e: &Expr) -> R<String> {
             format!("({})", items.join(" ~ "))
         }
         _ => return no("dạng biểu thức này (optional chaining, `??`, arrow, gán, ép kiểu…)"),
+    })
+}
+
+/// Biểu thức ở chỗ cần đúng/sai (`@if`, điều kiện `?:`, vế của `&&`/`||`/`!`): truthiness của JS, không phải của Jinja
+/// (`[]`/`{}` truthy ở JS, falsy ở Jinja). Phép so sánh, `in` và literal bool đã là bool nên giữ nguyên; còn lại bọc `truthy(…)`
+/// — hàm do `saola-kit` đăng ký, hợp đồng: false/null/undefined/0/NaN/'' là sai, mọi thứ khác (kể cả `[]`, `{}`, `'0'`) là đúng.
+fn cond(e: &Expr) -> R<String> {
+    Ok(match e {
+        Expr::Paren(x) => format!("({})", cond(x)?),
+        Expr::Bool(_) => jinja(e)?,
+        Expr::Unary { op: UnaryOp::Not, expr } => format!("(not {})", cond(expr)?),
+        Expr::Binary { op: BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Eq | BinaryOp::LooseEq | BinaryOp::Ne | BinaryOp::LooseNe, .. } => jinja(e)?,
+        Expr::Logical { op: LogicalOp::And, left, right } => format!("({} and {})", cond(left)?, cond(right)?),
+        Expr::Logical { op: LogicalOp::Or, left, right } => format!("({} or {})", cond(left)?, cond(right)?),
+        _ => format!("truthy({})", jinja(e)?),
     })
 }
 

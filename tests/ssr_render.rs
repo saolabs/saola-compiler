@@ -8,6 +8,17 @@ fn render(src: &str, ctx: &str) -> String {
     let tpl = compile_ssr(&parts, Whitespace::Php).expect("SSR hỗ trợ fixture");
     let mut env = minijinja::Environment::new();
     env.set_undefined_behavior(minijinja::UndefinedBehavior::SemiStrict);
+    // hợp đồng `truthy` với saola-kit: truthiness của JS (xem emit_jinja::cond)
+    env.add_function("truthy", |v: minijinja::Value| -> bool {
+        use minijinja::value::ValueKind::*;
+        match v.kind() {
+            Undefined | None => false,
+            Bool => v.is_true(),
+            Number => v.as_i64().map(|n| n != 0).or_else(|| f64::try_from(v.clone()).ok().map(|f| f != 0.0 && !f.is_nan())).unwrap_or(true),
+            String => v.as_str().is_some_and(|s| !s.is_empty()),
+            _ => true,
+        }
+    });
     env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
     env.add_template("t", &tpl).unwrap_or_else(|e| panic!("template không hợp lệ: {e}\n{tpl}"));
     let v: serde_json::Value = serde_json::from_str(ctx).unwrap();
