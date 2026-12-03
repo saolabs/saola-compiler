@@ -831,7 +831,7 @@ mod tests {
     fn structure_errors_are_reported() {
         assert!(matches!(compile("<template>\n@if(a)\n<p>x</p>\n</template>"), Err(ViewError::Structure(_))));
         assert!(matches!(compile("<template>\n@endif\n</template>"), Err(ViewError::Structure(_))));
-        assert!(matches!(compile("<template><p>{{ a == b }}</p></template>"), Err(ViewError::Expr { .. })));
+        assert!(compile("<template><p>{{ a == b }}</p></template>").unwrap().contains("a == b"));
     }
 
     #[test]

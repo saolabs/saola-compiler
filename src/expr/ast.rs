@@ -72,6 +72,10 @@ pub enum BinaryOp {
     Eq,
     /// `!==`
     Ne,
+    /// `==` viết ở nguồn Saola (không phải Jinja): giữ nguyên làm so sánh lỏng của JS, đúng ý tác giả
+    LooseEq,
+    /// `!=` (xem `LooseEq`)
+    LooseNe,
     /// Jinja `a ~ b` (nối chuỗi)
     Concat,
     /// Jinja `a // b` (chia lấy phần nguyên, làm tròn xuống)

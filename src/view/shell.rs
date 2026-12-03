@@ -623,10 +623,12 @@ pub fn compose(names: &FileNames, decls: &[Decl], meta: &ViewMeta, script: &Scri
 
     let mut out = TEMPLATE.to_string();
     let namespace = {
-        let mut parts: Vec<&str> = names.view_path.split('.').collect();
+        // đường dẫn view chuẩn mới ngăn bằng `/` (`web/home/index`); dạng chấm cũ (`admin.pages.users`) vẫn nhận
+        let sep = if names.view_path.contains('/') { '/' } else { '.' };
+        let mut parts: Vec<&str> = names.view_path.split(sep).collect();
         if parts.len() > 1 {
             parts.pop();
-            format!("{}.", parts.join("."))
+            format!("{}{sep}", parts.join(&sep.to_string()))
         } else {
             String::new()
         }

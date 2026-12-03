@@ -353,7 +353,9 @@ fn derive_name(path: &str) -> Option<String> {
     let lits: Vec<_> = crate::rx!(r#"(?-u)['"]([^'"]+)['"]"#).captures_iter(path.as_bytes()).collect();
     if let Some(last) = lits.last() {
         let s = String::from_utf8_lossy(last.get(1).unwrap().as_bytes()).into_owned();
-        let name = s.rsplit('.').next().unwrap_or("").to_string();
+        // chuẩn đường dẫn mới: `home/parts/mapcard` (hoặc kèm đuôi `.sao`); dạng chấm cũ `home.parts.mapcard` vẫn nhận
+        let s = s.strip_suffix(".sao").unwrap_or(&s);
+        let name = s.rsplit(['/', '.']).next().unwrap_or("").to_string();
         return (!name.is_empty()).then_some(name);
     }
     if let Some(m) = crate::rx!(r"(?-u)\A\$_*([a-zA-Z][a-zA-Z0-9_]*?)_*\z").captures(path.as_bytes()) {
@@ -376,6 +378,13 @@ mod tests {
         let i = imports(&["@import(__module__ + 'home.parts.mapcard')", "@import(__component__ + 'x.y' as zed)", "@import({ a: 'p.a', 'b': q })"]);
         let tags: Vec<_> = i.0.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(tags, ["mapcard", "zed", "a", "b"]);
+    }
+
+    #[test]
+    fn tag_names_from_slash_and_dot_paths() {
+        let i = imports(&["@import(__module__ + 'home/parts/mapcard')", "@import(__component__ + 'ui/code-block.sao')", "@import(__module__ + 'a.b.old')"]);
+        let tags: Vec<_> = i.0.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(tags, ["mapcard", "code-block", "old"]);
     }
 
     #[test]

@@ -1,0 +1,9 @@
+@states({ weekday: 1, kind: 'a' })
+
+<template>
+    <select>
+        <option value="1" selected="{{ weekday == 1 }}">one</option>
+        <option value="2" @selected(kind != 'a')>two</option>
+    </select>
+    @if(weekday == '1')<p>loose</p>@endif
+</template>

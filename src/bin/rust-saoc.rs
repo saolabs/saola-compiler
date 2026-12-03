@@ -905,7 +905,7 @@ fn composed_policy(rust: &str, php: &str) -> bool {
                 // `let x = {};` (giá trị đầu đúng bằng `{}`) PHP giữ nguyên; `{}` lồng trong biểu thức mới bị đổi thành `[]`
                 let pure_empty = t.starts_with("let ") && t.ends_with(" = {};");
                 if replace && !pure_empty && l != "        });" {
-                    empty_obj_to_array(&l.replace("parentElement, {}", "\u{1}CFG\u{1}")).replace("\u{1}CFG\u{1}", "parentElement, {}")
+                    empty_obj_to_array(&l.replace("parentElement, {}", "\u{1}CFG\u{1}").replace("=> ({})", "\u{1}INC\u{1}").replace("this.superViewPath, {})", "\u{1}SUP\u{1}")).replace("\u{1}CFG\u{1}", "parentElement, {}").replace("\u{1}INC\u{1}", "=> ({})").replace("\u{1}SUP\u{1}", "this.superViewPath, {})")
                 } else {
                     l.to_string()
                 }

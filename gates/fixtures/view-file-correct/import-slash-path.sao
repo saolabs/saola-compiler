@@ -1,0 +1,8 @@
+@import(__module__ + 'home/parts/mapcard')
+@import(__component__ + 'ui/code-block.sao')
+
+<template>
+    <mapcard title="a" />
+    <code-block lang="sao"><p>x</p></code-block>
+    @include(__module__ + 'home/parts/other', { n: 1 })
+</template>

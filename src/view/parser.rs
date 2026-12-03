@@ -113,7 +113,7 @@ fn parse_view_inner(template: &str) -> R<View> {
     // PHP cắt rìa trước, gỡ `@pageStart/@pageEnd` sau: khoảng trắng đứng trước/sau chúng còn lại trong cây.
     let stripped = strip_multiline_comments(lowered.as_deref().unwrap_or(template));
     let edge = stripped.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
-    let joined = split_inline_directives(&join_multiline_open_tags(&remove_page_directives(edge)));
+    let joined = split_inline_directives(&join_multiline_open_tags(&remove_page_directives(&join_multiline_directives(edge))));
     let template = joined.as_str();
     let all_lines: Vec<&str> = template.split('\n').collect();
     for (idx, line) in all_lines.iter().copied().enumerate() {
@@ -1302,6 +1302,74 @@ fn wrapper_count(a: &Attrs) -> usize {
 /// Phần tử có thể được nối tiếp bởi `#elseif`/`#else`: chỉ `#if`/`#elseif` đứng một mình (không có vòng lặp bọc ngoài).
 fn chainable(a: &Attrs) -> bool {
     a.each.is_none() && matches!(a.branch, Some(Branch::If(_) | Branch::ElseIf(_)))
+}
+
+/// Directive có ngoặc trải nhiều dòng (`@include(đường_dẫn, {` … `})`): ghép thành MỘT dòng (xuống dòng đổi thành dấu cách) để bộ xử lý theo dòng nhìn thấy trọn lệnh.
+/// Lệnh không để lại chữ nào ngoài thụt lề, nên số dòng bị gộp không ảnh hưởng đầu ra.
+/// `(` ở `open` có `)` khớp trong `t` không (bỏ qua chữ trong nháy).
+fn parens_balanced(t: &str, open: usize) -> bool {
+    let (mut depth, mut quote) = (0i32, None::<u8>);
+    let b = t.as_bytes();
+    let mut i = open;
+    while i < b.len() {
+        let c = b[i];
+        match quote {
+            Some(q) => {
+                if c == b'\\' {
+                    i += 1;
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                b'\'' | b'"' | b'`' => quote = Some(c),
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return true;
+                    }
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    false
+}
+
+fn join_multiline_directives(t: &str) -> String {
+    let head = rx!(r"(?-u)\A\s*@[a-zA-Z]+\s*\(");
+    let lines: Vec<&str> = t.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some(m) = head.find(line.as_bytes()) {
+            let open = m.end() - 1;
+            if !parens_balanced(line, open) {
+                // gom thêm dòng cho tới khi ngoặc cân (tối đa 200 dòng để không nuốt cả tệp khi nguồn thiếu ngoặc)
+                let mut joined = line.to_string();
+                let mut j = i + 1;
+                while j < lines.len() && j <= i + 200 {
+                    joined.push(' ');
+                    joined.push_str(lines[j].trim());
+                    j += 1;
+                    if parens_balanced(&joined, open) {
+                        break;
+                    }
+                }
+                if parens_balanced(&joined, open) {
+                    out.push(joined);
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+        i += 1;
+    }
+    out.join("\n")
 }
 
 /// Ghép các dòng của một thẻ MỞ thành một dòng (port `Html::joinMultilineOpenTags`): chỉ đổi `\n` NẰM TRONG thẻ mở (ngoài nháy) thành dấu cách.

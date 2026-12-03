@@ -324,7 +324,6 @@ impl<'a> Parser<'a> {
             let bad = |kind, msg: &str| ParseError { kind, pos: at.pos, message: msg.to_string() };
             match op {
                 "is" => return Err(bad(ParseErrorKind::Keyword, "test `is` của Jinja (lát J3)")),
-                "==" | "!=" if !self.jinja => return Err(bad(ParseErrorKind::LooseEq, "dùng === / !==")),
                 "**" if !self.jinja => return Err(bad(ParseErrorKind::Exponent, "toán tử **")),
                 "&" | "^" => return Err(bad(ParseErrorKind::Bitwise, "toán tử bit")),
                 "|" => return Err(bad(ParseErrorKind::Pipe, "filter `|` không thuộc cú pháp Saola")),
@@ -349,6 +348,8 @@ impl<'a> Parser<'a> {
                 "**" => Expr::Binary { op: BinaryOp::Pow, left: Box::new(left), right: Box::new(right) },
                 "in" => Expr::Binary { op: BinaryOp::In, left: Box::new(left), right: Box::new(right) },
                 "not in" => Expr::Binary { op: BinaryOp::NotIn, left: Box::new(left), right: Box::new(right) },
+                "==" if !self.jinja => Expr::Binary { op: BinaryOp::LooseEq, left: Box::new(left), right: Box::new(right) },
+                "!=" if !self.jinja => Expr::Binary { op: BinaryOp::LooseNe, left: Box::new(left), right: Box::new(right) },
                 "==" => Expr::Binary { op: BinaryOp::Eq, left: Box::new(left), right: Box::new(right) },
                 "!=" => Expr::Binary { op: BinaryOp::Ne, left: Box::new(left), right: Box::new(right) },
                 "??" => Expr::Logical { op: LogicalOp::Nullish, left: Box::new(left), right: Box::new(right) },

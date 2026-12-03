@@ -68,7 +68,7 @@ mod tests {
         // `not` lỏng hơn so sánh: `not a == b` là `not (a == b)`
         assert_eq!(jr("not a == b"), "!(a === b)");
         // ngoài phương ngữ Jinja các dạng này vẫn bị từ chối
-        for bad in ["a == b", "a and b", "a ~ b", "a // b", "a if c else b", "none"] {
+        for bad in ["a and b", "a ~ b", "a // b", "a if c else b", "none"] {
             let r = parse_expr(bad);
             assert!(r.is_err() || bad == "none", "{bad} phải bị từ chối ngoài Jinja");
         }
@@ -80,7 +80,7 @@ mod tests {
             let _g = jinja_dialect(true);
             assert!(parse_expr("a == b").is_ok());
         }
-        assert!(parse_expr("a == b").is_err());
+        assert_eq!(print(&parse_expr("a == b").unwrap()), "a == b"); // ngoài Jinja: so sánh lỏng giữ nguyên
     }
 
     #[test]
@@ -127,7 +127,8 @@ mod tests {
         assert_eq!(kind("a = 1"), ParseErrorKind::Assign);
         assert_eq!(kind("[...a]"), ParseErrorKind::Spread);
         assert_eq!(kind("typeof a"), ParseErrorKind::Keyword);
-        assert_eq!(kind("a == b"), ParseErrorKind::LooseEq);
+        assert_eq!(parse_expr("a == b").unwrap(), parse_expr("a == b").unwrap());
+        assert_eq!(print(&parse_expr("a == b && c != d").unwrap()), "a == b && c != d");
         assert_eq!(kind("$a"), ParseErrorKind::PhpVar);
         assert_eq!(kind("'a' . b"), ParseErrorKind::PhpConcat);
         assert_eq!(kind("a++"), ParseErrorKind::Update);

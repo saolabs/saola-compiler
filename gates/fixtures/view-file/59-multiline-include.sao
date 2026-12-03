@@ -1,0 +1,10 @@
+@states({ tab: 'store' })
+
+<template>
+    @include(__base__ + 'components.topbar', {
+        n: 1,
+        title: tab == 'store' ? 'Store' : 'Other',
+        tools: true,
+    })
+    <p>after</p>
+</template>
