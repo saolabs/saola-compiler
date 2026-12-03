@@ -645,7 +645,7 @@ pub fn compose(names: &FileNames, decls: &[Decl], meta: &ViewMeta, script: &Scri
 
     let mut out = TEMPLATE.to_string();
     let namespace = {
-        // đường dẫn view chuẩn mới ngăn bằng `/` (`web/home/index`); dạng chấm cũ (`admin.pages.users`) vẫn nhận
+        // đường dẫn view chuẩn là dấu chấm (`admin.pages.users`, như laravel-rust); dạng `/` (`web/home/index`) vẫn nhận để tương thích
         let sep = if names.view_path.contains('/') { '/' } else { '.' };
         let mut parts: Vec<&str> = names.view_path.split(sep).collect();
         if parts.len() > 1 {
