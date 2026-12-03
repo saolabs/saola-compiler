@@ -51,6 +51,26 @@ pub struct FileNames<'a> {
     pub view_path: &'a str,
     pub component: &'a str,
     pub factory: &'a str,
+    pub format: ViewFormat,
+}
+
+/// Dạng JS của view (`CompileOptions::$viewFormat` của PHP). `Descriptor`: object thuần, không import runtime, không `extends`;
+/// runtime của client dựng View và truyền App lúc chạy (docs/EXTENSION_ARCHITECTURE §6.8). Thân `setup` y hệt dạng `Class`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewFormat {
+    #[default]
+    Class,
+    Descriptor,
+}
+
+impl ViewFormat {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "class" => Some(Self::Class),
+            "descriptor" => Some(Self::Descriptor),
+            _ => None,
+        }
+    }
 }
 
 const TEMPLATE: &str = r#"import { View, ViewController, app, Application } from '@saolabs/client';
@@ -124,6 +144,63 @@ export function [FACTORY_FUNCTION_NAME](__data__ = {}, systemData = {}):[TYPE:[C
     return new [COMPONENT_NAME]View(__data__, systemData);
 }
 export default [FACTORY_FUNCTION_NAME];"#;
+
+/// Port của `resources/templates/view.descriptor.js` (PHP). Giữ đồng bộ từng ký tự: cổng `gates/file.sh` so với PHP.
+const TEMPLATE_DESCRIPTOR: &str = r#"[COMPONENT_IMPORTS]
+
+const __VIEW_PATH__ = 'admin.pages.users';
+const __VIEW_NAMESPACE__ = 'admin.pages.';
+const __VIEW_TYPE__ = 'view';
+const __VIEW_CONFIG__ = {
+    [VIEW_CONFIG_PLACEHOLDER]
+};
+
+[COMPONENT_PROPS_INTERFACE]
+
+// View mô tả: không import runtime, không kế thừa class. Runtime (client có ViewDescriptor) dựng
+// View/ViewController rồi gọi `setup` với this = View, truyền App lúc chạy. Mọi state phải nằm TRONG setup
+// (mỗi instance một bản); chỉ hằng bên dưới được dùng chung giữa các instance.
+export default {
+    path: __VIEW_PATH__,
+    type: __VIEW_TYPE__,
+    config: __VIEW_CONFIG__,
+    setup(__ctx:[TYPE:any]) {
+        const {App, view: $view, data: __data__ = {}, systemData = {}} = __ctx;
+        const $app = App;
+        const $controller = $view.__ctrl__;
+        const __STATE__ = $controller.states;
+        const {__base__, __layout__, __page__, __component__, __template__, __module__, __context__, __partial__, __system__, __env = {}, __helper = {}, __site = {}} = systemData;
+        const __VIEW_ID__ = __data__.__SSR_VIEW_ID__ || App.View.generateViewId();
+
+        const useState = (value:[TYPE:any]) => {
+            return __STATE__.__useState(value);
+        };
+        const updateRealState = (state:[TYPE:any]) => {
+            __STATE__.__.updateRealState(state);
+        };
+
+        const lockUpdateRealState = () => {
+            __STATE__.__.lockUpdateRealState();
+        };
+        const updateStateByKey = (key:[TYPE:string], state:[TYPE:any]) => {
+            __STATE__.__.updateStateByKey(key, state);
+        };
+
+
+[COMPONENT_DECLARE_VARIABLES_AND_STATES]
+
+[COMPONENT_SCRIPT_CONTENTS]
+
+        $controller.setUserDefinedConfig({
+[USER_DEFINED_PROPERTIES_PLACEHOLDER]
+        });
+
+        $controller.setup({
+[VIEW_SETUP_CONFIG_PLACEHOLDER]
+        });
+
+    },
+};"#;
 
 /// Mọi lệnh khai báo, theo thứ tự nguồn: `@vars/@props` (dữ liệu), `@state/@states` (state), `@computed`.
 /// `lower`: dịch một biểu thức nguồn thành JS (đã hạ xuống như `render()`); literal giữ nguyên chữ của tác giả.
@@ -672,7 +749,11 @@ pub fn compose(names: &FileNames, decls: &[Decl], meta: &ViewMeta, script: &Scri
     );
     let setup = format!("{},\n            render: function () {{\n{render}\n            }}", reindent_base(&format!("{head}{}", meta.prerender), 8, 12));
 
-    let mut out = TEMPLATE.to_string();
+    let mut out = match names.format {
+        ViewFormat::Class => TEMPLATE,
+        ViewFormat::Descriptor => TEMPLATE_DESCRIPTOR,
+    }
+    .to_string();
     let namespace = {
         // đường dẫn view chuẩn là dấu chấm (`admin.pages.users`, như laravel-rust); dạng `/` (`web/home/index`) vẫn nhận để tương thích
         let sep = if names.view_path.contains('/') { '/' } else { '.' };
@@ -748,4 +829,26 @@ pub fn state_junk_words(declarations: &[String]) -> Vec<String> {
         out.push("setState".into());
     }
     out
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    #[test]
+    fn view_format_parse_va_mac_dinh() {
+        assert_eq!(ViewFormat::default(), ViewFormat::Class);
+        assert_eq!(ViewFormat::parse("Descriptor"), Some(ViewFormat::Descriptor));
+        assert_eq!(ViewFormat::parse("class"), Some(ViewFormat::Class));
+        assert_eq!(ViewFormat::parse("abc"), None);
+    }
+
+    #[test]
+    fn mau_descriptor_khong_import_va_khong_extends() {
+        assert!(!TEMPLATE_DESCRIPTOR.lines().any(|l| l.starts_with("import ")));
+        assert!(!TEMPLATE_DESCRIPTOR.contains("extends"));
+        assert!(!TEMPLATE_DESCRIPTOR.contains("@saolabs/client"));
+        assert!(TEMPLATE_DESCRIPTOR.contains("export default {"));
+        assert!(TEMPLATE.contains("extends ViewController")); // dạng cũ không đổi
+    }
 }

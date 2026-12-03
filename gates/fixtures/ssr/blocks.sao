@@ -1,6 +1,8 @@
 <script setup>
-    let show = true;
-    let rows = [];
+    @props({
+        show: true,
+        rows: []
+    })
 </script>
 <template>
 <ul>

@@ -28,6 +28,13 @@ check() { # $1 tệp, $2 = fixture|real
   fi
 }
 for f in "$HERE"/fixtures/view-file/*.sao; do [ -e "$f" ] && check "$f" fixture; done
+for f in "$HERE"/fixtures/view-file/*.sao; do # dạng descriptor (không import runtime, không extends): từng byte so với PHP `viewFormat: descriptor`
+  [ -e "$f" ] || continue
+  out="$("$BIN" view-file "$f" --view-format=descriptor 2>&1)"; rc=$?
+  if [ "$rc" = "3" ]; then echo "❌ view-file descriptor: fixture $(basename "$f") không được hỗ trợ: $out"; bad=$((bad+1)); continue; fi
+  printf '%s' "$out" > "$tmp.rs"; php "$HERE/../tools/php_file_js.php" "$ROOT" "$f" descriptor > "$tmp.php" 2>/dev/null
+  if cmp -s "$tmp.rs" "$tmp.php" && ! grep -Eq "extends (View|ViewController)\b|from '@saolabs/client'" "$tmp.rs"; then ok=$((ok+1)); else echo "❌ view-file descriptor: $(basename "$f") lệch PHP hoặc còn import runtime/extends View"; bad=$((bad+1)); fi
+done
 for f in "$HERE"/fixtures/view-file-correct/*.sao; do # đầu ra ĐÚNG mà PHP không sinh được: so với golden của Rust
   [ -e "$f" ] || continue
   if cmp -s <("$BIN" view-file "$f" 2>&1) "${f%.sao}.expected.js"; then ok=$((ok+1)); else echo "❌ view-file: $(basename "$f") lệch golden đúng-ngữ-nghĩa"; bad=$((bad+1)); fi

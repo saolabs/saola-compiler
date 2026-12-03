@@ -14,7 +14,15 @@ fn main() {
         [cmd, file, rest @ ..] if cmd == "view-html" => view_render(file, rest, true),
         [cmd, file] if cmd == "view-script" => view_script(file),
         [cmd, file] if cmd == "view-meta" => view_meta(file),
-        [cmd, file] if cmd == "view-file" => view_file(file),
+        [cmd, file] if cmd == "view-file" => view_file(file, saola_compiler::view::ViewFormat::Class),
+        // `view-file <tệp.sao> --view-format=class|descriptor`
+        [cmd, file, flag] if cmd == "view-file" => match flag.strip_prefix("--view-format=").and_then(saola_compiler::view::ViewFormat::parse) {
+            Some(format) => view_file(file, format),
+            None => {
+                eprintln!("--view-format phải là class hoặc descriptor");
+                std::process::exit(2);
+            }
+        },
         [cmd, file] if cmd == "view-ssr" => view_ssr(file),
         [cmd, file] if cmd == "handler-diff" => handler_diff(file),
         [cmd] if cmd == "normalize-js" => {
@@ -1174,12 +1182,12 @@ fn view_meta(file: &str) {
 }
 
 /// Tệp JS đầy đủ của view (cùng tuỳ chọn với `tools/php_file_js.php`: đường dẫn `parity.view`, hàm `View`/`ViewFactory`).
-fn view_file(file: &str) {
+fn view_file(file: &str, format: saola_compiler::view::ViewFormat) {
     use saola_compiler::source::SourceSplitter;
     use saola_compiler::view::{compile_file, FileNames, Whitespace};
     let text = std::fs::read_to_string(file).expect("đọc được tệp");
     let parts = SourceSplitter::default().split(&text).expect("tách được");
-    let names = FileNames { view_path: "parity.view", component: "View", factory: "ViewFactory" };
+    let names = FileNames { view_path: "parity.view", component: "View", factory: "ViewFactory", format };
     match compile_file(&parts, "static/saola/web/assets/", Whitespace::Php, true, &names) {
         Ok(js) => print!("{js}"),
         Err(e) => {

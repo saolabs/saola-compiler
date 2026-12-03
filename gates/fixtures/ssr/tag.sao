@@ -1,6 +1,8 @@
 @import(__component__ + 'card')
 <script setup>
-    let t = 'T';
+    @props({
+        t: 'T'
+    })
 </script>
 <template>
 <card title="Hi" :count="3">

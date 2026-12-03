@@ -137,7 +137,7 @@ fn concat_path(e: &Expr) -> Expr {
 }
 
 /// Dòng khai báo đầu template: `@vars/@props` nhận từ dữ liệu (mặc định chỉ khi vắng), state/`let`/`const`/computed theo thứ tự nguồn
-/// (state cũng nhận giá trị từ dữ liệu nếu có, như `commitConstructorData` của JS).
+/// (state KHÔNG nhận từ dữ liệu: JS khởi tạo nó bằng literal đã khai, `commitConstructorData` → `update$n(0)`; cổng hydrate đã bắt lỗi này).
 pub fn prelude(decls: &[super::shell::Decl], lower: &dyn Fn(&str) -> R<String>) -> R<String> {
     use super::shell::Decl;
     let mut out = String::new();
@@ -152,7 +152,7 @@ pub fn prelude(decls: &[super::shell::Decl], lower: &dyn Fn(&str) -> R<String>) 
             }
             Decl::State(states) => {
                 for st in states {
-                    out.push_str(&format!("{{% set {0} = {0} | default({1}) %}}", st.name, st.initial));
+                    out.push_str(&format!("{{% set {} = {} %}}", st.name, st.initial));
                 }
             }
             Decl::Computed(cs) => {
@@ -283,6 +283,7 @@ pub(super) fn jinja(e: &Expr) -> R<String> {
         Expr::Bool(b) => if *b { "true" } else { "false" }.into(),
         Expr::Num(n) => n.clone(),
         Expr::Str(s) => quote(s),
+        Expr::Ident(n) if matches!(n.as_str(), "none" | "None" | "true" | "false" | "True" | "False" | "loop") => return no(&format!("biến tên `{n}` (từ khoá của Jinja)")),
         Expr::Ident(n) => n.clone(),
         Expr::Member { obj, name, optional: false } => format!("{}.{name}", jinja(obj)?),
         Expr::Index { obj, key, optional: false } => format!("{}[{}]", jinja(obj)?, jinja(key)?),

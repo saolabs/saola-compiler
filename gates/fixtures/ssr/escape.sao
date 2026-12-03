@@ -1,7 +1,9 @@
 <script setup>
-    let title = '';
-    let html = '';
-    let missing = null;
+    @props({
+        title: '',
+        html: '',
+        missing: null
+    })
 </script>
 <template>
 <h1>{{ title }}</h1>

@@ -1,6 +1,8 @@
 <script setup>
-    let t = 'T';
-    let rows = [];
+    @props({
+        t: 'T',
+        rows: []
+    })
 </script>
 <template>
 <main>

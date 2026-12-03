@@ -1,9 +1,11 @@
 <script setup>
-    let list = [];
-    let zero = 0;
-    let text = '0';
-    let none = null;
-    let big = 5;
+    @props({
+        list: [],
+        zero: 0,
+        text: '0',
+        nothing: null,
+        big: 5
+    })
 </script>
 <template>
 @if(list)
@@ -15,7 +17,7 @@
 @if(text)
 <p>text</p>
 @endif
-@if(none || big > 3)
+@if(nothing || big > 3)
 <p>or</p>
 @endif
 @if(!list)

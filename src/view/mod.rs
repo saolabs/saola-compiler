@@ -30,7 +30,7 @@ pub use css::CssFacts;
 pub use html::to_html;
 pub use emit_js::{extends_lines, layout_expr, prerender_static_body, render_body, render_body_with};
 pub use script::{parse_scripts, ScriptData, ScriptFragments};
-pub use shell::{Decl, FileNames, VarDecl};
+pub use shell::{Decl, FileNames, VarDecl, ViewFormat};
 use shell::state_junk_words;
 pub use parser::{parse_view, ViewError};
 
