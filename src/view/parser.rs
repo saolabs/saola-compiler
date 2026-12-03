@@ -35,7 +35,7 @@ enum Frame {
     If(Vec<(Option<Expr>, Vec<Node>)>),
     /// `@switch(biểu_thức)`: các nhánh `@case`/`@default`; chữ trước `@case` đầu tiên bị bỏ
     Switch(Expr, Vec<(Option<Expr>, Vec<Node>)>),
-    Foreach { source: Expr, item: String, key: Option<Expr>, children: Vec<Node> },
+    Foreach { source: Expr, item: String, key: Option<Expr>, children: Vec<Node>, count: Option<CountLoop> },
     Block { name: String, children: Vec<Node>, src: String },
     LongSection { name: String, children: Vec<Node>, src: String },
     /// `@importInclude(…) … @endImportInclude`: thẻ component có nội dung
@@ -281,7 +281,7 @@ impl P {
                 inc.children = children;
                 self.push_node(Node::Include(inc))
             }
-            Some(Frame::Foreach { source, item, key, children }) => self.push_node(Node::Foreach(Foreach { source, item, key, children })),
+            Some(Frame::Foreach { source, item, key, children, count }) => self.push_node(Node::Foreach(Foreach { source, item, key, children, count })),
             Some(Frame::Block { name, children, src }) => {
                 let registered = !self.inline_close && legacy_registers(&src);
                 self.push_node(Node::Block { name, children, src, registered })
@@ -426,7 +426,22 @@ impl P {
             if head.key.is_some() {
                 return Err(ViewError::Unsupported("@foreach với khoá `as k => v`".into()));
             }
-            self.stack.push(Frame::Foreach { source: head.source, item: head.item, key: None, children: Vec::new() });
+            self.stack.push(Frame::Foreach { source: head.source, item: head.item, key: None, children: Vec::new(), count: None });
+        } else if rx!(r"(?-u)\A@for\s*\(").is_match(b) {
+            let inner = arg("@for")?;
+            let (var, count) = parse_count_loop(&inner)?;
+            self.stack.push(Frame::Foreach { source: Expr::Null, item: var, key: None, children: Vec::new(), count: Some(count) });
+        } else if rx!(r"(?-u)\A@endfor\b").is_match(b) {
+            while !matches!(self.stack.last(), Some(Frame::Foreach { .. }) | None) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
+                    return Err(ViewError::Structure("@endfor không khớp @for".into()));
+                }
+                self.pop_frame();
+            }
+            if !matches!(self.stack.last(), Some(Frame::Foreach { count: Some(_), .. })) {
+                return Err(ViewError::Structure("@endfor ngoài @for".into()));
+            }
+            self.pop_frame();
         } else if rx!(r"(?-u)\A@endforeach\b").is_match(b) {
             // đóng các phần tử mở dở trong thân, rồi chính vòng lặp
             while !matches!(self.stack.last(), Some(Frame::Foreach { .. }) | None) {
@@ -629,7 +644,7 @@ impl P {
                         self.add_text("\n");
                     }
                     if let Some((source, item, key)) = &attrs.each {
-                        self.stack.push(Frame::Foreach { source: source.clone(), item: item.clone(), key: key.clone(), children: Vec::new() });
+                        self.stack.push(Frame::Foreach { source: source.clone(), item: item.clone(), key: key.clone(), children: Vec::new(), count: attrs.count.clone() });
                     }
                     if let Some(Branch::If(c)) = &attrs.branch {
                         self.stack.push(Frame::If(vec![(Some(c.clone()), Vec::new())]));
@@ -820,6 +835,8 @@ struct Attrs {
     preserve: bool,    inline: bool,
     /// `#foreach="nguồn as phần_tử"` (+ `#key`) trên thẻ: bọc CHÍNH phần tử trong một vòng lặp.
     each: Option<(Expr, String, Option<Expr>)>,
+    /// `#for="i = a; i < b; i++"`: `each` mang tên biến đếm và nguồn rỗng.
+    count: Option<CountLoop>,
     /// `#if`/`#elseif`/`#else` trên thẻ.
     branch: Option<Branch>,
     /// `#switch="biểu_thức"` trên thẻ cha; `#case="giá_trị"` / `#default` trên thẻ con (`Some(None)` là default).
@@ -920,7 +937,7 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
     } else {
         attrs
     };
-    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], class_items: vec![], attrs: vec![], props: vec![], events: vec![], bind: None, preserve: false, inline: false, each: None, branch: None, switch: None, case: None };
+    let mut out = Attrs { classes: vec![], dynamic_classes: vec![], class_items: vec![], attrs: vec![], props: vec![], events: vec![], bind: None, preserve: false, inline: false, each: None, count: None, branch: None, switch: None, case: None };
     let mut each_key: Option<Expr> = None;
     let b = attrs.as_bytes();
     let mut i = 0;
@@ -1012,7 +1029,7 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
             continue;
         }
         // `#preserve` / `#inline`: chỉ dẫn cho bộ chuẩn hoá khoảng trắng, không sinh ra thuộc tính
-        if b[i] == b'#' && matches!(attrs[i..].split(|c: char| c == '=' || c.is_whitespace()).next(), Some("#foreach" | "#key" | "#if" | "#elseif" | "#else" | "#switch" | "#case" | "#default")) {
+        if b[i] == b'#' && matches!(attrs[i..].split(|c: char| c == '=' || c.is_whitespace()).next(), Some("#foreach" | "#for" | "#key" | "#if" | "#elseif" | "#else" | "#switch" | "#case" | "#default")) {
             let name_end = attrs[i..].find(|c: char| c == '=' || c.is_whitespace()).map_or(attrs.len(), |e| i + e);
             let name = &attrs[i..name_end];
             let rest = attrs[name_end..].trim_start();
@@ -1056,6 +1073,14 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
                         return Err(ViewError::Unsupported("#foreach với khoá `as k => v`".into()));
                     }
                     out.each = Some((head.source, head.item, None));
+                }
+                "#for" => {
+                    if out.each.is_some() {
+                        return Err(ViewError::Structure(format!("<{tag}> mang hai `#foreach`/`#for`")));
+                    }
+                    let (var, count) = parse_count_loop(&value)?;
+                    out.each = Some((Expr::Null, var, None));
+                    out.count = Some(count);
                 }
                 "#key" => {
                     if each_key.is_some() {
@@ -1161,6 +1186,28 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
 /// Bộ xử lý template cũ của PHP (`SectionHandlers`, theo dòng, dùng một ngăn xếp) chỉ ghi nhận block/section vào cấu hình `sections`
 /// khi ngăn xếp sạch lúc gặp `@endblock`/`@endsection`. Thuộc tính `#if/#elseif/#else/#foreach/#for/#while/#key` (được nó đổi thành lệnh nội dòng không bao giờ đóng), nên khối chứa chúng bị bỏ khỏi cấu hình (nhưng vẫn được phát
 /// trong `render()`). Quy tắc suy ra từ đầu ra thật của PHP (cổng `view-meta` kiểm lại).
+/// `i = a; i < b; i++` (chỉ đếm lên với `<`/`<=`: PHP luôn phát `i++`, nên `>`/`>=` là vòng lặp vô hạn)
+fn parse_count_loop(src: &str) -> R<(String, CountLoop)> {
+    let bad = || ViewError::Unsupported(format!("vòng `@for`/`#for` ngoài dạng `i = a; i < b; i++`: `{}`", src.trim()));
+    let parts: Vec<&str> = src.split(';').collect();
+    if parts.len() != 3 {
+        return Err(bad());
+    }
+    let (init, cond, step) = (parts[0].trim(), parts[1].trim(), parts[2].trim());
+    let (name, start) = init.split_once('=').ok_or_else(bad)?;
+    let name = name.trim();
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') || name.as_bytes()[0].is_ascii_digit() {
+        return Err(bad());
+    }
+    let after = cond.strip_prefix(name).ok_or_else(bad)?.trim_start();
+    let (op, end) = if let Some(r) = after.strip_prefix("<=") { ("<=", r) } else if let Some(r) = after.strip_prefix('<') { ("<", r) } else { return Err(bad()) };
+    if step.replace(' ', "") != format!("{name}++") {
+        return Err(bad());
+    }
+    let ex = |s: &str| parse_expr(php::trim(s)).map_err(|error| ViewError::Expr { source: s.to_string(), error });
+    Ok((name.to_string(), CountLoop { start: ex(start)?, op: op.to_string(), end: ex(end)? }))
+}
+
 fn legacy_registers(src: &str) -> bool {
     let hash_attr = rx!(r#"(?-u)<[a-zA-Z][\w:-]*(?:[^<>"']|"[^"]*"|'[^']*')*?\s#(?:if|elseif|else|foreach|for|while|key|switch|case|default)\b"#);
     // và dòng BẮT ĐẦU bằng lệnh khối mà đóng luôn trên dòng đó (`@if(a)<i>y</i>@endif`, `@else<s>n</s>@endif`, `@foreach(…)@key(k)<li>…</li>@endforeach`):

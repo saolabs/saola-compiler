@@ -15,6 +15,8 @@ type R<T> = Result<T, ViewError>;
 pub(super) struct Emitter<'a> {
     /// Khoá của từng vòng lặp đang mở (`__loopIdentity` hoặc biểu thức `@key`): mọi id trong vòng lặp có hậu tố `-${khoá}`.
     loop_scopes: Vec<String>,
+    /// Biến đếm của `@for` đang mở: PHP coi chúng là khoá phản ứng của mọi biểu thức trong thân.
+    count_vars: HashSet<String>,
     /// `true` = hành vi cũ của PHP: tham số descriptor là chuỗi truy cập (`items[0]`, `row.id`) được đưa vào dưới dạng GIÁ TRỊ lúc gắn.
     /// `false` (mặc định, quyết định 02/12): bọc hàm để tính LÚC BẤM. Cờ này chỉ để đo độ khớp với PHP.
     pub(super) legacy_access_params: bool,
@@ -54,7 +56,7 @@ pub fn prerender_static_body(view: &View, symbols: &SymbolTable, asset_prefix: &
 /// `pre`: tên section bị `render()` loại (khi `only_pre = false`) hoặc là thứ duy nhất được phát (khi `only_pre = true`). `raw`: không thụt lề.
 #[allow(clippy::too_many_arguments)]
 fn render_inner(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, legacy_access_params: bool, user_methods: HashSet<String>, pre: &HashSet<String>, only_pre: bool, raw: bool, scope_class: &str) -> R<String> {
-    let mut e = Emitter { loop_scopes: vec![], legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: user_methods, scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
+    let mut e = Emitter { loop_scopes: vec![], count_vars: HashSet::new(), legacy_access_params, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: user_methods, scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
     let mut body: Vec<String> = Vec::new();
     if let Some(ext) = &view.extends {
         // View kế thừa layout: chỉ `@block/@section` ở gốc được phát (theo thứ tự nguồn); mọi thứ khác ở gốc bị bỏ, như PHP.
@@ -116,7 +118,7 @@ pub fn layout_expr(layout: &Layout) -> String {
 
 /// Hai dòng `this.superViewPath = …; return this.extendView(…)` của view kế thừa (thân `prerender()` khi trang `@await` không có section tĩnh).
 pub fn extends_lines(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, scope_class: &str) -> Option<[String; 2]> {
-    let e = Emitter { loop_scopes: vec![], legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
+    let e = Emitter { loop_scopes: vec![], count_vars: HashSet::new(), legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
     view.extends.as_ref().map(|x| e.extends_lines(x))
 }
 
@@ -321,7 +323,55 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// `@for(i = a; i < b; i++)`: `this.__for("increment", a, b, …)` quanh vòng `for` thật; biến đếm vào khoá của mọi echo trong thân.
+    fn count_block(&mut self, f: &Foreach, c: &CountLoop, indent: &str) -> R<String> {
+        let base = self.ids.push_reactive("for");
+        let mut keys = BTreeSet::new();
+        self.state_vars(&c.start, &mut keys);
+        self.state_vars(&c.end, &mut keys);
+        self.loop_scopes.push(f.item.clone());
+        let fresh = self.count_vars.insert(f.item.clone());
+        let inner = format!("{indent}            ");
+        let mut items = Vec::new();
+        for ch in &f.children {
+            items.push(self.node(ch, &inner)?);
+        }
+        if fresh {
+            self.count_vars.remove(&f.item);
+        }
+        self.loop_scopes.pop();
+        self.ids.pop_scope();
+        let id = self.format_id(&base);
+        let (start, end, var) = (self.js_expr(&c.start, false), self.js_expr(&c.end, false), &f.item);
+        let loop_param = self.param("__loop");
+        let mut lines = Vec::new();
+        if keys.is_empty() {
+            lines.push(format!("{indent}this.__for(\"increment\", {start}, {end}, ({loop_param}) => {{"));
+        } else {
+            lines.push(format!("{indent}this.reactive({id}, \"for\", parentReactive, parentElement, {}, {} {{", Self::json_list(&keys), self.arrow_reactive()));
+            lines.push(format!("{indent}    return this.__for(\"increment\", {start}, {end}, ({loop_param}) => {{"));
+        }
+        lines.push(format!("{indent}        let __forOutput = [];"));
+        lines.push(format!("{indent}        for (let {var} = {start}; {var} {} {end}; {var}++) {{", c.op));
+        lines.push(format!("{indent}            __loop.setCurrentTimes({var});"));
+        if !items.is_empty() {
+            lines.push(format!("{indent}            __forOutput.push("));
+            lines.push(items.join(",\n"));
+            lines.push(format!("{indent}            );"));
+        }
+        lines.push(format!("{indent}        }}"));
+        lines.push(format!("{indent}        return __forOutput;"));
+        lines.push(format!("{indent}    }})"));
+        if !keys.is_empty() {
+            lines.push(format!("{indent}}})"));
+        }
+        Ok(lines.join("\n"))
+    }
+
     fn foreach_block(&mut self, f: &Foreach, indent: &str) -> R<String> {
+        if let Some(c) = &f.count {
+            return self.count_block(f, c, indent);
+        }
         let base = self.ids.push_reactive("foreach");
         let mut keys = BTreeSet::new();
         self.state_vars(&f.source, &mut keys);
@@ -356,7 +406,7 @@ impl<'a> Emitter<'a> {
     /// Tên state mà biểu thức đọc (đã sắp xếp, không trùng).
     fn state_vars(&self, e: &Expr, out: &mut BTreeSet<String>) {
         let mut visit = |name: &str| {
-            if self.symbols.get(name).is_some_and(|s| matches!(s.ty, SymbolType::State | SymbolType::Var | SymbolType::Computed)) {
+            if self.count_vars.contains(name) || self.symbols.get(name).is_some_and(|s| matches!(s.ty, SymbolType::State | SymbolType::Var | SymbolType::Computed)) {
                 out.insert(name.to_string());
             }
         };

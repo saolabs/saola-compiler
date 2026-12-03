@@ -1,0 +1,11 @@
+@vars(count: number = 3)
+<template>
+    <ul>
+        @for(i = 0; i < count; i++)
+        <li>{{ i }}</li>
+        @endfor
+    </ul>
+    <ol>
+        <li #for="j = 0; j < count; j++">{{ j }}</li>
+    </ol>
+</template>

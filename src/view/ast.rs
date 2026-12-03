@@ -132,6 +132,16 @@ pub struct Foreach {
     /// `@key(…)`: khoá nhận diện dòng (thay `__loopIdentity` trong id và đưa vào tham số khoá của `__foreach`).
     pub key: Option<Expr>,
     pub children: Vec<Node>,
+    /// `@for(i = a; i < b; i++)`: vòng đếm (`item` là biến đếm, `source` không dùng).
+    pub count: Option<CountLoop>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CountLoop {
+    pub start: Expr,
+    /// `<` hoặc `<=`
+    pub op: String,
+    pub end: Expr,
 }
 
 /// `@include(đường_dẫn, {khoá: giá_trị, …})`: nhúng view con. Dữ liệu truyền xuống là các cặp tên → biểu thức.
