@@ -667,7 +667,9 @@ impl P {
         }
         // `{{`/`{!!` còn sót trong chữ nghĩa là echo không đóng (hay bị `<` cắt ngang): PHP cũng phát chữ rác, nên từ chối thay vì chép lại
         if buf.contains("{{") || buf.contains("{!!") {
-            return Err(ViewError::Unsupported("echo `{{ }}` không đóng trong cùng đoạn chữ (bị `<` hay hết dòng cắt ngang)".into()));
+            let at = buf.find("{{").or_else(|| buf.find("{!!")).unwrap_or(0);
+            let near: String = buf[at..].chars().take(60).collect();
+            return Err(ViewError::Unsupported(format!("echo `{{{{ }}}}` không đóng trong cùng đoạn chữ (bị `<` hay hết dòng cắt ngang): `{}`", near.replace('\n', "⏎"))));
         }
         self.flush(&mut buf);
         Ok(())
@@ -927,6 +929,9 @@ fn parse_attrs(attrs: &str, tag: &str) -> R<Attrs> {
                 let expr = parse_expr(inner.trim()).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
                 out.props.push(PropBinding { name: prop.to_string(), expr });
             } else if let Some(event) = event_name(name) {
+                // `@event` là cách viết tắt của `$event` (chính sự kiện) trong tham số handler
+                let shorthand = crate::rx!(r"(?-u)(^|[(,\s])@event\b").replace_all(inner.as_bytes(), &b"${1}$$event"[..]).into_owned();
+                let inner = String::from_utf8_lossy(&shorthand).into_owned();
                 let handler = parse_handler_items(&inner).map_err(|error| ViewError::Expr { source: inner.clone(), error })?;
                 out.events.push(EventBinding { name: event.to_string(), handler, modifiers });
             } else if has_dots {

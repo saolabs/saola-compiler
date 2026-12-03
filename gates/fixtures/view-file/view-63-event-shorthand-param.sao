@@ -1,0 +1,6 @@
+<script setup lang="ts">
+    function onSearch(event: Event) {}
+</script>
+<template>
+    <input type="search" @input(onSearch(@event))>
+</template>
