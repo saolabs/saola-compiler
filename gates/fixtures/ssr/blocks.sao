@@ -1,0 +1,22 @@
+<script setup>
+    let show = true;
+    let rows = [];
+</script>
+<template>
+<ul>
+    @foreach(rows as row)
+    <li>{{ row['name'] }}
+        @foreach(row['tags'] as tag)
+        <b>{{ tag }}</b>
+        @endforeach
+    </li>
+    @endforeach
+</ul>
+@if(show)
+<p>shown</p>
+@elseif(rows)
+<p>rows</p>
+@else
+<p>none</p>
+@endif
+</template>

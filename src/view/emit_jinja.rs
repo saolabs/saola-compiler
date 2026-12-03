@@ -1,0 +1,256 @@
+//! Emitter `jinja` của IR view (đích SSR, lát 1): phần tử, văn bản, `{{ }}`/`{!! !!}`, marker `output`, id lớp `{viewId}-{id}`.
+//! Cùng IR và cùng bộ sinh id với `emit_js`, nên id/marker chỉ có MỘT nguồn (xem SPEC §17). Mọi thứ chưa làm bị TỪ CHỐI, không phát gần đúng.
+//!
+//! Hợp đồng với client: marker là comment `<!--s:o:{id}-s-->` … `<!--s:o:{id}-e-->` (`MarkerRegistry.openComment`); id lớp của thẻ là
+//! `{__VIEW_ID__}-{id}` (đúng như `@class([$__VIEW_ID__ . '-e1', …])` của Blade). Sự kiện, `@transition` là chỉ-CSR: bị bỏ, không để lại dấu vết.
+
+use super::ast::*;
+use super::emit_js::Emitter;
+use super::parser::ViewError;
+use crate::expr::{BinaryOp, Expr, LogicalOp, ObjectEntry, ObjectKey, TemplatePart, UnaryOp};
+use crate::hydration::{hash, IdMode};
+use crate::preprocessor::SymbolTable;
+use std::collections::BTreeSet;
+
+type R<T> = Result<T, ViewError>;
+
+fn no<T>(what: &str) -> R<T> {
+    Err(ViewError::Unsupported(format!("SSR Jinja chưa hỗ trợ: {what}")))
+}
+
+/// Thân HTML Jinja của view (chưa có vỏ trang).
+pub fn render(view: &View, symbols: &SymbolTable, scope_class: &str) -> R<String> {
+    if view.extends.is_some() {
+        return no("@extends");
+    }
+    if !scope_class.is_empty() {
+        return no("<style scoped> (thứ tự class scope chưa đối chiếu với Blade)");
+    }
+    let mut e = Emitter::for_ssr(symbols, scope_class);
+    let mut out = String::new();
+    for n in &view.children {
+        node(&mut e, n, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn node(e: &mut Emitter, n: &Node, out: &mut String) -> R<()> {
+    match n {
+        Node::Text(t) => text(t, out),
+        Node::Echo { expr, escaped } => echo(e, expr, *escaped, out),
+        Node::Element(el) => element(e, el, out),
+        Node::If(b) => if_block(e, b, out),
+        Node::Foreach(f) => foreach(e, f, out),
+        Node::Include(_) => no("@include/component"),
+        Node::BlockOutlet(_) | Node::Children => no("@useBlock/@children"),
+        Node::Block { .. } | Node::Section { .. } | Node::LongSection { .. } | Node::CaseMark(_) => no("@block/@section/@case"),
+    }
+}
+
+/// Id rút gọn kèm hậu tố của mọi vòng lặp đang mở: `e1l11-{{ __l1 }}` (cùng hình dạng với `-${khoá}` của JS).
+fn id_in_scope(e: &Emitter, base: &str) -> String {
+    let suffix: String = e.loop_scopes.iter().map(|v| format!("-{{{{ {v} }}}}")).collect();
+    format!("{}{suffix}", hash(base, IdMode::Terse))
+}
+
+fn if_block(e: &mut Emitter, b: &IfBlock, out: &mut String) -> R<()> {
+    if b.switch.is_some() {
+        return no("@switch");
+    }
+    let base = e.ids.push_reactive("if");
+    let id = id_in_scope(e, &base);
+    out.push_str(&format!("<!--s:r:{id}-s-->"));
+    for (i, (cond, children)) in b.branches.iter().enumerate() {
+        e.ids.push_case((i + 1) as i64);
+        match (i, cond) {
+            (0, Some(c)) => out.push_str(&format!("{{% if {} %}}", jinja(c)?)),
+            (_, Some(c)) => out.push_str(&format!("{{% elif {} %}}", jinja(c)?)),
+            (_, None) => out.push_str("{% else %}"),
+        }
+        for ch in children {
+            node(e, ch, out)?;
+        }
+        e.ids.pop_scope();
+    }
+    out.push_str("{% endif %}");
+    e.ids.pop_scope();
+    out.push_str(&format!("<!--s:r:{id}-e-->"));
+    Ok(())
+}
+
+fn foreach(e: &mut Emitter, f: &Foreach, out: &mut String) -> R<()> {
+    if f.count.is_some() {
+        return no("@for");
+    }
+    let base = e.ids.push_reactive("foreach");
+    let mut keys = BTreeSet::new();
+    e.state_vars(&f.source, &mut keys);
+    // biến định danh dòng: `loop.index0` (mặc định, như `__loopIdentity`) hoặc biểu thức `@key`; gán vào `__l{độ sâu}` vì `loop` bị vòng trong che
+    let var = format!("__l{}", e.loop_scopes.len() + 1);
+    let ident = match &f.key {
+        Some(k) => jinja(k)?,
+        None => "loop.index0".to_string(),
+    };
+    e.loop_scopes.push(var.clone());
+    let mut body = String::new();
+    for ch in &f.children {
+        node(e, ch, &mut body)?;
+    }
+    e.loop_scopes.pop();
+    e.ids.pop_scope();
+    // cùng quyết định với `emit_js::foreach_block`: nguồn đụng state → bọc `reactive` (marker); không thì chỉ là dòng lặp trần
+    let marker = if keys.is_empty() { None } else { Some(id_in_scope(e, &base)) };
+    if let Some(id) = &marker {
+        out.push_str(&format!("<!--s:r:{id}-s-->"));
+    }
+    out.push_str(&format!("{{% for {} in {} %}}{{% set {var} = {ident} %}}{body}{{% endfor %}}", f.item, jinja(&f.source)?));
+    if let Some(id) = &marker {
+        out.push_str(&format!("<!--s:r:{id}-e-->"));
+    }
+    Ok(())
+}
+
+fn text(t: &str, out: &mut String) -> R<()> {
+    if t.contains("{{") || t.contains("{%") || t.contains("{#") {
+        return no("văn bản chứa `{{`, `{%` hay `{#` (cần thoát cú pháp Jinja)");
+    }
+    out.push_str(t);
+    Ok(())
+}
+
+fn echo(e: &mut Emitter, expr: &Expr, escaped: bool, out: &mut String) -> R<()> {
+    let mut keys = BTreeSet::new();
+    e.state_vars(expr, &mut keys);
+    let mut j = jinja(expr)?;
+    // JS in `String(x ?? '')`: null/undefined là rỗng, còn Jinja in `None`. Biểu thức không thể là null (literal chuỗi/số/bool, nối `~`) thì không cần.
+    if !matches!(expr, Expr::Str(_) | Expr::Num(_) | Expr::Bool(_) | Expr::Template(_)) {
+        j = format!("'' if ({j}) is none else ({j})");
+    }
+    let body = if escaped { format!("{{{{ {j} }}}}") } else { format!("{{{{ {j} | safe }}}}") };
+    // cùng quyết định với `emit_js::echo`: echo thoát, không phụ thuộc state, ngoài vòng lặp là text thường (không marker)
+    if escaped && keys.is_empty() && e.loop_scopes.is_empty() {
+        out.push_str(&body);
+        return Ok(());
+    }
+    let base = e.ids.next_output();
+    let id = id_in_scope(e, &base);
+    out.push_str(&format!("<!--s:o:{id}-s-->{body}<!--s:o:{id}-e-->"));
+    Ok(())
+}
+
+fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
+    if !el.dynamic_classes.is_empty() || !el.class_items.is_empty() {
+        return no("class động / @class");
+    }
+    if !el.props.is_empty() || el.bind.is_some() {
+        return no("@disabled/@checked/@bind (giá trị phía server chưa định nghĩa)");
+    }
+    if el.content.is_some() {
+        return no("<textarea> có nội suy");
+    }
+    // cùng cách cấp id với `emit_js::html`: phần tử có cây con mở phạm vi id, phần tử void/rỗng thì không
+    let scoped = !el.void;
+    let base = if scoped { e.ids.push_element(&el.tag) } else { e.ids.next_element(&el.tag) };
+    let id = id_in_scope(e, &base);
+    out.push_str(&format!("<{} class=\"{{{{ __VIEW_ID__ }}}}-{id}", el.tag));
+    for c in &el.classes {
+        out.push(' ');
+        out.push_str(c);
+    }
+    out.push('"');
+    for a in &el.attrs {
+        if a.name.eq_ignore_ascii_case("class") {
+            return no("thuộc tính class lặp");
+        }
+        out.push(' ');
+        out.push_str(&a.name);
+        match &a.value {
+            AttrValue::True => {}
+            AttrValue::Static(v) => {
+                if v.contains("{{") || v.contains("{%") || v.contains("{#") || v.contains('"') {
+                    return no("giá trị thuộc tính tĩnh chứa `{{`, `{%`, `{#` hoặc dấu nháy kép");
+                }
+                out.push_str(&format!("=\"{v}\""));
+            }
+            // Blade `@attr` bỏ thuộc tính khi giá trị là false/null: ngữ nghĩa này chưa được cố định cho Jinja
+            AttrValue::Binding(_) => return no("thuộc tính có `{{ }}` (ngữ nghĩa bỏ-thuộc-tính-khi-null chưa chốt)"),
+        }
+    }
+    out.push('>');
+    if scoped {
+        for c in &el.children {
+            node(e, c, out)?;
+        }
+        e.ids.pop_scope();
+        out.push_str(&format!("</{}>", el.tag));
+    }
+    Ok(())
+}
+
+// ─── biểu thức → Jinja ──────────────────────────────────────────────────────────────────────────────────────
+
+fn jinja(e: &Expr) -> R<String> {
+    Ok(match e {
+        Expr::Null => "none".into(),
+        Expr::Bool(b) => if *b { "true" } else { "false" }.into(),
+        Expr::Num(n) => n.clone(),
+        Expr::Str(s) => quote(s),
+        Expr::Ident(n) => n.clone(),
+        Expr::Member { obj, name, optional: false } => format!("{}.{name}", jinja(obj)?),
+        Expr::Index { obj, key, optional: false } => format!("{}[{}]", jinja(obj)?, jinja(key)?),
+        Expr::Call { callee, args, optional: false } if matches!(**callee, Expr::Ident(_)) => {
+            let a = args.iter().map(jinja).collect::<R<Vec<_>>>()?;
+            format!("{}({})", jinja(callee)?, a.join(", "))
+        }
+        Expr::Paren(x) => format!("({})", jinja(x)?),
+        Expr::Unary { op: UnaryOp::Not, expr } => format!("(not {})", jinja(expr)?),
+        Expr::Unary { op: UnaryOp::Neg, expr } => format!("(-{})", jinja(expr)?),
+        Expr::Binary { op, left, right } => {
+            let o = match op {
+                BinaryOp::Add => "+",
+                BinaryOp::Sub => "-",
+                BinaryOp::Mul => "*",
+                BinaryOp::Div => "/",
+                BinaryOp::Mod => "%",
+                BinaryOp::Lt => "<",
+                BinaryOp::Le => "<=",
+                BinaryOp::Gt => ">",
+                BinaryOp::Ge => ">=",
+                BinaryOp::Eq | BinaryOp::LooseEq => "==",
+                BinaryOp::Ne | BinaryOp::LooseNe => "!=",
+                BinaryOp::Concat => "~",
+                _ => return no("toán tử `//`, `**`, `in`"),
+            };
+            format!("({} {o} {})", jinja(left)?, jinja(right)?)
+        }
+        Expr::Logical { op: LogicalOp::And, left, right } => format!("({} and {})", jinja(left)?, jinja(right)?),
+        Expr::Logical { op: LogicalOp::Or, left, right } => format!("({} or {})", jinja(left)?, jinja(right)?),
+        Expr::Ternary { cond, then, otherwise } => format!("({} if {} else {})", jinja(then)?, jinja(cond)?, jinja(otherwise)?),
+        Expr::Array(items) => format!("[{}]", items.iter().map(jinja).collect::<R<Vec<_>>>()?.join(", ")),
+        Expr::Object(entries) => {
+            let mut parts = Vec::new();
+            for en in entries {
+                match en {
+                    ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) => parts.push(format!("{}: {}", quote(k), jinja(v)?)),
+                    _ => return no("object có khoá tính toán hoặc mục cờ"),
+                }
+            }
+            format!("{{{}}}", parts.join(", "))
+        }
+        Expr::Template(parts) => {
+            let mut items = Vec::new();
+            for p in parts {
+                items.push(match p {
+                    TemplatePart::Text(t) => quote(t),
+                    TemplatePart::Expr(x) => jinja(x)?,
+                });
+            }
+            format!("({})", items.join(" ~ "))
+        }
+        _ => return no("dạng biểu thức này (optional chaining, `??`, arrow, gán, ép kiểu…)"),
+    })
+}
+
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'").replace('\n', "\\n"))
+}

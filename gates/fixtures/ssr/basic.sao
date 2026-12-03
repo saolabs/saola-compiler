@@ -1,0 +1,8 @@
+<script setup>
+    let n = 0;
+</script>
+<template>
+<p class="a b">Xin chào {{ n }} và {!! n !!}</p>
+<img src="/x.png" alt="y">
+<button type="button" @click(n = n + 1)>x</button>
+</template>

@@ -14,13 +14,13 @@ type R<T> = Result<T, ViewError>;
 
 pub(super) struct Emitter<'a> {
     /// Khoá của từng vòng lặp đang mở (`__loopIdentity` hoặc biểu thức `@key`): mọi id trong vòng lặp có hậu tố `-${khoá}`.
-    loop_scopes: Vec<String>,
+    pub(super) loop_scopes: Vec<String>,
     /// Biến đếm của `@for` đang mở: PHP coi chúng là khoá phản ứng của mọi biểu thức trong thân.
     count_vars: HashSet<String>,
     /// `true` = hành vi cũ của PHP: tham số descriptor là chuỗi truy cập (`items[0]`, `row.id`) được đưa vào dưới dạng GIÁ TRỊ lúc gắn.
     /// `false` (mặc định, quyết định 02/12): bọc hàm để tính LÚC BẤM. Cờ này chỉ để đo độ khớp với PHP.
     pub(super) legacy_access_params: bool,
-    ids: HydrateIdGenerator,
+    pub(super) ids: HydrateIdGenerator,
     pub(super) symbols: &'a SymbolTable,
     user_methods: HashSet<String>,
     /// Method của view (hàm `<script setup>`) dùng cho arrow viết tay của listener `on$…`: PHP phân giải `go(x)` → `this.view.go(x)` ở nhánh này
@@ -139,6 +139,10 @@ fn reindent(body: &str) -> String {
 }
 
 impl<'a> Emitter<'a> {
+    /// Bộ phát cho đích SSR: chỉ dùng bộ sinh id và phân loại state, nên dùng chung đúng quyết định với emitter JS.
+    pub(super) fn for_ssr(symbols: &'a SymbolTable, scope_class: &str) -> Self {
+        Emitter { loop_scopes: vec![], count_vars: HashSet::new(), legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), scope_class: scope_class.to_string(), asset_prefix: "", hoisted: vec![], ts: false }
+    }
     pub(super) fn param(&self, name: &str) -> String {
         if self.ts { format!("{name}: any") } else { name.to_string() }
     }
@@ -404,7 +408,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Tên state mà biểu thức đọc (đã sắp xếp, không trùng).
-    fn state_vars(&self, e: &Expr, out: &mut BTreeSet<String>) {
+    pub(super) fn state_vars(&self, e: &Expr, out: &mut BTreeSet<String>) {
         let mut visit = |name: &str| {
             if self.count_vars.contains(name) || self.symbols.get(name).is_some_and(|s| matches!(s.ty, SymbolType::State | SymbolType::Var | SymbolType::Computed)) {
                 out.insert(name.to_string());

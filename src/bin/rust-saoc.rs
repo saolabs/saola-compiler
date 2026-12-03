@@ -15,6 +15,7 @@ fn main() {
         [cmd, file] if cmd == "view-script" => view_script(file),
         [cmd, file] if cmd == "view-meta" => view_meta(file),
         [cmd, file] if cmd == "view-file" => view_file(file),
+        [cmd, file] if cmd == "view-ssr" => view_ssr(file),
         [cmd, file] if cmd == "handler-diff" => handler_diff(file),
         [cmd] if cmd == "normalize-js" => {
             let mut s = String::new();
@@ -1181,6 +1182,21 @@ fn view_file(file: &str) {
     let names = FileNames { view_path: "parity.view", component: "View", factory: "ViewFactory" };
     match compile_file(&parts, "static/saola/web/assets/", Whitespace::Php, true, &names) {
         Ok(js) => print!("{js}"),
+        Err(e) => {
+            println!("UNSUPPORTED: {e}");
+            std::process::exit(3);
+        }
+    }
+}
+
+/// `view-ssr <tệp.sao>`: in template Jinja (đích SSR) của view; thoát 3 nếu chưa hỗ trợ.
+fn view_ssr(file: &str) {
+    use saola_compiler::source::SourceSplitter;
+    use saola_compiler::view::{compile_ssr, Whitespace};
+    let text = std::fs::read_to_string(file).expect("đọc được tệp");
+    let parts = SourceSplitter::default().split(&text).expect("tách được");
+    match compile_ssr(&parts, Whitespace::Php) {
+        Ok(j) => print!("{j}"),
         Err(e) => {
             println!("UNSUPPORTED: {e}");
             std::process::exit(3);

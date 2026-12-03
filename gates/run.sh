@@ -90,6 +90,9 @@ if "$HERE/handler.sh"; then :; else FAILED=$((FAILED+1)); fi
 # jinja-expr: biểu thức Jinja hạ sang JS và chạy bằng Node (cần node)
 if node "$HERE/jinja_expr.mjs" "$BIN"; then :; else FAILED=$((FAILED+1)); fi
 
+# ssr: xem gates/ssr.sh (emitter Jinja: render MiniJinja + trùng id với Blade)
+if "$HERE/ssr.sh"; then :; else FAILED=$((FAILED+1)); fi
+
 # script: xem gates/script.sh (ba mảnh sinh từ <script setup>)
 if "$HERE/script.sh"; then :; else FAILED=$((FAILED+1)); fi
 

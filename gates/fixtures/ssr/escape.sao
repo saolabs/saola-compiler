@@ -1,0 +1,10 @@
+<script setup>
+    let title = '';
+    let html = '';
+    let missing = null;
+</script>
+<template>
+<h1>{{ title }}</h1>
+<div class="box" data-x="1">{!! html !!}|{{ missing }}|{{ title + '!' }}|{{ title ? 'yes' : 'no' }}</div>
+<input type="text" disabled>
+</template>

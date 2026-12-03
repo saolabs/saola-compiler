@@ -13,6 +13,7 @@ mod ast;
 mod condense;
 mod css;
 mod emit_js;
+mod emit_jinja;
 mod handler;
 mod html;
 mod imports;
@@ -409,14 +410,8 @@ fn with_imports(parts: std::borrow::Cow<'_, SourceParts>) -> Result<std::borrow:
     Ok(std::borrow::Cow::Owned(p))
 }
 
-fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<Compiled, ViewError> {
-    let parts = &*hoist_stylesheet_links(with_imports(with_auth(parts)?)?);
-    check_scope(parts)?;
-    let script_data = parse_scripts(&parts.cleaned_content)?;
-    // `<link rel=stylesheet>`/`<style>`/`<script>` nằm TRONG `<template>`: PHP gom vào cấu hình rồi bỏ khỏi `render()`; chưa làm
-    if rx_asset_in_template().is_match(&blade_comment::blank(parts.blade.as_bytes())) {
-        return Err(ViewError::Unsupported("<link rel=stylesheet>/<style>/<script> nằm trong <template> (PHP gom vào cấu hình)".into()));
-    }
+/// Bảng ký hiệu của view: state/setter (kể cả `useState` đặt tên tuỳ ý), biến dữ liệu, computed. Dùng chung cho đích JS và SSR.
+fn build_table(parts: &SourceParts) -> Result<SymbolTable, ViewError> {
     let full = [parts.declarations.join("\n"), parts.blade.clone(), parts.blade_with_ssr.clone()].join("\n");
     let mut table: SymbolTable = SymbolCollector::default().collect(&full).clone();
     // `[a, b] = useState(…)`: a là state, b là setter của a, tên do người dùng đặt. Bộ phân loại của PHP (và `SymbolCollector`, bản
@@ -440,6 +435,18 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     for name in computed_names(&parts.declarations)? {
         table.add(&name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Computed, "@computed"));
     }
+    Ok(table)
+}
+
+fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<Compiled, ViewError> {
+    let parts = &*hoist_stylesheet_links(with_imports(with_auth(parts)?)?);
+    check_scope(parts)?;
+    let script_data = parse_scripts(&parts.cleaned_content)?;
+    // `<link rel=stylesheet>`/`<style>`/`<script>` nằm TRONG `<template>`: PHP gom vào cấu hình rồi bỏ khỏi `render()`; chưa làm
+    if rx_asset_in_template().is_match(&blade_comment::blank(parts.blade.as_bytes())) {
+        return Err(ViewError::Unsupported("<link rel=stylesheet>/<style>/<script> nằm trong <template> (PHP gom vào cấu hình)".into()));
+    }
+    let mut table = build_table(parts)?;
     let (blade, cache) = strip_cache(&parts.blade)?;
     let (blade, has_await) = strip_await(&blade);
     let mut view = parse_view(&blade)?;
@@ -886,4 +893,19 @@ mod cache_tests {
         assert!(strip_cache("@cache({ ttl: abc })\nx").is_err());
         assert_eq!(strip_cache("x\ny").unwrap().1, None);
     }
+}
+
+/// HTML Jinja (đích SSR) của view: thân template, chưa có vỏ trang. Cùng IR, cùng id với `compile_render`.
+pub fn compile_ssr(parts: &SourceParts, ws: Whitespace) -> Result<String, ViewError> {
+    let parts = &*hoist_stylesheet_links(with_imports(with_auth(parts)?)?);
+    check_scope(parts)?;
+    let script_data = parse_scripts(&parts.cleaned_content)?;
+    let table = build_table(parts)?;
+    let (blade, _cache) = strip_cache(&parts.blade)?;
+    let (blade, _has_await) = strip_await(&blade);
+    let mut view = parse_view(&blade)?;
+    if let Whitespace::Html(facts) = &ws {
+        condense(&mut view, facts);
+    }
+    emit_jinja::render(&view, &table, &script_data.scope_class)
 }
