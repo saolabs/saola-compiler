@@ -159,3 +159,28 @@ fn section_meta_render_duoc_voi_chuoi_cong_so() {
         assert_eq!(state.render_block("section__meta_title").unwrap(), want);
     }
 }
+
+/// `@pageStart/@pageEnd` của layout = thân nằm trong tài liệu của hệ thống: Jinja kế thừa view hệ thống (`__system__ ~ 'app'`), thân đi vào
+/// `{% block page %}`; block `@section('meta:…')` của trang ghi đè block cùng tên của view hệ thống — cả chuỗi trang → layout → hệ thống.
+#[test]
+fn page_start_end_ke_thua_view_he_thong_va_section_ghi_de_block_meta() {
+    let base = "<template>\n@pageStart\n<div class=\"root\">\n@useBlock('shell')\n</div>\n@pageEnd\n</template>\n";
+    let mid = "<template>\n@extends(__layout__ + 'base')\n@block('shell')\n<main>@useBlock('content')</main>\n@endblock\n</template>\n";
+    let page = "<script setup>\n    @props({ name: 'x' })\n</script>\n<template>\n@extends(__layout__ + 'mid')\n@section('meta:title', 'Trang ' + name)\n@block('content')\n<h1>{{ name }}</h1>\n@endblock\n</template>\n";
+    let mut env = minijinja::Environment::new();
+    env.set_undefined_behavior(minijinja::UndefinedBehavior::SemiStrict);
+    env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
+    // view hệ thống (viết tay, Jinja): có block `page` và block meta mặc định
+    env.add_template("sysapp", "<html><head><title>{% block section__meta_title %}mặc định{% endblock %}</title></head><body><div id=\"app-root\">{% block page %}{% endblock %}</div></body></html>").unwrap();
+    for (name, src) in [("base", base), ("mid", mid), ("page", page)] {
+        env.add_template_owned(name, template(src)).unwrap_or_else(|e| panic!("template {name}: {e:#}"));
+    }
+    let ctx = |name: &str| minijinja::Value::from_serialize(serde_json::json!({ "__system__": "sys", "__layout__": "", "__VIEW_ID__": "v1", "name": name }));
+    let out = env.get_template("page").unwrap().render(ctx("Lan")).unwrap();
+    assert!(out.starts_with("<html><head><title>Trang Lan</title></head><body><div id=\"app-root\"><!--s:v:v1-"), "{out}");
+    assert!(out.contains("<h1") && out.contains("Lan") && out.contains("<main "), "{out}");
+    // trang không khai section thì giữ tiêu đề mặc định của view hệ thống
+    let plain = "<template>\n@extends(__layout__ + 'mid')\n@block('content')\n<p>a</p>\n@endblock\n</template>\n";
+    env.add_template_owned("plain", template(plain)).unwrap();
+    assert!(env.get_template("plain").unwrap().render(ctx("x")).unwrap().contains("<title>mặc định</title>"));
+}

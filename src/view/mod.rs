@@ -927,7 +927,19 @@ pub fn compile_ssr(parts: &SourceParts, ws: Whitespace) -> Result<String, ViewEr
     };
     let decls = shell::parse_decls(&parts.declarations, &lower)?;
     let head = emit_jinja::prelude(&decls, &lower)?;
-    Ok(head + &emit_jinja::render(&view, &table, &script_data.scope_class)?)
+    let body = emit_jinja::render(&view, &table, &script_data.scope_class)?;
+    // `@pageStart … @pageEnd` = phần thân nằm TRONG tài liệu của hệ thống (Blade: include `_system.page.begin/end`). Ở Jinja, view hệ thống là
+    // template CHA: layout kế thừa nó (`{% extends __system__ ~ 'app' %}`) và đặt thân vào `{% block page %}` — bọc ở mức văn bản nên id/marker
+    // của thân không đổi so với JS (JS bỏ hai directive này).
+    if has_page_wrapper(&parts.blade) {
+        return Ok(format!("{head}{{% extends (__system__ ~ 'app') %}}{{% block page %}}{body}{{% endblock %}}"));
+    }
+    Ok(head + &body)
+}
+
+/// Template có `@pageStart` (và `@pageEnd`) — ngoài chuỗi/ghi chú, không phân biệt hoa thường như `remove_page_directives`.
+fn has_page_wrapper(blade: &str) -> bool {
+    regex::Regex::new(r"(?i)@pageStart\b").unwrap().is_match(blade)
 }
 
 /// Tên được `import` trong `<script setup>` (`import { a, b as c } from …`, `import d from …`, `import * as e from …`): giá trị của module client, không có ở Jinja.
