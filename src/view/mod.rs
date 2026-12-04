@@ -931,10 +931,31 @@ pub fn compile_ssr(parts: &SourceParts, ws: Whitespace) -> Result<String, ViewEr
     // `@pageStart … @pageEnd` = phần thân nằm TRONG tài liệu của hệ thống (Blade: include `_system.page.begin/end`). Ở Jinja, view hệ thống là
     // template CHA: layout kế thừa nó (`{% extends __system__ ~ 'app' %}`) và đặt thân vào `{% block page %}` — bọc ở mức văn bản nên id/marker
     // của thân không đổi so với JS (JS bỏ hai directive này).
-    if has_page_wrapper(&parts.blade) {
-        return Ok(format!("{head}{{% extends (__system__ ~ 'app') %}}{{% block page %}}{body}{{% endblock %}}"));
+    let extends_system = has_page_wrapper(&parts.blade);
+    let assets = if extends_system || body.contains("{% extends") { head_asset_block(&parts.cleaned_content) } else { String::new() };
+    if extends_system {
+        return Ok(format!("{head}{{% extends (__system__ ~ 'app') %}}{{% block page %}}{body}{{% endblock %}}{assets}"));
     }
-    Ok(head + &body)
+    Ok(format!("{head}{body}{assets}"))
+}
+
+/// `<link rel="stylesheet" href="…">` tĩnh của view (đứng ngoài `<template>`, hoặc đã được đưa ra ngoài) là tài nguyên `<head>`: bản PHP đăng ký
+/// `@addCssLink` rồi `begin.blade` in trong `<head>`. Ở Jinja, view cha (hệ thống) khai block `head_assets`; mỗi view CON nối thêm link của mình bằng
+/// `{{ super() }}` nên link của layout và của trang cộng dồn theo thứ tự cha → con. Chỉ phát cho template có cha (có `{% extends`).
+fn head_asset_block(cleaned: &str) -> String {
+    let tag = regex::Regex::new(r#"(?is)<link\b[^>]*>"#).unwrap();
+    let rel = regex::Regex::new(r#"(?i)\brel\s*=\s*["']?stylesheet["']?"#).unwrap();
+    let href = regex::Regex::new(r#"(?i)\bhref\s*=\s*["']([^"'{}@]+)["']"#).unwrap();
+    let mut links = String::new();
+    for t in tag.find_iter(cleaned) {
+        if !rel.is_match(t.as_str()) {
+            continue;
+        }
+        if let Some(h) = href.captures(t.as_str()) {
+            links.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">", h[1].replace('&', "&amp;")));
+        }
+    }
+    if links.is_empty() { String::new() } else { format!("{{% block head_assets %}}{{{{ super() }}}}{links}{{% endblock %}}") }
 }
 
 /// Template có `@pageStart` (và `@pageEnd`) — ngoài chuỗi/ghi chú, không phân biệt hoa thường như `remove_page_directives`.
