@@ -5,6 +5,11 @@ edition = "2024"
 rust-version = "1.99"
 description = "Saola .sao compiler in Rust: emits JS/TS, Jinja and Blade from one AST"
 license = "MIT"
+repository = "https://github.com/saolabs/saola-compiler"
+readme = "README.md"
+keywords = ["saola","compiler","ssr","jinja","hydration"]
+categories = ["compilers","web-programming"]
+exclude = ["gates/", "tools/"]
 
 [lib]
 name = "saola_compiler"
