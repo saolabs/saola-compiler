@@ -773,6 +773,15 @@ mod tests {
         assert!(out.contains("this.text(String('a' ?? ''))"));
     }
 
+    /// `a || '' ?? ''` là lỗi cú pháp JS (không được trộn `??` với `||`/`&&` không ngoặc): toán hạng cấp ngoài cùng là `||`/`&&` phải được bọc.
+    #[test]
+    fn echo_logical_operand_is_parenthesized_before_nullish_fallback() {
+        let out = compile("@props({ p: {} })\n<template>\n<p>{{ 'x' }}</p>\n<textarea>{{ p['a'] || '' }}</textarea>\n</template>").unwrap();
+        assert!(out.contains("String((p['a'] || '') ?? '')"), "{out}");
+        let out = compile("<template>\n<textarea>{{ 'a' || 'b' }}</textarea>\n</template>").unwrap();
+        assert!(out.contains("String(('a' || 'b') ?? '')"), "{out}");
+    }
+
     #[test]
     fn attributes_are_emitted_in_the_php_shape() {
         let out = compile("@states({ u: '/x' })\n<template><a href=\"/s\" hidden title=\"n {{ u }}\" data-u=\"{{ u }}\">x</a></template>").unwrap();

@@ -3,7 +3,7 @@
 
 use super::ast::*;
 use super::parser::ViewError;
-use crate::expr::{lower, print, Expr, LowerCtx, ObjectEntry, ObjectKey, TemplatePart};
+use crate::expr::{lower, print, Expr, LogicalOp, LowerCtx, ObjectEntry, ObjectKey, TemplatePart};
 use super::memo::foreach_memo_mode;
 use crate::hydration::{hash, HydrateIdGenerator, IdMode};
 use crate::preprocessor::{SymbolTable, SymbolType};
@@ -429,7 +429,7 @@ impl<'a> Emitter<'a> {
         let js = self.js_expr(expr, false);
         // trong vòng lặp mọi echo đều là `output` (id phải mang hậu tố theo dòng)
         if escaped && keys.is_empty() && self.loop_scopes.is_empty() {
-            return Ok(format!("{indent}this.text(String({js} ?? ''))"));
+            return Ok(format!("{indent}this.text(String({} ?? ''))", coalesce_operand(expr, &js)));
         }
         let base = self.ids.next_output();
         let id = self.format_id(&base);
@@ -587,7 +587,7 @@ impl<'a> Emitter<'a> {
                 }
                 Content::Echo { expr, escaped } => {
                     self.state_vars(expr, &mut keys);
-                    let s = format!("String({} ?? '')", self.js_expr(expr, false));
+                    let s = format!("String({} ?? '')", coalesce_operand(expr, &self.js_expr(expr, false)));
                     pieces.push(if *escaped { s } else { format!("this.decodeTextContent({s})") });
                 }
             }
@@ -882,4 +882,13 @@ pub(super) fn compact_plus(js: &str) -> String {
         }
     }
     out
+}
+
+/// Toán hạng trái của `?? ''`: JS cấm trộn `??` với `||`/`&&` không có ngoặc (`a || '' ?? ''` là lỗi cú pháp), nên bọc ngoặc khi biểu thức
+/// cấp ngoài cùng là `||`/`&&`. Các biểu thức khác giữ nguyên để đầu ra không đổi.
+fn coalesce_operand(expr: &Expr, js: &str) -> String {
+    match expr {
+        Expr::Logical { op: LogicalOp::And | LogicalOp::Or, .. } => format!("({js})"),
+        _ => js.to_string(),
+    }
 }
