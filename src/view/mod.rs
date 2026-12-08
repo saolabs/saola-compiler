@@ -23,6 +23,7 @@ mod parser;
 mod scoped;
 mod script;
 mod shell;
+pub mod url_lint;
 
 pub use ast::*;
 pub use condense::{condense, CondenseReport};
@@ -678,7 +679,8 @@ fn object_then_type_annotation(body: &str) -> bool {
     false
 }
 
-fn is_typescript(declarations: &[String]) -> bool {
+/// Có khai báo kiểu (`@state/@vars/@props` có kiểu) → view sinh ra là TypeScript (`lang: "ts"` của lệnh `compile`).
+pub fn is_typescript(declarations: &[String]) -> bool {
     use crate::support::{extract_parens, find_assignment, split_top_level};
     declarations.iter().any(|d| {
         let name = d.trim_start_matches('@').split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or("");

@@ -1,5 +1,5 @@
-//! CLI của rust-compiler. Hiện chỉ có `gate <tên>`: chạy một tầng theo hợp đồng
-//! stdin/stdout của các cổng golden PHP (`compiler/tests/Parity/<tên>/subject.php`).
+//! CLI của rust-compiler: `gate <tên>` (cổng golden PHP), `view-*` (công cụ đối chiếu) và `compile` (hợp đồng của `saoc` PHP
+//! mà `@saolabs/builder` gọi: `compile <tệp|-> --json ...` → `{js, blade, ...}`).
 use saola_compiler::hydration::{hash, HydrateIdGenerator, IdMode};
 use saola_compiler::support as sup;
 use serde_json::{json, Value};
@@ -39,6 +39,7 @@ fn main() {
             view_file(file, format, view_path.unwrap_or("parity.view"))
         }
         [cmd, file] if cmd == "view-ssr" => view_ssr(file),
+        [cmd, file, flags @ ..] if cmd == "compile" => compile_cmd(file, flags),
         [cmd, file] if cmd == "handler-diff" => handler_diff(file),
         [cmd] if cmd == "normalize-js" => {
             let mut s = String::new();
@@ -1225,4 +1226,81 @@ fn view_ssr(file: &str) {
             std::process::exit(3);
         }
     }
+}
+
+/// `compile <tệp.sao|-> --json [--view-path=] [--fn=] [--factory=] [--view-format=class|descriptor] [--asset-prefix=] [--emit=js|blade|both]`
+///
+/// Cùng hợp đồng với `php bin/saoc compile` để `@saolabs/builder` (`SAOLA_PHP_COMPILER`) dùng được compiler Rust. In một dòng JSON:
+/// `{js, blade, css, imports, markers, warnings, lang}`. `blade` là template Jinja (đích SSR của Laravel for Rust); khoá giữ tên cũ
+/// vì builder đọc tên đó. Không dùng `--emit=blade` thì lỗi SSR chỉ thành cảnh báo (bản SPA không cần SSR); dùng thì là lỗi.
+///
+/// Cờ nhận nhưng bỏ qua (compiler Rust tự quyết, đầu ra vẫn đúng): `--namespace`, `--lang`, `--id-mode`, `--fuse-rows`,
+/// `--client-helpers`. Cờ làm đổi nghĩa mà chưa hỗ trợ nên bị từ chối (thoát 2): `--sandbox`, `--directives`.
+fn compile_cmd(file: &str, flags: &[String]) {
+    use saola_compiler::source::SourceSplitter;
+    use saola_compiler::view::{compile_file, compile_ssr, is_typescript, FileNames, ViewFormat, Whitespace};
+    let (mut view_path, mut component, mut factory) = ("parity.view".to_string(), "View".to_string(), "ViewFactory".to_string());
+    let (mut format, mut asset_prefix, mut emit) = (ViewFormat::Class, "static/saola/web/assets/".to_string(), "both".to_string());
+    let mut strict_urls = false;
+    for flag in flags {
+        let (name, value) = flag.split_once('=').unwrap_or((flag.as_str(), ""));
+        match name {
+            "--json" => {}
+            "--strict-urls" => strict_urls = true,
+            "--view-path" => view_path = value.into(),
+            "--fn" => component = value.into(),
+            "--factory" => factory = value.into(),
+            "--asset-prefix" => asset_prefix = value.into(),
+            "--emit" if matches!(value, "js" | "blade" | "both") => emit = value.into(),
+            "--emit" => fail(2, "--emit phải là js, blade hoặc both"),
+            "--view-format" => match ViewFormat::parse(value) {
+                Some(f) => format = f,
+                None => fail(2, "--view-format phải là class hoặc descriptor"),
+            },
+            "--namespace" | "--lang" | "--id-mode" | "--fuse-rows" | "--client-helpers" => {}
+            "--sandbox" | "--directives" => fail(2, &format!("{name}: compiler Rust chưa hỗ trợ (directive người dùng và chế độ sandbox)")),
+            _ => fail(2, &format!("tuỳ chọn lạ: {flag}")),
+        }
+    }
+    let text = if file == "-" {
+        let mut s = String::new();
+        io::Read::read_to_string(&mut io::stdin(), &mut s).unwrap_or_else(|e| fail(1, &format!("đọc stdin: {e}")));
+        s
+    } else {
+        std::fs::read_to_string(file).unwrap_or_else(|e| fail(1, &format!("đọc {file}: {e}")))
+    };
+    let parts = SourceSplitter::default().split(&text).unwrap_or_else(|e| fail(1, &format!("{e}")));
+    let mut warnings: Vec<String> = Vec::new();
+    // luật URL: cảnh báo mặc định (app cũ còn đường dẫn viết cứng), `--strict-urls` thì từ chối biên dịch
+    if let Some(msg) = saola_compiler::view::url_lint::report(&saola_compiler::view::url_lint::lint_source(&text)) {
+        if strict_urls {
+            fail(3, &msg);
+        }
+        warnings.push(msg);
+    }
+    let js = if emit == "blade" {
+        String::new()
+    } else {
+        let names = FileNames { view_path: &view_path, component: &component, factory: &factory, format };
+        compile_file(&parts, &asset_prefix, Whitespace::Php, true, &names).unwrap_or_else(|e| fail(3, &format!("{e}")))
+    };
+    let blade = if emit == "js" {
+        String::new()
+    } else {
+        match compile_ssr(&parts, Whitespace::Php) {
+            Ok(j) => j,
+            Err(e) if emit == "both" => {
+                warnings.push(format!("ssr: {e}"));
+                String::new()
+            }
+            Err(e) => fail(3, &format!("{e}")),
+        }
+    };
+    let lang = if is_typescript(&parts.declarations) { "ts" } else { "js" };
+    println!("{}", json!({ "js": js, "blade": blade, "css": [], "imports": [], "markers": [], "warnings": warnings, "lang": lang }));
+}
+
+fn fail(code: i32, message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(code)
 }

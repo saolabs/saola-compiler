@@ -11,6 +11,14 @@ rust-saoc view-file page.sao > page.js
 rust-saoc view-ssr  page.sao > page.html
 ```
 
+`rust-saoc compile <file|-> --json [--view-path= --emit=js|blade|both --view-format= --fn= --factory= --asset-prefix= --strict-urls]`
+
+Luật URL: đường dẫn nội bộ viết cứng trong view (`href="/x"`, `navigate('/x')`) vào `warnings`; `--strict-urls` từ chối biên dịch (thoát 3). Dòng có `sao-allow-url` được miễn. Xem `docs/URL_AND_ROUTE_RULES.md`.
+speaks the same contract as the PHP `saoc` (`{js, blade, css, imports, markers, warnings, lang}`), so
+`@saolabs/builder` (`sao-dist`) can use it with no PHP: `<SAOLA_PHP_BINARY> <path> compile - --json …` — point
+`SAOLA_PHP_BINARY` at a one-line wrapper that drops its first argument and execs `rust-saoc`. User directives
+(`--directives`) and `--sandbox` are not supported yet (exit 2).
+
 The Jinja output calls a fixed helper contract (`saola_compiler::view::SSR_HELPERS`: `text`, `trans`, `route`,
 `truthy`, `empty`, `index_of`, `count`, `sprintf`, `json_encode`, `auth_user`, `site_*`, …); the server must register
 them. [`saola-kit`](https://github.com/saolabs/saola-kit) does so for Laravel for Rust (`view` feature).
