@@ -186,3 +186,10 @@ fn page_start_end_ke_thua_view_he_thong_va_section_ghi_de_block_meta() {
     env.add_template_owned("plain", template(plain)).unwrap();
     assert!(env.get_template("plain").unwrap().render(ctx("x")).unwrap().contains("<title>mặc định</title>"));
 }
+
+/// `href(tên, params)` là luật URL của view (docs/URL_AND_ROUTE_RULES.md): saola-kit đăng ký hàm Jinja `href`, nên SSR phải nhận và phát nguyên lời gọi.
+#[test]
+fn href_qua_duoc_ssr() {
+    let tpl = template("<template>\n<a href=\"{{ href('app.agents.show', { slug: a.slug }) }}\">x</a>\n</template>\n");
+    assert!(tpl.contains("href(\"app.agents.show\"") || tpl.contains("href('app.agents.show'"), "{tpl}");
+}

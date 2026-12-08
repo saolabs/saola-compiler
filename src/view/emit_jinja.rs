@@ -16,7 +16,7 @@ type R<T> = Result<T, ViewError>;
 
 /// Hàm mà `saola-kit` PHẢI đăng ký trong MiniJinja (hợp đồng helper phía server; SPEC §17.14). Gọi tên khác khi SSR bị từ chối:
 /// helper chỉ có ở client (`App.Helper.*`) không tồn tại ở Jinja, nên phát lời gọi sẽ lỗi lúc render.
-pub const SSR_HELPERS: &[&str] = &["trans", "text", "__", "site_url", "site_app_url", "site_asset", "site_locale", "site_languages", "route", "count", "sprintf", "json_encode", "range", "truthy", "empty", "index_of", "auth_user"];
+pub const SSR_HELPERS: &[&str] = &["trans", "text", "__", "site_url", "site_app_url", "site_asset", "site_locale", "site_languages", "route", "href", "count", "sprintf", "json_encode", "range", "truthy", "empty", "index_of", "auth_user"];
 
 thread_local! {
     /// Tên hàm định nghĩa trong `<script setup>` của view đang biên dịch: chạy được ở client nhưng KHÔNG tồn tại ở Jinja.
