@@ -42,6 +42,8 @@ fn main() {
         // `view-swiftui <tệp.sao> [--name=<Struct>] [--layouts=<thư mục>]`: mã SwiftUI của view (N1). Có `--layouts` thì giải `@extends` từ
         // `<thư mục>/<tên>.sao`; không có thì nội dung các `@block` đi vào NativeShell.
         [cmd, file, flags @ ..] if cmd == "view-swiftui" => view_swiftui(file, flags),
+        [cmd, file, flags @ ..] if cmd == "native-routes" => native_routes(file, flags),
+        [cmd, dir, flags @ ..] if cmd == "native-build" => native_build(dir, flags),
         [cmd, file, flags @ ..] if cmd == "compile" => compile_cmd(file, flags),
         [cmd, file] if cmd == "handler-diff" => handler_diff(file),
         [cmd] if cmd == "normalize-js" => {
@@ -1216,22 +1218,100 @@ fn view_file(file: &str, format: saola_compiler::view::ViewFormat, view_path: &s
     }
 }
 
-/// `view-ssr <tệp.sao>`: in template Jinja (đích SSR) của view; thoát 3 nếu chưa hỗ trợ.
-fn view_swiftui(file: &str, flags: &[String]) {
-    use saola_compiler::source::SourceSplitter;
-    use saola_compiler::view::{parse_view, swift::compile_swiftui};
-    let mut name = None;
-    let mut layouts = None;
+/// `native-build <thư mục view> --out=<platforms/ios/generated> [--runtime=<dist-runtime.json>] [--context=web] [--css=<tệp>]… [--css-dir=<thư mục>]`
+fn native_build(dir: &str, flags: &[String]) {
+    use saola_compiler::view::native_build::{build_swiftui, css_in, Options};
+    use std::path::{Path, PathBuf};
+    let (mut out, mut runtime, mut context) = (None, None, "web".to_string());
+    let mut css: Vec<PathBuf> = Vec::new();
     for f in flags {
-        if let Some(v) = f.strip_prefix("--name=") {
-            name = Some(v.to_string());
-        } else if let Some(v) = f.strip_prefix("--layouts=") {
-            layouts = Some(v.to_string());
+        if let Some(v) = f.strip_prefix("--out=") {
+            out = Some(v.to_string());
+        } else if let Some(v) = f.strip_prefix("--runtime=") {
+            runtime = Some(v.to_string());
+        } else if let Some(v) = f.strip_prefix("--context=") {
+            context = v.to_string();
+        } else if let Some(v) = f.strip_prefix("--css=") {
+            css.push(v.into());
+        } else if let Some(v) = f.strip_prefix("--css-dir=") {
+            css.extend(css_in(Path::new(v)).unwrap_or_else(|e| panic!("{v}: {e}")));
         } else {
             eprintln!("tuỳ chọn lạ: {f}");
             std::process::exit(2);
         }
     }
+    let Some(out) = out else {
+        eprintln!("thiếu --out=<thư mục>");
+        std::process::exit(2);
+    };
+    let json = runtime.map(|r| std::fs::read_to_string(&r).unwrap_or_else(|e| panic!("đọc {r}: {e}")));
+    let opts = Options { views: Path::new(dir), out: Path::new(&out), css_files: &css, runtime: json.as_deref().map(|j| (j, context.as_str())) };
+    match build_swiftui(&opts) {
+        Ok(r) => {
+            for (v, w) in &r.warnings {
+                eprintln!("cảnh báo [{v}]: {w}");
+            }
+            for f in &r.removed {
+                eprintln!("xoá {f} (view không còn)");
+            }
+            for (v, e) in &r.failed {
+                eprintln!("UNSUPPORTED [{v}]: {e}");
+            }
+            eprintln!("đã ghi {} tệp vào {out}; {} view chưa hỗ trợ", r.written.len(), r.failed.len());
+            if !r.failed.is_empty() {
+                std::process::exit(3);
+            }
+        }
+        Err(e) => {
+            eprintln!("lỗi: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `native-routes <dist-runtime.json> [--context=web]`: in `SaolaGenerated.swift` (bảng route + màn hình).
+fn native_routes(file: &str, flags: &[String]) {
+    let mut context = "web".to_string();
+    for f in flags {
+        match f.strip_prefix("--context=") {
+            Some(v) => context = v.to_string(),
+            None => {
+                eprintln!("tuỳ chọn lạ: {f}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let json = std::fs::read_to_string(file).expect("đọc được tệp");
+    match saola_compiler::view::swift::routes_swift(&json, &context, file) {
+        Ok(code) => print!("{code}"),
+        Err(e) => {
+            eprintln!("lỗi: {e}");
+            std::process::exit(3);
+        }
+    }
+}
+
+/// `view-ssr <tệp.sao>`: in template Jinja (đích SSR) của view; thoát 3 nếu chưa hỗ trợ.
+fn view_swiftui(file: &str, flags: &[String]) {
+    use saola_compiler::source::SourceSplitter;
+    use saola_compiler::view::{parse_view, swift::compile_swiftui_css};
+    let mut name = None;
+    let mut layouts = None;
+    let mut css_files: Vec<String> = Vec::new();
+    for f in flags {
+        if let Some(v) = f.strip_prefix("--name=") {
+            name = Some(v.to_string());
+        } else if let Some(v) = f.strip_prefix("--layouts=") {
+            layouts = Some(v.to_string());
+        } else if let Some(v) = f.strip_prefix("--css=") {
+            css_files.push(v.to_string());
+        } else {
+            eprintln!("tuỳ chọn lạ: {f}");
+            std::process::exit(2);
+        }
+    }
+    let css_texts: Vec<String> = css_files.iter().map(|f| std::fs::read_to_string(f).unwrap_or_else(|e| panic!("đọc {f}: {e}"))).collect();
+    let css_refs: Vec<&str> = css_texts.iter().map(String::as_str).collect();
     let stem = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("View");
     let name = name.unwrap_or_else(|| format!("{}Screen", stem.chars().next().map(|c| c.to_ascii_uppercase().to_string() + &stem[1..]).unwrap_or_default()));
     let text = std::fs::read_to_string(file).expect("đọc được tệp");
@@ -1244,7 +1324,7 @@ fn view_swiftui(file: &str, flags: &[String]) {
         }
     });
     let loader = load.as_ref().map(|f| f as &dyn Fn(&str) -> Option<saola_compiler::view::View>);
-    match compile_swiftui(&parts, &name, file, loader) {
+    match compile_swiftui_css(&parts, &name, file, loader, &css_refs) {
         Ok(o) => {
             for w in &o.warnings {
                 eprintln!("cảnh báo: {w}");

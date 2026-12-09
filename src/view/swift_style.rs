@@ -1,0 +1,775 @@
+//! Style đã tính (`style.rs`) → bố cục và modifier SwiftUI (N3). Mô hình:
+//!
+//! - **Bố cục**: `display:flex` (row/column, `gap`, `align-items`, `justify-content`, `flex`) và khối thường → `HStack`/`VStack`; khối con
+//!   không có `width` tự giãn hết chiều ngang như CSS (`frame(maxWidth:.infinity)`); margin liền kề giữa anh em khối được gộp như CSS.
+//! - **Hộp** (trong ra ngoài): `padding` → `frame` → nền → viền → clip → bóng → `opacity` → margin. Giả định `box-sizing: border-box`
+//!   nếu CSS khai (mặc định CSS là content-box: cộng thêm padding và viền vào `width/height`).
+//! - **Chữ**: kế thừa theo môi trường SwiftUI nên chỉ đặt modifier ở phần tử TỰ khai thuộc tính; `font-size/weight/family` gộp thành một `.font`.
+//! - **Điều kiện động** (`:disabled`, `[aria-pressed=…]`, `li + li` trong `#foreach`…) thành `cond ? giá_trị : giá_trị_nền`, theo đúng thứ tự cascade.
+//! - **Tối/sáng**: tính hai lần (light, dark); khác nhau ở màu thì ra `Color.sao(light:dark:)`.
+use super::style::*;
+use std::rc::Rc;
+
+pub struct StyleNode {
+    pub info: Rc<ElemInfo>,
+    pub comp: Rc<Computed>,
+}
+
+pub struct Styler {
+    pub sheet: Sheet,
+    pub warns: Warns,
+    pub has_user_css: bool,
+    /// số quy tắc của CSS mặc định; quy tắc có `order` ≥ số này là của dự án
+    ua_count: usize,
+}
+
+/// CSS mặc định của trình duyệt (phần có nghĩa cho native). `body` có lề 8px như web.
+const UA: &str = "
+html, body, div, section, header, footer, main, nav, article, aside, form, fieldset, p, h1, h2, h3, h4, h5, h6, ul, ol, li, legend { display: block }
+body { margin: 8px }
+h1 { font-size: 2em; margin: .67em 0; font-weight: bold }
+h2 { font-size: 1.5em; margin: .83em 0; font-weight: bold }
+h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold }
+h4 { margin: 1.33em 0; font-weight: bold }
+h5 { font-size: .83em; margin: 1.67em 0; font-weight: bold }
+h6 { font-size: .67em; margin: 2.33em 0; font-weight: bold }
+p, ul, ol, fieldset { margin: 1em 0 }
+ul { list-style-type: disc; padding-left: 40px }
+ol { list-style-type: decimal; padding-left: 40px }
+ul ul, ol ul, ul ol, ol ol { margin: 0 }
+li { list-style-type: inherit }
+button, input, select, textarea { display: inline-block }
+strong, b { font-weight: bold }
+em, i { font-style: italic }
+small { font-size: .83em }
+legend { font-weight: bold }
+label { font-weight: 600; font-size: .9em }
+fieldset { border: 0; padding: 0; margin: 0 }
+";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Flow {
+    Block,
+    Row,
+    Col,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+    Stretch,
+    Baseline,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Justify {
+    Start,
+    Center,
+    End,
+    Between,
+    Around,
+}
+
+/// Điều cha cho biết về cách bày con.
+#[derive(Clone, Copy)]
+pub struct Parent {
+    pub flow: Flow,
+    /// cha ép con giãn theo trục ngang (khối hoặc cột có `align-items: stretch`)
+    pub stretch: bool,
+}
+
+pub struct Look {
+    /// biểu thức Swift Bool: ẩn phần tử (`display: none`)
+    pub hidden: Option<String>,
+    pub flow: Flow,
+    pub gap: f64,
+    pub cross: Align,
+    pub justify: Justify,
+    /// modifier chữ (môi trường) do phần tử tự khai
+    pub text: Vec<String>,
+    /// modifier hộp theo thứ tự trong→ngoài
+    pub boxed: Vec<String>,
+    /// margin và căn giữa `margin: auto`: luôn ngoài cùng (ngoài cả `Button`)
+    pub outer: Vec<String>,
+    pub margin_top: f64,
+    pub margin_bottom: f64,
+    /// có khai báo riêng của dự án (không tính CSS mặc định): quyết định có bỏ kiểu mặc định của nút/ô nhập
+    pub styled: bool,
+    pub grow: bool,
+    pub marker: Option<String>,
+}
+
+fn kw(s: &str) -> String {
+    s.trim().to_ascii_lowercase()
+}
+
+impl Styler {
+    pub fn new(user: &[&str]) -> Styler {
+        let warns = Warns::default();
+        let mut sheet = Sheet::parse(UA, &warns);
+        let ua_count = sheet.rules.len();
+        let mut has_user_css = false;
+        for css in user {
+            let s = Sheet::parse(css, &warns);
+            has_user_css |= !s.rules.is_empty();
+            let base = sheet.rules.len();
+            sheet.rules.extend(s.rules.into_iter().map(|mut r| {
+                r.order += base;
+                r
+            }));
+        }
+        Styler { sheet, warns, has_user_css, ua_count }
+    }
+
+    /// Nút gốc `html` và `body`.
+    pub fn roots(&self) -> Vec<StyleNode> {
+        let html = ElemInfo { tag: "html".into(), is_root: true, total: 1, ..Default::default() };
+        let body = ElemInfo { tag: "body".into(), total: 1, ..Default::default() };
+        let mut stack: Vec<StyleNode> = Vec::new();
+        for info in [html, body] {
+            let n = self.node(&stack, info);
+            stack.push(n);
+        }
+        stack
+    }
+
+    pub fn node(&self, stack: &[StyleNode], info: ElemInfo) -> StyleNode {
+        let chain: Vec<Rc<ElemInfo>> = stack.iter().map(|s| s.info.clone()).collect();
+        let own = collect(&self.sheet, &chain, &info, None);
+        StyleNode { comp: Rc::new(Computed { own, parent: stack.last().map(|p| p.comp.clone()) }), info: Rc::new(info) }
+    }
+
+    /// Style của `::before`/`::after` (con ảo của `n`); `None` nếu không có `content`.
+    pub fn pseudo(&self, stack: &[StyleNode], n: &StyleNode, which: &str) -> Option<StyleNode> {
+        let mut chain: Vec<Rc<ElemInfo>> = stack.iter().map(|s| s.info.clone()).collect();
+        let own = collect(&self.sheet, &chain, &n.info, Some(which));
+        chain.push(n.info.clone());
+        if !own.contains_key("content") && which != "placeholder" {
+            return None;
+        }
+        let info = ElemInfo { tag: format!("::{which}"), total: 1, ..Default::default() };
+        Some(StyleNode { comp: Rc::new(Computed { own, parent: Some(n.comp.clone()) }), info: Rc::new(info) })
+    }
+
+    // ───── truy vấn giá trị ─────
+
+    fn font_size_in(&self, c: &Computed, scheme: Scheme) -> f64 {
+        let parent = c.parent.as_ref().map(|p| self.font_size_in(p, scheme)).unwrap_or(16.0);
+        let Some(raw) = c.base("font-size", scheme) else { return parent };
+        let Some(raw) = c.resolve_vars(&raw, scheme) else { return parent };
+        match kw(&raw).as_str() {
+            "medium" => 16.0,
+            "small" => 13.0,
+            "x-small" => 10.0,
+            "large" => 18.0,
+            "x-large" => 24.0,
+            "xx-large" => 32.0,
+            "smaller" => parent / 1.2,
+            "larger" => parent * 1.2,
+            r => match r.strip_suffix('%') {
+                Some(p) => p.trim().parse::<f64>().map(|p| parent * p / 100.0).unwrap_or(parent),
+                None => len_px(r, parent).unwrap_or(parent),
+            },
+        }
+    }
+
+    fn em(&self, n: &StyleNode) -> f64 {
+        self.font_size_in(&n.comp, Scheme::Light)
+    }
+
+    /// Chuỗi lớp → biểu thức Swift: lớp không điều kiện đặt nền, lớp có điều kiện bọc thành `cond ? v : nền`.
+    fn chain(&self, n: &StyleNode, prop: &str, scheme: Scheme, conv: &dyn Fn(&str, Scheme) -> Option<String>, init: Option<&str>) -> Option<String> {
+        let mut expr: Option<String> = None;
+        for (conds, raw) in n.comp.layers(prop, scheme) {
+            let Some(raw) = n.comp.resolve_vars(&raw, scheme) else {
+                self.warns.add(format!("CSS: `{prop}` dùng var() không có giá trị: bỏ"));
+                continue;
+            };
+            let Some(val) = conv(&raw, scheme) else {
+                self.warns.add(format!("CSS: giá trị `{prop}: {raw}` chưa hỗ trợ: bỏ"));
+                continue;
+            };
+            expr = if conds.is_empty() {
+                Some(val)
+            } else {
+                let base = expr.or_else(|| init.map(str::to_string))?;
+                Some(format!("({} ? {val} : {base})", conds.join(" && ")))
+            };
+        }
+        expr
+    }
+
+    fn color_conv(&self, n: &StyleNode) -> impl Fn(&str, Scheme) -> Option<String> + '_ {
+        let node = n.comp.clone();
+        move |raw: &str, scheme: Scheme| {
+            if kw(raw) == "currentcolor" {
+                let own = node.base("color", scheme).and_then(|c| node.resolve_vars(&c, scheme)).and_then(|c| parse_color(&c));
+                return Some(own.map(|c| c.swift()).unwrap_or_else(|| "Color.primary".into()));
+            }
+            parse_color(raw).map(|c| c.swift())
+        }
+    }
+
+    /// Màu, hai chế độ sáng/tối.
+    fn color(&self, n: &StyleNode, prop: &str, init: Option<&str>) -> Option<String> {
+        let conv = self.color_conv(n);
+        let light = self.chain(n, prop, Scheme::Light, &conv, init);
+        let dark = self.chain(n, prop, Scheme::Dark, &conv, init);
+        match (light, dark) {
+            (Some(l), Some(d)) if l != d => Some(format!("Color.sao(light: {l}, dark: {d})")),
+            (Some(l), _) => Some(l),
+            (None, d) => d,
+        }
+    }
+
+    fn len(&self, n: &StyleNode, prop: &str, init: Option<&str>) -> Option<String> {
+        let em = self.em(n);
+        let conv = move |raw: &str, _: Scheme| len_px(raw, em).map(trim_f);
+        let light = self.chain(n, prop, Scheme::Light, &conv, init);
+        let dark = self.chain(n, prop, Scheme::Dark, &conv, init);
+        if light != dark {
+            self.warns.add(format!("CSS: `{prop}` khác nhau giữa chế độ sáng/tối: dùng giá trị chế độ sáng"));
+        }
+        light
+    }
+
+    /// Giá trị số không điều kiện (chế độ sáng) của một độ dài.
+    fn px(&self, n: &StyleNode, prop: &str) -> Option<f64> {
+        let raw = n.comp.base(prop, Scheme::Light)?;
+        let raw = n.comp.resolve_vars(&raw, Scheme::Light)?;
+        len_px(&raw, self.em(n))
+    }
+
+    fn word(&self, n: &StyleNode, prop: &str) -> Option<String> {
+        let raw = n.comp.base(prop, Scheme::Light)?;
+        n.comp.resolve_vars(&raw, Scheme::Light).map(|v| kw(&v))
+    }
+
+    pub fn color_of(&self, n: &StyleNode) -> Option<String> {
+        self.color(n, "color", None)
+    }
+
+    /// Màu nền của `body` (hoặc `html`) cho khung hệ thống phủ cả màn hình.
+    pub fn page_background(&self, stack: &[StyleNode]) -> Option<String> {
+        stack.iter().rev().find_map(|n| self.color(n, "background-color", None).filter(|c| c != "Color.sao(0, 0, 0, 0)"))
+    }
+
+    // ───── bố cục ─────
+
+    fn display(&self, n: &StyleNode) -> (Option<String>, String) {
+        // (điều kiện ẩn, giá trị hiển thị khi hiện)
+        let mut hidden: Option<String> = None;
+        let mut shown = "inline".to_string();
+        for (conds, raw) in n.comp.layers("display", Scheme::Light) {
+            let v = n.comp.resolve_vars(&raw, Scheme::Light).map(|v| kw(&v)).unwrap_or_default();
+            let is_none = v == "none";
+            if conds.is_empty() {
+                hidden = is_none.then(|| "true".to_string());
+                if !is_none {
+                    shown = v;
+                }
+            } else {
+                let c = conds.join(" && ");
+                hidden = Some(if is_none {
+                    match hidden {
+                        Some(h) if h == "true" => "true".into(),
+                        Some(h) => format!("({c} || {h})"),
+                        None => c,
+                    }
+                } else {
+                    match hidden {
+                        Some(h) if h == "true" => format!("(!({c}))"),
+                        Some(h) => format!("(!({c}) && {h})"),
+                        None => "false".into(),
+                    }
+                });
+                if !is_none {
+                    shown = v;
+                }
+            }
+        }
+        (hidden.filter(|h| h != "false"), shown)
+    }
+
+    pub fn look(&self, n: &StyleNode, parent: Parent, prev_margin_bottom: Option<f64>, tag: &str) -> Look {
+        let (hidden, display) = self.display(n);
+        let flex = display.contains("flex");
+        let flow = if flex {
+            match self.word(n, "flex-direction").as_deref() {
+                Some("column") | Some("column-reverse") => Flow::Col,
+                _ => Flow::Row,
+            }
+        } else {
+            if display.contains("grid") {
+                self.warns.add("CSS: display:grid chưa hỗ trợ, dùng khối xếp dọc");
+            }
+            Flow::Block
+        };
+        let gap_prop = if flow == Flow::Row { "column-gap" } else { "row-gap" };
+        let gap = if flow == Flow::Block { 0.0 } else { self.px(n, gap_prop).unwrap_or(0.0) };
+        let cross = match self.word(n, "align-items").as_deref() {
+            Some("center") => Align::Center,
+            Some("flex-start") | Some("start") | Some("self-start") => Align::Start,
+            Some("flex-end") | Some("end") | Some("self-end") => Align::End,
+            Some("baseline") => Align::Baseline,
+            _ => Align::Stretch,
+        };
+        let justify = match self.word(n, "justify-content").as_deref() {
+            Some("center") => Justify::Center,
+            Some("flex-end") | Some("end") => Justify::End,
+            Some("space-between") => Justify::Between,
+            Some("space-around") | Some("space-evenly") => Justify::Around,
+            _ => Justify::Start,
+        };
+        if self.word(n, "flex-wrap").is_some_and(|w| w == "wrap") {
+            self.warns.add("CSS: flex-wrap: wrap chưa hỗ trợ (dòng không xuống hàng)");
+        }
+
+        let grow = self.word(n, "flex-grow").and_then(|g| g.parse::<f64>().ok()).is_some_and(|g| g > 0.0);
+        let own_decls: Vec<&String> = n.comp.own.keys().collect();
+        self.warn_unsupported(&own_decls);
+
+        let styled = n.info.tag == tag && self.has_user_css && n.comp.own.keys().any(|k| !k.starts_with("--"))
+            && n.comp.own.values().flatten().any(|l| l.key.2 >= self.ua_count);
+
+        // ───── margin / padding ─────
+        let m = |side: &str| self.px(n, &format!("margin-{side}"));
+        let (mt, mr, mb, ml) = (m("top").unwrap_or(0.0), m("right").unwrap_or(0.0), m("bottom").unwrap_or(0.0), m("left").unwrap_or(0.0));
+        let margin_auto_x = self.word(n, "margin-left").as_deref() == Some("auto") && self.word(n, "margin-right").as_deref() == Some("auto");
+        let collapse = parent.flow == Flow::Block;
+        let mt_eff = if collapse && mt > 0.0 { (mt - prev_margin_bottom.unwrap_or(0.0).max(0.0)).max(0.0) } else { mt };
+        let side_expr = |prop: &str| self.len(n, prop, Some("0"));
+        let pad = ["top", "left", "bottom", "right"].map(|s| side_expr(&format!("padding-{s}")));
+        let pad_static = ["top", "right", "bottom", "left"].map(|s| self.px(n, &format!("padding-{s}")).unwrap_or(0.0));
+
+        let mut boxed: Vec<String> = Vec::new();
+        let mut outer: Vec<String> = Vec::new();
+        let mut text: Vec<String> = Vec::new();
+
+        // chữ
+        self.text_mods(n, &mut text);
+
+        if pad.iter().any(Option::is_some) {
+            let g = |i: usize| pad[i].clone().unwrap_or_else(|| "0".into());
+            boxed.push(format!(".padding(EdgeInsets(top: {}, leading: {}, bottom: {}, trailing: {}))", g(0), g(1), g(2), g(3)));
+        }
+
+        // ───── kích thước ─────
+        let border_static = ["top", "right", "bottom", "left"].map(|s| self.border_expr(n, s).and_then(|e| e.parse::<f64>().ok()).unwrap_or(0.0));
+        let border_box = self.word(n, "box-sizing").as_deref() == Some("border-box");
+        let extra_w = if border_box { 0.0 } else { pad_static[1] + pad_static[3] + border_static[1] + border_static[3] };
+        let extra_h = if border_box { 0.0 } else { pad_static[0] + pad_static[2] + border_static[0] + border_static[2] };
+        let dim = |prop: &str, extra: f64| -> (Option<f64>, bool) {
+            match self.word(n, prop).as_deref() {
+                Some(v) if v.ends_with('%') => (None, v == "100%"),
+                Some(_) => (self.px(n, prop).map(|x| x + extra), false),
+                None => (None, false),
+            }
+        };
+        let (w, w_full) = dim("width", extra_w);
+        let (min_w, _) = dim("min-width", extra_w);
+        let (max_w, max_w_full) = dim("max-width", extra_w);
+        let (h, h_full) = dim("height", extra_h);
+        let (min_h, _) = dim("min-height", extra_h);
+        let (max_h, _) = dim("max-height", extra_h);
+        let block_level = !matches!(display.as_str(), "inline" | "inline-block" | "inline-flex");
+        let fill_x = w_full || max_w_full && w.is_none() || (parent.stretch && block_level && w.is_none() && !(parent.flow == Flow::Row)) || (grow && parent.flow == Flow::Row);
+        let fill_y = h_full || (grow && parent.flow == Flow::Col);
+        let align = match self.word(n, "text-align").as_deref() {
+            Some("center") => ".center",
+            Some("right") | Some("end") => ".trailing",
+            _ => ".leading",
+        };
+        let mut frame: Vec<String> = Vec::new();
+        let tf = |v: f64| trim_f(v);
+        match (w, max_w) {
+            (Some(w), _) => {
+                frame.push(format!("minWidth: {}", tf(min_w.unwrap_or(w))));
+                frame.push(format!("maxWidth: {}", tf(w)));
+            }
+            (None, mw) => {
+                if let Some(v) = min_w {
+                    frame.push(format!("minWidth: {}", tf(v)));
+                }
+                match (mw, fill_x) {
+                    (Some(v), _) => frame.push(format!("maxWidth: {}", tf(v))),
+                    (None, true) => frame.push("maxWidth: .infinity".into()),
+                    _ => {}
+                }
+            }
+        }
+        match (h, max_h) {
+            (Some(h), _) => {
+                frame.push(format!("minHeight: {}", tf(min_h.unwrap_or(h))));
+                frame.push(format!("maxHeight: {}", tf(h)));
+            }
+            (None, mh) => {
+                if let Some(v) = min_h {
+                    frame.push(format!("minHeight: {}", tf(v)));
+                }
+                match (mh, fill_y) {
+                    (Some(v), _) => frame.push(format!("maxHeight: {}", tf(v))),
+                    (None, true) => frame.push("maxHeight: .infinity".into()),
+                    _ => {}
+                }
+            }
+        }
+        if !frame.is_empty() {
+            frame.push(format!("alignment: {align}"));
+            boxed.push(format!(".frame({})", frame.join(", ")));
+        }
+
+        // ───── nền, viền, bo góc ─────
+        let radii = ["top-left", "top-right", "bottom-right", "bottom-left"].map(|c| self.radius(n, c));
+        let shape = self.shape(radii);
+        if let Some(bg) = self.color(n, "background-color", Some("Color.clear")).filter(|c| !c.contains("Color.sao(0, 0, 0, 0)")) {
+            boxed.push(match &shape {
+                Some(s) => format!(".background({bg}, in: {s})"),
+                None => format!(".background({bg})"),
+            });
+        }
+        if n.comp.has_own("background-image") {
+            self.warns.add("CSS: background-image (ảnh/gradient) chưa hỗ trợ: bỏ");
+        }
+        self.borders(n, &shape, &mut boxed);
+        if self.word(n, "overflow").is_some_and(|o| matches!(o.as_str(), "hidden" | "clip" | "auto" | "scroll")) {
+            boxed.push(match &shape {
+                Some(s) => format!(".clipShape({s})"),
+                None => ".clipped()".into(),
+            });
+        }
+        if let Some(raw) = n.comp.base("box-shadow", Scheme::Light).and_then(|r| n.comp.resolve_vars(&r, Scheme::Light)) {
+            for s in self.shadows(&raw, n) {
+                boxed.push(s);
+            }
+        }
+        if let Some(o) = self.opacity(n) {
+            boxed.push(format!(".opacity({o})"));
+        }
+
+        // margin ngoài cùng
+        let mut mins = [mt_eff, mr, mb, ml];
+        if margin_auto_x {
+            mins[1] = 0.0;
+            mins[3] = 0.0;
+        }
+        if mins.iter().any(|v| *v != 0.0) {
+            outer.push(format!(".padding(EdgeInsets(top: {}, leading: {}, bottom: {}, trailing: {}))", tf(mins[0]), tf(mins[3]), tf(mins[2]), tf(mins[1])));
+        }
+        if margin_auto_x && (w.is_some() || max_w.is_some()) {
+            outer.push(".frame(maxWidth: .infinity)".into());
+        }
+
+        let marker = self.marker(n);
+        Look { hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker }
+    }
+
+    fn marker(&self, n: &StyleNode) -> Option<String> {
+        if n.info.tag != "li" {
+            return None;
+        }
+        match self.word(n, "list-style-type").as_deref() {
+            Some("disc") => Some("\"•\"".into()),
+            Some("circle") => Some("\"◦\"".into()),
+            Some("square") => Some("\"▪\"".into()),
+            Some("decimal") => Some(match &n.info.repeat {
+                Some((i, _)) => format!("\"\\({i} + 1).\""),
+                None => format!("\"{}.\"", n.info.idx + 1),
+            }),
+            _ => None,
+        }
+    }
+
+    fn opacity(&self, n: &StyleNode) -> Option<String> {
+        let conv = |raw: &str, _: Scheme| {
+            let t = raw.trim();
+            match t.strip_suffix('%') {
+                Some(p) => p.trim().parse::<f64>().ok().map(|v| trim_f(v / 100.0)),
+                None => t.parse::<f64>().ok().map(trim_f),
+            }
+        };
+        self.chain(n, "opacity", Scheme::Light, &conv, Some("1"))
+    }
+
+    /// Độ dày viền một cạnh dưới dạng biểu thức Swift (số hoặc `cond ? a : b`); `None` nếu không bao giờ có viền.
+    fn border_expr(&self, n: &StyleNode, side: &str) -> Option<String> {
+        let ws = n.comp.layers(&format!("border-{side}-width"), Scheme::Light);
+        let ss = n.comp.layers(&format!("border-{side}-style"), Scheme::Light);
+        let em = self.em(n);
+        let mut expr: Option<String> = None;
+        for (conds, sraw) in &ss {
+            let style = n.comp.resolve_vars(sraw, Scheme::Light).map(|v| kw(&v)).unwrap_or_default();
+            let width = ws.iter().rev().find(|(c, _)| c == conds).or(ws.last()).and_then(|(_, w)| n.comp.resolve_vars(w, Scheme::Light));
+            let v = if matches!(style.as_str(), "none" | "hidden" | "") {
+                0.0
+            } else {
+                match width.as_deref().map(kw).as_deref() {
+                    Some("thin") => 1.0,
+                    Some("medium") | None => 3.0,
+                    Some("thick") => 5.0,
+                    Some(w) => len_px(w, em).unwrap_or(0.0),
+                }
+            };
+            expr = if conds.is_empty() { Some(trim_f(v)) } else { Some(format!("({} ? {} : {})", conds.join(" && "), trim_f(v), expr.unwrap_or_else(|| "0".into()))) };
+        }
+        expr.filter(|e| e != "0")
+    }
+
+    fn radius(&self, n: &StyleNode, corner: &str) -> Option<(f64, bool)> {
+        let prop = format!("border-{corner}-radius");
+        let raw = self.word(n, &prop)?;
+        if let Some(p) = raw.strip_suffix('%') {
+            return p.trim().parse::<f64>().ok().filter(|p| *p > 0.0).map(|p| (p, true));
+        }
+        self.px(n, &prop).filter(|r| *r > 0.0).map(|r| (r, false))
+    }
+
+    /// `RoundedRectangle`/`UnevenRoundedRectangle`/`Capsule`; `None` nếu vuông góc.
+    fn shape(&self, r: [Option<(f64, bool)>; 4]) -> Option<String> {
+        if r.iter().all(Option::is_none) {
+            return None;
+        }
+        if r.iter().all(|x| x.is_some_and(|(v, pct)| pct && v >= 50.0)) {
+            return Some("Capsule()".into());
+        }
+        let v = |x: Option<(f64, bool)>| x.map(|(v, pct)| if pct { 0.0 } else { v }).unwrap_or(0.0);
+        let [tl, tr, br, bl] = [v(r[0]), v(r[1]), v(r[2]), v(r[3])];
+        Some(if tl == tr && tr == br && br == bl {
+            format!("RoundedRectangle(cornerRadius: {})", trim_f(tl))
+        } else {
+            format!("UnevenRoundedRectangle(topLeadingRadius: {}, bottomLeadingRadius: {}, bottomTrailingRadius: {}, topTrailingRadius: {})", trim_f(tl), trim_f(bl), trim_f(br), trim_f(tr))
+        })
+    }
+
+    fn borders(&self, n: &StyleNode, shape: &Option<String>, out: &mut Vec<String>) {
+        let sides = ["top", "right", "bottom", "left"];
+        let ex = sides.map(|s| self.border_expr(n, s));
+        if ex.iter().all(Option::is_none) {
+            return;
+        }
+        let cur = self.color(n, "color", Some("Color.primary")).unwrap_or_else(|| "Color.primary".into());
+        let color = |side: &str| self.color(n, &format!("border-{side}-color"), Some(&cur)).unwrap_or_else(|| cur.clone());
+        let colors = sides.map(color);
+        let stat = ex.clone().map(|e| e.as_deref().map(|x| x.parse::<f64>().ok()));
+        let styles = sides.map(|s| self.word(n, &format!("border-{s}-style")).unwrap_or_default());
+        let uniform = stat.iter().all(|w| matches!(w, Some(Some(_)))) && ex.iter().all(|e| *e == ex[0]) && colors.iter().all(|c| *c == colors[0]) && styles.iter().all(|s| *s == styles[0]);
+        if uniform {
+            let w = stat[0].unwrap().unwrap();
+            let stroke = match styles[0].as_str() {
+                "dashed" => format!("StrokeStyle(lineWidth: {0}, dash: [{1}, {1}])", trim_f(w), trim_f(w * 3.0)),
+                "dotted" => format!("StrokeStyle(lineWidth: {0}, lineCap: .round, dash: [0.1, {1}])", trim_f(w), trim_f(w * 2.0)),
+                _ => format!("StrokeStyle(lineWidth: {})", trim_f(w)),
+            };
+            if colors[0] != "Color.sao(0, 0, 0, 0)" {
+                let s = shape.clone().unwrap_or_else(|| "Rectangle()".into());
+                out.push(format!(".overlay({s}.strokeBorder({}, style: {stroke}))", colors[0]));
+            }
+            return;
+        }
+        for (i, side) in sides.iter().enumerate() {
+            let Some(w) = &ex[i] else { continue };
+            let (al, size) = match *side {
+                "top" => (".top", format!("height: {w}")),
+                "bottom" => (".bottom", format!("height: {w}")),
+                "left" => (".leading", format!("width: {w}")),
+                _ => (".trailing", format!("width: {w}")),
+            };
+            out.push(format!(".overlay(alignment: {al}) {{ Rectangle().fill({}).frame({size}) }}", colors[i]));
+        }
+        if shape.is_some() {
+            self.warns.add("CSS: viền khác nhau từng cạnh kèm bo góc: viền vẽ theo cạnh, không bo");
+        }
+    }
+
+    fn shadows(&self, raw: &str, n: &StyleNode) -> Vec<String> {
+        let mut out = Vec::new();
+        for part in split_commas(raw) {
+            if part.contains("inset") {
+                self.warns.add("CSS: box-shadow inset chưa hỗ trợ");
+                continue;
+            }
+            let mut nums = Vec::new();
+            let mut color = None;
+            for t in split_ws(&part) {
+                if let Some(c) = parse_color(&t) {
+                    color = Some(c);
+                } else if let Some(v) = len_px(&t, self.em(n)) {
+                    nums.push(v);
+                }
+            }
+            if nums.len() < 2 {
+                continue;
+            }
+            let c = color.unwrap_or(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.25 });
+            out.push(format!(".shadow(color: {}, radius: {}, x: {}, y: {})", c.swift(), trim_f(nums.get(2).copied().unwrap_or(0.0) / 2.0), trim_f(nums[0]), trim_f(nums[1])));
+        }
+        out
+    }
+
+    fn text_mods(&self, n: &StyleNode, out: &mut Vec<String>) {
+        let own = |p: &str| n.comp.has_own(p);
+        // font
+        if own("font-size") || own("font-weight") || own("font-family") || own("line-height") {
+            let size = self.font_size_in(&n.comp, Scheme::Light);
+            let weight = {
+                let conv = |raw: &str, _: Scheme| {
+                    Some(
+                        match kw(raw).as_str() {
+                            "normal" | "400" => ".regular",
+                            "bold" | "bolder" | "700" => ".bold",
+                            "lighter" | "300" => ".light",
+                            "100" => ".ultraLight",
+                            "200" => ".thin",
+                            "500" => ".medium",
+                            "600" => ".semibold",
+                            "800" => ".heavy",
+                            "900" => ".black",
+                            _ => return None,
+                        }
+                        .to_string(),
+                    )
+                };
+                self.chain(n, "font-weight", Scheme::Light, &conv, Some(".regular"))
+            };
+            let design = match self.word(n, "font-family").as_deref().map(|f| f.split(',').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').to_string()) {
+                Some(f) if matches!(f.as_str(), "monospace" | "ui-monospace" | "menlo" | "monaco" | "courier" | "courier new" | "consolas") => Some(".monospaced"),
+                Some(f) if matches!(f.as_str(), "serif" | "ui-serif" | "georgia" | "times" | "times new roman") => Some(".serif"),
+                Some(f) if f == "ui-rounded" => Some(".rounded"),
+                Some(f) if matches!(f.as_str(), "" | "system-ui" | "-apple-system" | "sans-serif" | "ui-sans-serif" | "inherit" | "blinkmacsystemfont" | "segoe ui" | "helvetica" | "helvetica neue" | "arial") => None,
+                Some(f) => {
+                    self.warns.add(format!("CSS: font-family `{f}` chưa nạp được, dùng font hệ thống"));
+                    None
+                }
+                None => None,
+            };
+            let mut args = vec![format!("size: {}", trim_f(size))];
+            if let Some(w) = weight {
+                args.push(format!("weight: {w}"));
+            }
+            if let Some(d) = design {
+                args.push(format!("design: {d}"));
+            }
+            out.push(format!(".font(.system({}))", args.join(", ")));
+            // khoảng cách dòng
+            if own("line-height") || own("font-size") {
+                if let Some(lh) = self.word(n, "line-height") {
+                    let px = if let Ok(m) = lh.parse::<f64>() { Some(m * size) } else { len_px(&lh, size) };
+                    if let Some(px) = px {
+                        let extra = px - size * 1.2;
+                        if extra > 0.5 || own("line-height") {
+                            out.push(format!(".lineSpacing({})", trim_f(extra.max(0.0))));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(c) = self.color(n, "color", Some("Color.primary")).filter(|_| own("color")) {
+            out.push(format!(".foregroundStyle({c})"));
+        }
+        if own("font-style") {
+            let conv = |raw: &str, _: Scheme| Some(if matches!(kw(raw).as_str(), "italic" | "oblique") { "true" } else { "false" }.to_string());
+            if let Some(e) = self.chain(n, "font-style", Scheme::Light, &conv, Some("false")) {
+                out.push(if e == "true" { ".italic()".into() } else { format!(".italic({e})") });
+            }
+        }
+        if own("letter-spacing") {
+            if let Some(v) = self.len(n, "letter-spacing", Some("0")) {
+                out.push(format!(".tracking({v})"));
+            }
+        }
+        if own("text-align") {
+            match self.word(n, "text-align").as_deref() {
+                Some("center") => out.push(".multilineTextAlignment(.center)".into()),
+                Some("right") | Some("end") => out.push(".multilineTextAlignment(.trailing)".into()),
+                Some("left") | Some("start") => out.push(".multilineTextAlignment(.leading)".into()),
+                _ => {}
+            }
+        }
+        if own("text-transform") {
+            match self.word(n, "text-transform").as_deref() {
+                Some("uppercase") => out.push(".textCase(.uppercase)".into()),
+                Some("lowercase") => out.push(".textCase(.lowercase)".into()),
+                _ => {}
+            }
+        }
+        if own("text-decoration-line") {
+            for (kwd, m) in [("line-through", "strikethrough"), ("underline", "underline")] {
+                let conv = move |raw: &str, _: Scheme| Some(if raw.contains(kwd) { "true" } else { "false" }.to_string());
+                if let Some(e) = self.chain(n, "text-decoration-line", Scheme::Light, &conv, Some("false")) {
+                    if e == "true" || e.contains("? true") {
+                        out.push(if e == "true" { format!(".{m}()") } else { format!(".{m}({e})") });
+                    }
+                }
+            }
+        }
+        if own("white-space") && matches!(self.word(n, "white-space").as_deref(), Some("nowrap") | Some("pre")) {
+            out.push(".lineLimit(1)".into());
+        }
+    }
+
+    fn warn_unsupported(&self, props: &[&String]) {
+        const KNOWN: &[&str] = &[
+            "display", "font", "flex-direction", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "gap", "row-gap", "column-gap", "align-items", "justify-content", "width", "height", "min-width",
+            "max-width", "min-height", "max-height", "box-sizing", "overflow", "opacity", "color", "font-size", "font-weight", "font-style", "font-family", "line-height", "letter-spacing",
+            "text-align", "text-transform", "text-decoration-line", "white-space", "list-style-type", "background-color", "background-image", "box-shadow", "content", "text-overflow",
+            "overflow-wrap", "word-break", "color-scheme", "align-self", "accent-color", "outline", "outline-offset", "outline-width", "outline-style", "outline-color", "cursor", "transition",
+            "user-select", "pointer-events", "-webkit-tap-highlight-color", "-webkit-font-smoothing", "appearance", "-webkit-appearance", "resize", "text-rendering", "vertical-align", "will-change",
+            "-webkit-text-size-adjust", "text-size-adjust", "scroll-behavior", "tab-size", "caret-color", "touch-action", "isolation", "transition-property", "transition-duration", "transition-timing-function",
+        ];
+        for p in props {
+            let name = p.as_str();
+            if name.starts_with("--") || name.starts_with("padding-") || name.starts_with("margin-") || name.starts_with("border-") || KNOWN.contains(&name) {
+                continue;
+            }
+            self.warns.add(format!("CSS: thuộc tính `{name}` chưa hỗ trợ trên native: bỏ"));
+        }
+    }
+}
+
+fn split_commas(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut depth) = (Vec::new(), String::new(), 0i32);
+    for ch in s.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            ',' if depth == 0 => out.push(std::mem::take(&mut cur)),
+            c => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+fn split_ws(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut depth) = (Vec::new(), String::new(), 0i32);
+    for ch in s.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}

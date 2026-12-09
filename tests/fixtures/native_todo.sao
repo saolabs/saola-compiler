@@ -27,6 +27,13 @@
         }
     }
 
+    async function mounted() {
+        const next = (await App.API.getHttpService().get(App.Router.href('api.todos.index'))).data;
+        setItems(next);
+        setCount(next.length);
+        setDone(next.filter((t: any) => t.done).length);
+    }
+
     async function add() {
         const value = title.trim();
         if (value && await change('POST', 'api.todos.store', {}, { title: value })) setTitle('');
@@ -53,7 +60,7 @@
     <form @submit.prevent(add())>
       <label for="title">Việc mới</label>
       <div class="composer">
-        <input id="title" @bind(title) placeholder="Ví dụ: Đọc tài liệu Saola">
+        <input id="title" name="title" @bind(title) placeholder="Ví dụ: Đọc tài liệu Saola">
         <button type="submit" @disabled(busy)>Thêm</button>
       </div>
     </form>
@@ -61,7 +68,7 @@
     <p #if="items.length == 0">Chưa có việc nào.</p>
     <ul aria-label="Danh sách công việc">
       <li #foreach="items as item" #key="item.id">
-        <button type="button" @disabled(busy) @click(toggle(item))>{{ item.title }}</button>
+        <button type="button" aria-pressed="{{ item.done }}" @disabled(busy) @click(toggle(item))>{{ item.title }}</button>
         <button type="button" aria-label="Xóa {{ item.title }}" @disabled(busy) @click(remove(item))>Xóa</button>
       </li>
     </ul>
