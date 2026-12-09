@@ -19,6 +19,7 @@ mod html;
 mod imports;
 mod memo;
 mod jinja;
+pub mod layout;
 mod parser;
 mod scoped;
 mod script;
