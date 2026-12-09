@@ -727,7 +727,7 @@ fn js_text_literal(text: &str) -> R<String> {
     Ok(decoded.replace('\\', "\\\\").replace('\'', "\\'").replace('\r', "").replace('\n', "\\n"))
 }
 
-fn decode_entities(s: &str) -> R<String> {
+pub(super) fn decode_entities(s: &str) -> R<String> {
     if !s.contains('&') {
         return Ok(s.to_string());
     }

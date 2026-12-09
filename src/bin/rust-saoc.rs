@@ -39,6 +39,9 @@ fn main() {
             view_file(file, format, view_path.unwrap_or("parity.view"))
         }
         [cmd, file] if cmd == "view-ssr" => view_ssr(file),
+        // `view-swiftui <tệp.sao> [--name=<Struct>] [--layouts=<thư mục>]`: mã SwiftUI của view (N1). Có `--layouts` thì giải `@extends` từ
+        // `<thư mục>/<tên>.sao`; không có thì nội dung các `@block` đi vào NativeShell.
+        [cmd, file, flags @ ..] if cmd == "view-swiftui" => view_swiftui(file, flags),
         [cmd, file, flags @ ..] if cmd == "compile" => compile_cmd(file, flags),
         [cmd, file] if cmd == "handler-diff" => handler_diff(file),
         [cmd] if cmd == "normalize-js" => {
@@ -1214,6 +1217,47 @@ fn view_file(file: &str, format: saola_compiler::view::ViewFormat, view_path: &s
 }
 
 /// `view-ssr <tệp.sao>`: in template Jinja (đích SSR) của view; thoát 3 nếu chưa hỗ trợ.
+fn view_swiftui(file: &str, flags: &[String]) {
+    use saola_compiler::source::SourceSplitter;
+    use saola_compiler::view::{parse_view, swift::compile_swiftui};
+    let mut name = None;
+    let mut layouts = None;
+    for f in flags {
+        if let Some(v) = f.strip_prefix("--name=") {
+            name = Some(v.to_string());
+        } else if let Some(v) = f.strip_prefix("--layouts=") {
+            layouts = Some(v.to_string());
+        } else {
+            eprintln!("tuỳ chọn lạ: {f}");
+            std::process::exit(2);
+        }
+    }
+    let stem = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("View");
+    let name = name.unwrap_or_else(|| format!("{}Screen", stem.chars().next().map(|c| c.to_ascii_uppercase().to_string() + &stem[1..]).unwrap_or_default()));
+    let text = std::fs::read_to_string(file).expect("đọc được tệp");
+    let parts = SourceSplitter::default().split(&text).expect("tách được");
+    let load = layouts.map(|dir| {
+        move |n: &str| {
+            let t = std::fs::read_to_string(format!("{dir}/{}.sao", n.trim_start_matches("layouts."))).ok()?;
+            let p = SourceSplitter::default().split(&t).ok()?;
+            parse_view(&p.blade).ok()
+        }
+    });
+    let loader = load.as_ref().map(|f| f as &dyn Fn(&str) -> Option<saola_compiler::view::View>);
+    match compile_swiftui(&parts, &name, file, loader) {
+        Ok(o) => {
+            for w in &o.warnings {
+                eprintln!("cảnh báo: {w}");
+            }
+            print!("{}", o.code);
+        }
+        Err(e) => {
+            eprintln!("UNSUPPORTED: {e}");
+            std::process::exit(3);
+        }
+    }
+}
+
 fn view_ssr(file: &str) {
     use saola_compiler::source::SourceSplitter;
     use saola_compiler::view::{compile_ssr, Whitespace};

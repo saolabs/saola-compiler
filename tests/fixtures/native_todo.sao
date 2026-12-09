@@ -1,0 +1,39 @@
+<script setup lang="ts">
+    @vars(todos: any[] = [], total: number = 0, completed: number = 0)
+    @state(items: any[] = todos)
+    @state(error: string = '')
+    @state(busy: boolean = false)
+    @state(title: string = '')
+
+    async function add() {}
+    async function toggle(item: any) {}
+    async function remove(item: any) {}
+</script>
+<template>
+@extends('layouts.app')
+@section('title', 'Việc cần làm')
+@block('content')
+  <main>
+    <header>
+      <p class="label">CÔNG VIỆC CÁ NHÂN</p>
+      <h1>Việc cần làm</h1>
+      <p role="status">{{ items.length }} việc</p>
+    </header>
+    <form @submit.prevent(add())>
+      <label for="title">Việc mới</label>
+      <div class="composer">
+        <input id="title" @bind(title) placeholder="Ví dụ: Đọc tài liệu Saola">
+        <button type="submit" @disabled(busy)>Thêm</button>
+      </div>
+    </form>
+    <p role="alert" #if="error">{{ error }}</p>
+    <p #if="items.length == 0">Chưa có việc nào.</p>
+    <ul aria-label="Danh sách công việc">
+      <li #foreach="items as item" #key="item.id">
+        <button type="button" @disabled(busy) @click(toggle(item))>{{ item.title }}</button>
+        <button type="button" aria-label="Xóa {{ item.title }}" @disabled(busy) @click(remove(item))>Xóa</button>
+      </li>
+    </ul>
+  </main>
+@endblock
+</template>

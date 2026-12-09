@@ -20,6 +20,7 @@ mod imports;
 mod memo;
 mod jinja;
 pub mod layout;
+pub mod swift;
 mod parser;
 mod scoped;
 mod script;
