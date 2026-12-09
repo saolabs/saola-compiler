@@ -21,6 +21,7 @@ mod memo;
 mod jinja;
 pub mod layout;
 pub mod swift;
+pub mod ts;
 mod parser;
 mod scoped;
 mod script;

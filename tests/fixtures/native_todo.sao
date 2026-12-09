@@ -1,13 +1,44 @@
 <script setup lang="ts">
     @vars(todos: any[] = [], total: number = 0, completed: number = 0)
     @state(items: any[] = todos)
+    @state(count: number = total)
+    @state(done: number = completed)
     @state(error: string = '')
     @state(busy: boolean = false)
     @state(title: string = '')
 
-    async function add() {}
-    async function toggle(item: any) {}
-    async function remove(item: any) {}
+    async function change(method: string, route: string, params?: object, payload?: object): Promise<boolean> {
+        if (busy) return false;
+        setBusy(true);
+        setError('');
+        try {
+            const http = App.API.getHttpService();
+            await http.request(method, App.Router.href(route, params ?? {}), payload ?? null);
+            const next = (await http.get(App.Router.href('api.todos.index'))).data;
+            setItems(next);
+            setCount(next.length);
+            setDone(next.filter((t: any) => t.done).length);
+            setBusy(false);
+            return true;
+        } catch {
+            setError('Không thể lưu thay đổi. Thử lại sau.');
+            setBusy(false);
+            return false;
+        }
+    }
+
+    async function add() {
+        const value = title.trim();
+        if (value && await change('POST', 'api.todos.store', {}, { title: value })) setTitle('');
+    }
+
+    async function toggle(item: any) {
+        await change('PATCH', 'api.todos.update', { id: item.id }, { done: !item.done });
+    }
+
+    async function remove(item: any) {
+        await change('DELETE', 'api.todos.destroy', { id: item.id });
+    }
 </script>
 <template>
 @extends('layouts.app')
@@ -17,7 +48,7 @@
     <header>
       <p class="label">CÔNG VIỆC CÁ NHÂN</p>
       <h1>Việc cần làm</h1>
-      <p role="status">{{ items.length }} việc</p>
+      <p role="status">{{ done }}/{{ count }} đã xong</p>
     </header>
     <form @submit.prevent(add())>
       <label for="title">Việc mới</label>

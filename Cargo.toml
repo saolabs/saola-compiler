@@ -23,6 +23,11 @@ path = "src/bin/rust-saoc.rs"
 regex = "1"
 md5 = "0.7"
 serde_json = { version = "1", features = ["preserve_order"] }
+oxc_parser = "0.162.0"
+oxc_allocator = "0.162.0"
+oxc_ast = "0.162.0"
+oxc_span = "0.162.0"
+oxc_syntax = "0.162.0"
 
 [dev-dependencies]
 minijinja = "2.24"
