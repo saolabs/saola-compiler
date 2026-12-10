@@ -15,9 +15,7 @@
             const http = App.API.getHttpService();
             await http.request(method, App.Router.href(route, params ?? {}), payload ?? null);
             const next = (await http.get(App.Router.href('api.todos.index'))).data;
-            setItems(next);
-            setCount(next.length);
-            setDone(next.filter((t: any) => t.done).length);
+            show(next);
             setBusy(false);
             return true;
         } catch {
@@ -27,11 +25,15 @@
         }
     }
 
-    async function mounted() {
-        const next = (await App.API.getHttpService().get(App.Router.href('api.todos.index'))).data;
+    function show(next: any) {
         setItems(next);
         setCount(next.length);
         setDone(next.filter((t: any) => t.done).length);
+    }
+
+    // Đồng bộ: server gửi lại cả danh sách khi mở luồng và mỗi khi có thay đổi (từ web, iOS, Android).
+    function mounted() {
+        App.API.getHttpService().listen(App.Router.href('api.todos.stream'), show);
     }
 
     async function add() {

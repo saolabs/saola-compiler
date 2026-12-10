@@ -75,6 +75,7 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
     for f in &funcs {
         cx.fns.insert(f.name.clone(), FnSig { params: f.params.clone(), ret: f.ret, is_async: f.is_async });
     }
+    let uses_live = script.setup_content.iter().any(|c| c.contains(".listen("));
     let mut out = String::new();
     out.push_str(&format!("// Sinh bởi rust-saoc view-swiftui từ {source}. Đừng sửa: sửa view .sao.\nimport SwiftUI\nimport SaolaKit\n\n"));
     let has_children = uses_children(&nodes);
@@ -117,6 +118,9 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
                 out.push_str(&format!("    var {}: {} {{ {} }}\n", ident(name), swift_name(ty), cx.value(value, ty)?));
             }
         }
+    }
+    if uses_live {
+        out.push_str("    @State private var __live = SaolaLive()\n");
     }
     if has_children {
         params.push("@ViewBuilder children: () -> Children".into());
@@ -185,6 +189,10 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
     // vòng đời: hàm `mounted()` của script chạy khi màn hình hiện (SwiftUI `.task`)
     if let Some(f) = funcs.iter().find(|f| matches!(f.name.as_str(), "mounted" | "onMounted") && f.params.is_empty() && f.body.is_some()) {
         out.push_str(&format!("        .task {{ {} }}\n", if f.is_async { format!("_ = try? await {}()", ident(&f.name)) } else { format!("{}()", ident(&f.name)) }));
+    }
+    if uses_live {
+        // luồng thời gian thực theo màn hình: mở khi hiện, đóng khi ẩn (app xuống nền thì SaolaLive tự tạm dừng)
+        out.push_str("        .onAppear { __live.start() }\n        .onDisappear { __live.stop() }\n");
     }
     out.push_str("    }\n}\n");
     if let Some(st) = &styler {
@@ -792,6 +800,16 @@ impl Cx {
                 }
                 let (o, t) = self.tx(obj)?;
                 match (t, name.as_str()) {
+                    (Http, "listen") => {
+                        let [url, Expr::Ident(f)] = args else { return unsupported("listen(url, hàm) cần một URL và tên một hàm của script") };
+                        let ok = self.fns.get(f).is_some_and(|sig| sig.params.len() == 1 && sig.params[0].ty == Val && !sig.is_async && sig.ret == Void);
+                        if !ok {
+                            return unsupported(format!("listen: `{f}` phải là hàm của script không async, nhận một tham số kiểu any, không trả giá trị"));
+                        }
+                        let u = self.args(std::slice::from_ref(url), &[Str])?.remove(0);
+                        let cb = if kt() { format!("{{ __v -> {}(__v) }}", ident(f)) } else { format!("{{ __v in {}(__v) }}", ident(f)) };
+                        Ok((format!("__live.listen({u}) {cb}"), Void, false))
+                    }
                     (Http, "request") => Ok((format!("{o}.request({})", self.args(args, &[Str, Str, Val])?.join(", ")), Val, true)),
                     (Http, "get" | "delete") => Ok((format!("{o}.{name}({})", self.args(args, &[Str])?.join(", ")), Val, true)),
                     (Http, "post" | "put" | "patch") => Ok((format!("{o}.{name}({})", self.args(args, &[Str, Val])?.join(", ")), Val, true)),
@@ -1780,10 +1798,14 @@ mod tests {
             "self.done = saolaLength(saolaFilter(next, { (t: SaolaValue) -> Bool in saolaTruthy(t.done) }))",
             "} catch {",
             // `a && await b` giữ đoản mạch qua biến tạm
-            "var __t3 = saolaTruthy(value)",
-            "if __t3 {",
-            "__t3 = __t4",
-            "func toggle(_ item: SaolaValue) async throws {",
+            "var __t2 = saolaTruthy(value)",
+            "if __t2 {",
+            "__t2 = __t3",
+                        "@State private var __live = SaolaLive()",
+            "__live.listen(SaolaRoutes.href(\"api.todos.stream\")) { __v in show(__v) }",
+            ".onAppear { __live.start() }",
+            ".onDisappear { __live.stop() }",
+"func toggle(_ item: SaolaValue) async throws {",
         ] {
             assert!(c.contains(want), "thiếu `{want}` trong:\n{c}");
         }

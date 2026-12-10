@@ -231,6 +231,10 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
             }
         }
     }
+    let uses_live = script.setup_content.iter().any(|c| c.contains(".listen("));
+    if uses_live {
+        fields.push("    val __live = SaolaLive()".into());
+    }
     let has_children = uses_children(&nodes);
     if has_children {
         params.push("children: @Composable () -> Unit = {}".into());
@@ -323,6 +327,9 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
     if funcs.iter().any(|f| matches!(f.name.as_str(), "mounted" | "onMounted") && f.params.is_empty() && f.body.is_some()) {
         let f = funcs.iter().find(|f| matches!(f.name.as_str(), "mounted" | "onMounted")).unwrap();
         out.push_str(&format!("    LaunchedEffect(Unit) {{ m.{}() }}\n", ident(&f.name)));
+    }
+    if uses_live {
+        out.push_str("    SaolaLiveEffect(m.__live)\n");
     }
     out.push_str(&format!("    SaolaShell({title_arg}{shell_args}) {{\n"));
     for line in indent(indent(shell_lines)) {
@@ -814,9 +821,12 @@ mod tests {
             "val __t1 = http.get(SaolaRoutes.href(\"api.todos.index\"))",
             "saolaFilter(next, { t: SaolaValue -> saolaTruthy(t[\"done\"]) })",
             "} catch (e: Exception) {",
-            "var __t3 = saolaTruthy(value)",
-            "if (__t3) {",
-            "suspend fun toggle(item: SaolaValue) {",
+            "var __t2 = saolaTruthy(value)",
+            "if (__t2) {",
+                        "val __live = SaolaLive()",
+            "__live.listen(SaolaRoutes.href(\"api.todos.stream\")) { __v -> show(__v) }",
+            "SaolaLiveEffect(m.__live)",
+"suspend fun toggle(item: SaolaValue) {",
             "LaunchedEffect(Unit) { m.mounted() }",
         ] {
             assert!(c.contains(want), "thiếu `{want}` trong:\n{c}");
