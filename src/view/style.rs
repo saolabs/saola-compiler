@@ -640,7 +640,8 @@ fn and(mut a: Conds, b: Conds) -> Conds {
 }
 
 fn swift_lit(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    let esc = s.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{}\"", if super::swift::kt() { esc.replace('$', "\\$") } else { esc })
 }
 
 fn match_compound(c: &Compound, n: &ElemInfo) -> Option<Conds> {
@@ -688,6 +689,10 @@ fn match_compound(c: &Compound, n: &ElemInfo) -> Option<Conds> {
                     conds,
                     vec![match op {
                         AttrOp::Eq => format!("{code} == {w}"),
+                        AttrOp::Prefix if super::swift::kt() => format!("{code}.startsWith({w})"),
+                        AttrOp::Suffix if super::swift::kt() => format!("{code}.endsWith({w})"),
+                        AttrOp::Word if super::swift::kt() => format!("{code}.split(\" \").contains({w})"),
+                        AttrOp::Dash if super::swift::kt() => format!("({code} == {w} || {code}.startsWith({}))", swift_lit(&format!("{want}-"))),
                         AttrOp::Prefix => format!("{code}.hasPrefix({w})"),
                         AttrOp::Suffix => format!("{code}.hasSuffix({w})"),
                         AttrOp::Contains => format!("{code}.contains({w})"),
@@ -1177,7 +1182,8 @@ pub struct Rgba {
 impl Rgba {
     pub fn swift(&self) -> String {
         let (r, g, b) = (self.r.round() as i32, self.g.round() as i32, self.b.round() as i32);
-        if (self.a - 1.0).abs() < 1e-3 { format!("Color.sao({r}, {g}, {b})") } else { format!("Color.sao({r}, {g}, {b}, {})", trim_f(self.a)) }
+        let ctor = if super::swift::kt() { "sao" } else { "Color.sao" };
+        if (self.a - 1.0).abs() < 1e-3 { format!("{ctor}({r}, {g}, {b})") } else { format!("{ctor}({r}, {g}, {b}, {})", trim_f(self.a)) }
     }
 }
 

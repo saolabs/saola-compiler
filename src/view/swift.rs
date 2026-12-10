@@ -20,6 +20,23 @@ use super::style::trim_f;
 
 type R<T> = Result<T, ViewError>;
 
+thread_local! {
+    /// Ngôn ngữ đích của lượt dịch đang chạy: `false` = Swift (SwiftUI), `true` = Kotlin (Compose). Đặt ở đầu mỗi `compile_*`;
+    /// tầng biểu thức/câu lệnh (`Cx`) dùng chung cho cả hai nên chỉ khác ở chỗ cú pháp (ba ngôi, closure, await, literal).
+    static KOTLIN: Cell<bool> = const { Cell::new(false) };
+}
+
+mod compose;
+pub use compose::{compile_compose_css, routes_kotlin};
+
+pub(super) fn set_kotlin(on: bool) {
+    KOTLIN.with(|k| k.set(on));
+}
+
+pub(super) fn kt() -> bool {
+    KOTLIN.with(|k| k.get())
+}
+
 fn unsupported<T>(what: impl Into<String>) -> R<T> {
     Err(ViewError::Unsupported(what.into()))
 }
@@ -305,6 +322,16 @@ fn ty_of(ty: Option<&str>) -> Ty {
 }
 
 fn swift_name(ty: Ty) -> &'static str {
+    if kt() {
+        return match ty {
+            Ty::Str => "String",
+            Ty::Bool => "Boolean",
+            Ty::Num => "Double",
+            Ty::Val => "SaolaValue",
+            Ty::Http => "SaolaHttpService",
+            Ty::Void => "Unit",
+        };
+    }
     match ty {
         Ty::Str => "String",
         Ty::Bool => "Bool",
@@ -319,9 +346,20 @@ fn default_of(ty: Ty) -> &'static str {
     match ty {
         Ty::Str => "\"\"",
         Ty::Bool => "false",
+        Ty::Num if kt() => "0.0",
         Ty::Num => "0",
+        _ if kt() => "SaolaValue.Null",
         _ => "SaolaValue.null",
     }
+}
+
+fn null_code() -> &'static str {
+    if kt() { "SaolaValue.Null" } else { "SaolaValue.null" }
+}
+
+/// Số trong nguồn thành literal đích (Kotlin không nhận `0` cho Double).
+fn num_lit(n: &str) -> String {
+    if kt() && !n.contains(['.', 'e', 'E']) { format!("{n}.0") } else { n.to_string() }
 }
 
 const KEYWORDS: &[&str] = &[
@@ -330,8 +368,13 @@ const KEYWORDS: &[&str] = &[
     "continue", "guard", "defer", "do", "try", "catch", "throw", "throws", "Type", "Self", "associatedtype", "typealias",
 ];
 
+const KT_KEYWORDS: &[&str] = &[
+    "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null", "object", "package", "return", "super", "this", "throw",
+    "true", "try", "typealias", "typeof", "val", "var", "when", "while", "it",
+];
+
 fn ident(name: &str) -> String {
-    if KEYWORDS.contains(&name) { format!("`{name}`") } else { name.to_string() }
+    if (if kt() { KT_KEYWORDS } else { KEYWORDS }).contains(&name) { format!("`{name}`") } else { name.to_string() }
 }
 
 fn swift_str(s: &str) -> String {
@@ -339,6 +382,7 @@ fn swift_str(s: &str) -> String {
     for c in s.chars() {
         match c {
             '\\' => out.push_str("\\\\"),
+            '$' if kt() => out.push_str("\\$"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
             '\r' => {}
@@ -354,6 +398,8 @@ fn swift_str(s: &str) -> String {
 enum Kind {
     Var,
     State,
+    /// `@computed/@let/@const`: chỉ đọc như `Var`, nhưng ở Kotlin nằm trong model (`m.x`) chứ không phải tham số composable
+    Computed,
 }
 
 struct FnSig {
@@ -390,6 +436,7 @@ fn coerce(code: &str, from: Ty, to: Ty) -> R<String> {
         (Val | Num | Bool, Str) => format!("saolaText({code})"),
         (Val, Num) => format!("saolaNumber({code})"),
         (Str, Num) => format!("saolaNumber(SaolaValue({code}))"),
+        (Bool, Num) if kt() => format!("(if ({code}) 1.0 else 0.0)"),
         (Bool, Num) => format!("({code} ? 1.0 : 0.0)"),
         _ => unreachable!(),
     })
@@ -453,10 +500,10 @@ impl Cx {
                 }
             }
             Decl::Computed(cs) => cs.iter().for_each(|c| {
-                self.names.insert(c.name.clone(), (Kind::Var, ty_of(c.ty.as_deref())));
+                self.names.insert(c.name.clone(), (Kind::Computed, ty_of(c.ty.as_deref())));
             }),
             Decl::Plain { name, ty, .. } => {
-                self.names.insert(name.clone(), (Kind::Var, ty_of(ty.as_deref())));
+                self.names.insert(name.clone(), (Kind::Computed, ty_of(ty.as_deref())));
             }
         }
     }
@@ -474,7 +521,16 @@ impl Cx {
         if let Some((_, t)) = self.locals.borrow().iter().rev().find(|(n, _)| n == name) {
             return Some((ident(name), *t));
         }
-        self.names.get(name).map(|(_, t)| (if self.in_method.get() { format!("self.{}", ident(name)) } else { ident(name) }, *t))
+        self.names.get(name).map(|(k, t)| {
+            let id = ident(name);
+            let code = match (self.in_method.get(), kt(), k) {
+                (true, true, _) => format!("this.{id}"),
+                (true, false, _) => format!("self.{id}"),
+                (false, true, Kind::State | Kind::Computed) => format!("m.{id}"),
+                (false, _, _) => id,
+            };
+            (code, *t)
+        })
     }
 
     /// Kiểu của state `name` (`None` nếu không phải `@state`).
@@ -501,9 +557,9 @@ impl Cx {
     fn tx(&self, e: &Expr) -> R<(String, Ty)> {
         use Ty::*;
         Ok(match e {
-            Expr::Null => ("SaolaValue.null".into(), Val),
+            Expr::Null => (null_code().into(), Val),
             Expr::Bool(b) => (b.to_string(), Bool),
-            Expr::Num(n) => (n.clone(), Num),
+            Expr::Num(n) => (num_lit(n), Num),
             Expr::Str(s) => (swift_str(s), Str),
             Expr::Template(parts) => (template(parts, |x| self.expr(x))?, Str),
             Expr::Ident(name) => match self.lookup(name) {
@@ -522,6 +578,7 @@ impl Cx {
                 let (o, t) = self.tx(obj)?;
                 match (t, name.as_str()) {
                     (Val | Str, "length") => (format!("saolaLength({o})"), Num),
+                    (Val, _) if kt() => (format!("{o}[{}]", swift_str(name)), Val),
                     (Val, _) => (format!("{o}.{}", ident(name)), Val),
                     _ => return unsupported(format!("thuộc tính `.{name}` trên giá trị không phải object")),
                 }
@@ -561,7 +618,7 @@ impl Cx {
                     }
                     BinaryOp::Mod => {
                         let (a, b) = nums()?;
-                        (format!("{a}.truncatingRemainder(dividingBy: {b})"), Num)
+                        (if kt() { format!("({a} % {b})") } else { format!("{a}.truncatingRemainder(dividingBy: {b})") }, Num)
                     }
                     BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                         let (a, b) = nums()?;
@@ -597,7 +654,8 @@ impl Cx {
                     // giữ đoản mạch: `a && await b` chỉ chạy b khi a đúng
                     let t = self.fresh();
                     self.pre.borrow_mut().push(format!("var {t} = {lc}"));
-                    self.pre.borrow_mut().push(format!("if {}{t} {{", if and { "" } else { "!" }));
+                    let neg = if and { "" } else { "!" };
+                    self.pre.borrow_mut().push(if kt() { format!("if ({neg}{t}) {{") } else { format!("if {neg}{t} {{") });
                     let mark = self.pre.borrow().len();
                     let (r, rt) = self.tx(right)?;
                     let rc = truthy(&r, rt)?;
@@ -621,11 +679,11 @@ impl Cx {
                 let (a, at) = self.tx(then)?;
                 let (b, bt) = self.tx(otherwise)?;
                 let (a, b, t) = if at == bt { (a, b, at) } else { (coerce(&a, at, Val)?, coerce(&b, bt, Val)?, Val) };
-                (format!("({} ? {a} : {b})", truthy(&c, ct)?), t)
+                (if kt() { format!("(if ({}) {a} else {b})", truthy(&c, ct)?) } else { format!("({} ? {a} : {b})", truthy(&c, ct)?) }, t)
             }
             Expr::Array(items) => {
                 let items = items.iter().map(|i| self.tx(i).and_then(|(c, t)| coerce(&c, t, Val))).collect::<R<Vec<_>>>()?;
-                (format!("SaolaValue.array([{}])", items.join(", ")), Val)
+                (if kt() { format!("SaolaValue.Arr(listOf({}))", items.join(", ")) } else { format!("SaolaValue.array([{}])", items.join(", ")) }, Val)
             }
             Expr::Object(entries) => {
                 let mut out = Vec::new();
@@ -637,12 +695,18 @@ impl Cx {
                                 ObjectKey::Computed(_) => return unsupported("khoá object tính toán"),
                             };
                             let (c, t) = self.tx(value)?;
-                            out.push(format!("{key}: {}", coerce(&c, t, Val)?));
+                            out.push(if kt() { format!("{key} to {}", coerce(&c, t, Val)?) } else { format!("{key}: {}", coerce(&c, t, Val)?) });
                         }
                         ObjectEntry::Flag(_) => return unsupported("mục object không có giá trị"),
                     }
                 }
-                (if out.is_empty() { "SaolaValue.object([:])".into() } else { format!("SaolaValue.object([{}])", out.join(", ")) }, Val)
+                let code = match (kt(), out.is_empty()) {
+                    (true, true) => "SaolaValue.Obj(emptyMap())".to_string(),
+                    (true, false) => format!("SaolaValue.Obj(mapOf({}))", out.join(", ")),
+                    (false, true) => "SaolaValue.object([:])".to_string(),
+                    (false, false) => format!("SaolaValue.object([{}])", out.join(", ")),
+                };
+                (code, Val)
             }
             Expr::Call { callee, args, .. } => {
                 if matches!(&**callee, Expr::Ident(n) if n == AWAIT) {
@@ -683,11 +747,11 @@ impl Cx {
     fn await_expr(&self, inner: &Expr) -> R<(String, Ty)> {
         let (code, ty) = self.await_code(inner)?;
         if ty == Ty::Void {
-            self.pre.borrow_mut().push(format!("try await {code}"));
+            self.pre.borrow_mut().push(if kt() { code } else { format!("try await {code}") });
             return Ok(("()".into(), Ty::Void));
         }
         let t = self.fresh();
-        self.pre.borrow_mut().push(format!("let {t} = try await {code}"));
+        self.pre.borrow_mut().push(if kt() { format!("val {t} = {code}") } else { format!("let {t} = try await {code}") });
         Ok((t, ty))
     }
 
@@ -709,7 +773,8 @@ impl Cx {
             Expr::Ident(name) if self.lookup(name).is_none() && self.fns.contains_key(name) => {
                 let sig = &self.fns[name];
                 let want: Vec<Ty> = sig.params.iter().map(|p| p.ty).collect();
-                Ok((format!("{}({})", ident(name), self.args(args, &want)?.join(", ")), sig.ret, sig.is_async))
+                let owner = if kt() && !self.in_method.get() { "m." } else { "" };
+                Ok((format!("{owner}{}({})", ident(name), self.args(args, &want)?.join(", ")), sig.ret, sig.is_async))
             }
             Expr::Ident(name) => unsupported(format!("lời gọi `{name}(…)` (chỉ nhận href, hàm của script, String, Number)")),
             Expr::Member { obj, name, .. } => {
@@ -736,8 +801,8 @@ impl Cx {
                     (Val, "includes") => Ok((format!("saolaIncludes({o}, {})", self.args(args, &[Val])?[0]), Bool, false)),
                     (Str, "includes") => Ok((format!("saolaIncludes({o}, {})", self.args(args, &[Str])?[0]), Bool, false)),
                     (Str, "trim") => Ok((format!("saolaTrim({o})"), Str, false)),
-                    (Str, "toLowerCase") => Ok((format!("{o}.lowercased()"), Str, false)),
-                    (Str, "toUpperCase") => Ok((format!("{o}.uppercased()"), Str, false)),
+                    (Str, "toLowerCase") => Ok((format!("{o}.{}()", if kt() { "lowercase" } else { "lowercased" }), Str, false)),
+                    (Str, "toUpperCase") => Ok((format!("{o}.{}()", if kt() { "uppercase" } else { "uppercased" }), Str, false)),
                     _ => unsupported(format!("phương thức `.{name}(…)` (nhận filter/map/find/some/every/includes, trim/toLowerCase/toUpperCase, HTTP)")),
                 }
             }
@@ -760,7 +825,7 @@ impl Cx {
         self.push_local(p, Ty::Val);
         let r = self.tx(body).and_then(|(c, t)| coerce(&c, t, want));
         self.pop_local();
-        Ok(format!("{{ ({}: SaolaValue) -> {} in {} }}", ident(p), swift_name(want), r?))
+        Ok(if kt() { format!("{{ {}: SaolaValue -> {} }}", ident(p), r?) } else { format!("{{ ({}: SaolaValue) -> {} in {} }}", ident(p), swift_name(want), r?) })
     }
 
     // ───── câu lệnh ─────
@@ -771,7 +836,7 @@ impl Cx {
         }
         match self.names.get(name) {
             Some((Kind::State, t)) => Ok(format!("{} = {}", self.lookup(name).unwrap().0, coerce(code, ty, *t)?)),
-            Some((Kind::Var, _)) => unsupported(format!("`{name}` là @vars/@props (chỉ đọc); dùng @state để gán")),
+            Some((Kind::Var | Kind::Computed, _)) => unsupported(format!("`{name}` là @vars/@props (chỉ đọc); dùng @state để gán")),
             None => unsupported(format!("gán vào `{name}` chưa khai báo")),
         }
     }
@@ -792,8 +857,14 @@ impl Cx {
             }
             Expr::Call { callee, args, .. } => {
                 let (code, _, is_async) = self.call(callee, args)?;
-                Ok(if is_async { format!("_ = try? await {code}") } else { format!("_ = {code}") })
+                Ok(match (kt(), is_async) {
+                    (true, true) => format!("scope.launch {{ runCatching {{ {code} }} }}"),
+                    (true, false) => code,
+                    (false, true) => format!("_ = try? await {code}"),
+                    (false, false) => format!("_ = {code}"),
+                })
             }
+            other if kt() => self.expr(other),
             other => Ok(format!("_ = {}", self.expr(other)?)),
         }
     }
@@ -818,7 +889,7 @@ impl Cx {
         let p = pad(ind);
         match s {
             Stmt::Let { name, ty, init, mutable } => {
-                let kw = if *mutable { "var" } else { "let" };
+                let kw = if *mutable { "var" } else if kt() { "val" } else { "let" };
                 match init {
                     Some(e) => {
                         let (c, t) = self.tx(e)?;
@@ -848,7 +919,7 @@ impl Cx {
             Stmt::If { cond, then, otherwise } => {
                 let (c, t) = self.tx(cond)?;
                 self.flush(&p, out);
-                out.push(format!("{p}if {} {{", truthy(&c, t)?));
+                out.push(if kt() { format!("{p}if ({}) {{", truthy(&c, t)?) } else { format!("{p}if {} {{", truthy(&c, t)?) });
                 out.extend(self.block(then, ind + 1, ret)?);
                 if !otherwise.is_empty() {
                     out.push(format!("{p}}} else {{"));
@@ -866,11 +937,11 @@ impl Cx {
                 out.push(format!("{p}return {}", coerce(&c, t, ret)?));
             }
             Stmt::Try { body, catch_name, handler } => {
-                out.push(format!("{p}do {{"));
+                out.push(format!("{p}{}", if kt() { "try {" } else { "do {" }));
                 out.extend(self.block(body, ind + 1, ret)?);
-                out.push(format!("{p}}} catch {{"));
+                out.push(format!("{p}}} catch {} {{", if kt() { "(e: Exception)" } else { "" }).replace("  {", " {"));
                 if let Some(n) = catch_name {
-                    out.push(format!("{p}    let {} = SaolaValue(String(describing: error))", ident(n)));
+                    out.push(if kt() { format!("{p}    val {} = SaolaValue(e.toString())", ident(n)) } else { format!("{p}    let {} = SaolaValue(String(describing: error))", ident(n)) });
                     self.push_local(n, Ty::Val);
                 }
                 out.extend(self.block(handler, ind + 1, ret)?);
@@ -882,7 +953,11 @@ impl Cx {
             Stmt::ForOf { name, iter, body } => {
                 let (c, t) = self.tx(iter)?;
                 self.flush(&p, out);
-                out.push(format!("{p}for {} in saolaItems({}) {{", ident(name), coerce(&c, t, Ty::Val)?));
+                out.push(if kt() {
+                    format!("{p}for ({} in saolaItems({})) {{", ident(name), coerce(&c, t, Ty::Val)?)
+                } else {
+                    format!("{p}for {} in saolaItems({}) {{", ident(name), coerce(&c, t, Ty::Val)?)
+                });
                 self.push_local(name, Ty::Val);
                 out.extend(self.block(body, ind + 1, ret)?);
                 self.pop_local();
@@ -917,12 +992,12 @@ impl Cx {
                 // `await f()` đứng một mình: không cần biến tạm
                 let (code, _) = self.await_code(&args[0])?;
                 self.flush(p, out);
-                out.push(format!("{p}_ = try await {code}"));
+                out.push(if kt() { format!("{p}{code}") } else { format!("{p}_ = try await {code}") });
             }
             other => {
                 let (c, _) = self.tx(other)?;
                 self.flush(p, out);
-                out.push(format!("{p}_ = {c}"));
+                out.push(if kt() { format!("{p}{c}") } else { format!("{p}_ = {c}") });
             }
         }
         Ok(())
@@ -944,14 +1019,19 @@ impl Cx {
                         let (c, t) = self.tx(e)?;
                         format!(" = {}", coerce(&c, t, param.ty)?)
                     }
-                    (None, true) => " = SaolaValue.null".to_string(),
+                    (None, true) => format!(" = {}", null_code()),
                     _ => String::new(),
                 };
-                ps.push(format!("_ {}: {}{dflt}", ident(&param.name), swift_name(param.ty)));
+                ps.push(format!("{}{}: {}{dflt}", if kt() { "" } else { "_ " }, ident(&param.name), swift_name(param.ty)));
                 self.push_local(&param.name, param.ty);
             }
-            let ret = if f.ret != Ty::Void { format!(" -> {}", swift_name(f.ret)) } else { String::new() };
-            let mut out = vec![format!("    func {}({}){}{ret} {{", ident(&f.name), ps.join(", "), if f.is_async { " async throws" } else { "" })];
+            let mut out = if kt() {
+                let ret = if f.ret != Ty::Void { format!(": {}", swift_name(f.ret)) } else { String::new() };
+                vec![format!("    {}fun {}({}){ret} {{", if f.is_async { "suspend " } else { "" }, ident(&f.name), ps.join(", "))]
+            } else {
+                let ret = if f.ret != Ty::Void { format!(" -> {}", swift_name(f.ret)) } else { String::new() };
+                vec![format!("    func {}({}){}{ret} {{", ident(&f.name), ps.join(", "), if f.is_async { " async throws" } else { "" })]
+            };
             out.extend(self.block(f.body.as_deref().unwrap_or(&[]), 2, f.ret)?);
             out.push("    }".into());
             Ok(out)
@@ -974,6 +1054,7 @@ fn template(parts: &[TemplatePart], lower: impl Fn(&Expr) -> R<String>) -> R<Str
     for part in parts {
         match part {
             TemplatePart::Text(t) => out.push_str(&swift_str(t)[1..swift_str(t).len() - 1]),
+            TemplatePart::Expr(e) if kt() => out.push_str(&format!("${{saolaText({})}}", lower(e)?)),
             TemplatePart::Expr(e) => out.push_str(&format!("\\(saolaText({}))", lower(e)?)),
         }
     }
@@ -1049,7 +1130,7 @@ fn stack_head(l: &Look) -> String {
 
 /// `justify-content` thành các `Spacer` xen giữa các nhóm con.
 fn justify(l: &Look, groups: Vec<Vec<String>>, ind: usize) -> Vec<String> {
-    let sp = || vec![format!("{}Spacer(minLength: 0)", pad(ind))];
+    let sp = || vec![format!("{}{}", pad(ind), if kt() { "Spacer(Modifier.weight(1f))" } else { "Spacer(minLength: 0)" })];
     if l.flow == Flow::Block || groups.is_empty() {
         return groups.concat();
     }
@@ -1088,7 +1169,7 @@ fn wrap_hidden(lines: Vec<String>, hidden: &Option<String>, ind: usize) -> Vec<S
     match hidden {
         None => lines,
         Some(h) => {
-            let mut v = vec![format!("{}if !({h}) {{", pad(ind))];
+            let mut v = vec![if kt() { format!("{}if (!({h})) {{", pad(ind)) } else { format!("{}if !({h}) {{", pad(ind)) }];
             v.extend(indent(lines));
             v.push(format!("{}}}", pad(ind)));
             v
@@ -1126,6 +1207,9 @@ impl Emit<'_> {
     }
 
     fn node(&mut self, node: &Node, ind: usize) -> R<Vec<String>> {
+        if kt() {
+            return self.node_kt(node, ind);
+        }
         let p = pad(ind);
         match node {
             Node::Text(t) => {
@@ -1288,7 +1372,7 @@ impl Emit<'_> {
         }
         let stmts = ev.handler.iter().map(|s| self.cx.handler_stmt(s)).collect::<R<Vec<_>>>()?;
         let async_call = stmts.iter().any(|s| s.contains("await "));
-        Ok(Some(if async_call { format!("Task {{ {} }}", stmts.join("; ")) } else { stmts.join("; ") }))
+        Ok(Some(if async_call && !kt() { format!("Task {{ {} }}", stmts.join("; ")) } else { stmts.join("; ") }))
     }
 
     // ───── CSS ─────
@@ -1345,7 +1429,7 @@ impl Emit<'_> {
             let mut conds = Vec::new();
             for n in &kids {
                 if let Node::Foreach(f) = n {
-                    conds.push(format!("saolaItems({}).isEmpty", self.cx.expr(&f.source)?));
+                    conds.push(format!("saolaItems({}).isEmpty{}", self.cx.expr(&f.source)?, if kt() { "()" } else { "" }));
                 }
             }
             EmptyState::When(conds.join(" && "))
@@ -1357,6 +1441,9 @@ impl Emit<'_> {
 
     /// Dòng của `::before`/`::after` (con ảo): ô nền/viền (`content: ""`) hoặc chữ.
     fn pseudo_lines(&self, n: &StyleNode, which: &str, parent: Parent, ind: usize) -> Vec<String> {
+        if kt() {
+            return self.pseudo_lines_kt(n, which, parent, ind);
+        }
         let Some(st) = self.sty else { return vec![] };
         let Some(pn) = st.pseudo(&self.stack, n, which) else { return vec![] };
         let look = st.look(&pn, parent, None, "");
@@ -1401,6 +1488,9 @@ impl Emit<'_> {
         }
         // dấu đầu dòng của <li> khối
         if let (Some(m), "li", Flow::Block) = (&l.marker, e.tag.as_str(), l.flow) {
+            if kt() {
+                return Ok(compose::marker_kt(m, justify(l, groups, ind + 2), ind));
+            }
             let inner = justify(l, groups, ind + 2);
             let mut v = vec![format!("{}HStack(alignment: .firstTextBaseline, spacing: 8) {{", pad(ind)), format!("{}    Text({m})", pad(ind)), format!("{}    VStack(alignment: .leading, spacing: 0) {{", pad(ind))];
             v.extend(inner);
@@ -1412,6 +1502,9 @@ impl Emit<'_> {
     }
 
     fn element(&mut self, e: &Element, ind: usize) -> R<Vec<String>> {
+        if kt() {
+            return self.element_kt(e, ind);
+        }
         let p = pad(ind);
         if let Some(ev) = e.events.iter().find(|x| !matches!(x.name.as_str(), "click" | "submit")) {
             return unsupported(format!("@{}(…) trên <{}> (nhận click, submit)", ev.name, e.tag));

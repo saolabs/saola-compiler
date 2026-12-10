@@ -2,7 +2,7 @@
 //! Mỗi `.sao` (trừ `layouts/`) thành một struct đặt tên theo đường dẫn (`swift::view_struct_name`); layout `layouts.x` được giải qua
 //! `layout::resolve` nếu có `layouts/x.sao`; CSS của dự án áp cho mọi view; `SaolaGenerated.swift` từ `dist-runtime.json` nếu có.
 //! Tệp sinh ra mở đầu bằng `// Sinh bởi rust-saoc`: lần sau tệp không còn view tương ứng bị xoá, tệp viết tay (`*.native.swift`) không bao giờ bị đụng.
-use super::swift::{compile_swiftui_css, routes_swift, view_struct_name};
+use super::swift::{compile_compose_css, compile_swiftui_css, routes_kotlin, routes_swift, view_struct_name};
 use super::{parse_view, View};
 use crate::source::SourceSplitter;
 use std::path::{Path, PathBuf};
@@ -39,9 +39,12 @@ pub struct Options<'a> {
     pub css_files: &'a [PathBuf],
     /// (nội dung dist-runtime.json, context)
     pub runtime: Option<(&'a str, &'a str)>,
+    /// `Some(package)` = đích Jetpack Compose (`*.kt`, N4); `None` = SwiftUI (`*.swift`)
+    pub compose_package: Option<&'a str>,
 }
 
 pub fn build_swiftui(o: &Options) -> Result<Report, String> {
+    let ext = if o.compose_package.is_some() { "kt" } else { "swift" };
     let io = |e: std::io::Error| e.to_string();
     let mut css_texts = Vec::new();
     for f in o.css_files {
@@ -75,9 +78,13 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
             }
         };
         let loader: Option<&dyn Fn(&str) -> Option<View>> = layouts_dir.is_dir().then_some(&load as &dyn Fn(&str) -> Option<View>);
-        match compile_swiftui_css(&parts, &name, &f.to_string_lossy(), loader, &css) {
+        let compiled = match o.compose_package {
+            Some(pkg) => compile_compose_css(&parts, &name, &f.to_string_lossy(), pkg, loader, &css),
+            None => compile_swiftui_css(&parts, &name, &f.to_string_lossy(), loader, &css),
+        };
+        match compiled {
             Ok(out) => {
-                let file = format!("{name}.swift");
+                let file = format!("{name}.{ext}");
                 std::fs::write(o.out.join(&file), out.code).map_err(io)?;
                 report.warnings.extend(out.warnings.into_iter().map(|w| (rel_s.clone(), w)));
                 report.written.push(file.clone());
@@ -87,15 +94,19 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
         }
     }
     if let Some((json, ctx)) = o.runtime {
-        let code = routes_swift(json, ctx, "dist-runtime.json")?;
-        std::fs::write(o.out.join("SaolaGenerated.swift"), code).map_err(io)?;
-        report.written.push("SaolaGenerated.swift".into());
-        keep.push("SaolaGenerated.swift".into());
+        let code = match o.compose_package {
+            Some(pkg) => routes_kotlin(json, ctx, "dist-runtime.json", pkg)?,
+            None => routes_swift(json, ctx, "dist-runtime.json")?,
+        };
+        let file = format!("SaolaGenerated.{ext}");
+        std::fs::write(o.out.join(&file), code).map_err(io)?;
+        report.written.push(file.clone());
+        keep.push(file);
     }
     // dọn tệp sinh ra từ view đã bị xoá/đổi tên (chỉ tệp có dấu của compiler)
     for e in std::fs::read_dir(o.out).map_err(io)?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if name.ends_with(".swift") && !name.ends_with(".native.swift") && !keep.contains(&name) {
+        if name.ends_with(&format!(".{ext}")) && !name.ends_with(&format!(".native.{ext}")) && !keep.contains(&name) {
             if std::fs::read_to_string(e.path()).is_ok_and(|t| t.starts_with(MARK)) {
                 std::fs::remove_file(e.path()).map_err(io)?;
                 report.removed.push(name);
@@ -143,7 +154,7 @@ mod tests {
         let json = r#"{"web":{"routes":[{"name":"web.home","path":"/","component":"web.home"}],"href":{"links":{},"primary":"http://x"}}}"#;
         let css = d.join("a.css");
         std::fs::write(&css, "p { color: #123456 }").unwrap();
-        let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[css], runtime: Some((json, "web")) }).unwrap();
+        let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[css], runtime: Some((json, "web")), compose_package: None }).unwrap();
         assert_eq!(r.written, vec!["ComponentsCard.swift", "Home.swift", "SaolaGenerated.swift"]);
         assert_eq!(r.failed.len(), 1);
         assert!(r.failed[0].1.contains("<table>"), "{:?}", r.failed);
@@ -152,6 +163,25 @@ mod tests {
         let home = std::fs::read_to_string(out.join("Home.swift")).unwrap();
         assert!(home.contains("struct Home: View") && home.contains("Color.sao(18, 52, 86)") && home.contains("Text(\"xin chào\")"), "{home}");
         assert!(std::fs::read_to_string(out.join("ComponentsCard.swift")).unwrap().contains("<Children: View>"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn compose_target_writes_kt_files_and_only_cleans_its_own_extension() {
+        let d = tmp("kt");
+        let (views, out) = (d.join("views"), d.join("gen"));
+        std::fs::create_dir_all(&views).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(views.join("home.sao"), "<template>\n<p>xin chào</p>\n</template>").unwrap();
+        std::fs::write(out.join("Old.kt"), format!("{MARK} từ old.sao\n")).unwrap();
+        std::fs::write(out.join("Keep.swift"), format!("{MARK} từ swift\n")).unwrap();
+        std::fs::write(out.join("Hand.native.kt"), "// tay\n").unwrap();
+        let json = r#"{"web":{"routes":[{"name":"web.home","path":"/","component":"web.home"}],"href":{"links":{},"primary":"http://x"}}}"#;
+        let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[], runtime: Some((json, "web")), compose_package: Some("app.gen") }).unwrap();
+        assert_eq!(r.written, vec!["Home.kt", "SaolaGenerated.kt"]);
+        assert_eq!(r.removed, vec!["Old.kt"]);
+        assert!(out.join("Keep.swift").exists() && out.join("Hand.native.kt").exists());
+        assert!(std::fs::read_to_string(out.join("Home.kt")).unwrap().contains("package app.gen"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
