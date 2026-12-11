@@ -41,6 +41,30 @@ fn unsupported<T>(what: impl Into<String>) -> R<T> {
     Err(ViewError::Unsupported(what.into()))
 }
 
+const NATIVE_HELPERS: &[&str] = &[
+    "isset", "empty", "is_null", "is_array", "is_string", "is_numeric", "is_object", "is_bool", "is_int", "is_float",
+    "count", "sizeof", "intval", "floatval", "strval", "boolval", "gettype",
+    "strlen", "mb_strlen", "substr", "mb_substr", "trim", "ltrim", "rtrim", "strtolower", "strtoupper", "mb_strtolower", "mb_strtoupper",
+    "ucfirst", "lcfirst", "ucwords", "str_replace", "str_ireplace", "explode", "implode", "str_repeat", "str_pad",
+    "str_contains", "str_starts_with", "str_ends_with", "str_word_count", "str_split", "substr_count", "substr_replace",
+    "nl2br", "wordwrap", "chunk_split", "sprintf", "strpos", "stripos", "strrpos", "str_getcsv",
+    "htmlspecialchars", "htmlspecialchars_decode", "escapeHtml", "escString", "strip_tags", "addslashes", "stripslashes",
+    "urlencode", "rawurlencode", "urldecode", "rawurldecode", "base64_encode", "base64_decode", "md5", "sha1", "crc32",
+    "array_merge", "array_keys", "array_values", "array_reverse", "array_unique", "array_slice", "array_map", "array_filter",
+    "array_reduce", "array_find", "array_find_key", "array_column", "array_combine", "array_chunk", "array_pad", "array_flip",
+    "array_sum", "array_product", "array_count_values", "array_fill", "array_fill_keys", "array_intersect", "array_diff",
+    "array_intersect_key", "array_diff_key", "array_search", "in_array", "array_key_exists", "ksort", "krsort", "uksort",
+    "range", "head", "last",
+    "min", "max", "abs", "ceil", "floor", "round", "sqrt", "pow", "log", "log10", "exp", "fmod", "intdiv",
+    "pi", "rand", "mt_rand", "array_rand",
+    "json_encode", "json_decode", "number_format", "formatNumber", "formatCurrency",
+    "time", "microtime", "date", "strtotime", "mktime", "formatDate", "diffInDays", "diffInHours", "diffInMinutes", "diffInSeconds",
+    "__", "trans", "lang", "text", "choice", "trans_choice", "getLocale", "setLocale", "getLanguageScope",
+    "initTranslations", "applyLanguageConfig", "installLanguage",
+    "slug", "truncate", "deepClone", "data_get", "data_set", "old", "url", "asset", "uniqid",
+    "execute", "exec", "dump", "var_dump", "print_r", "class_exists", "function_exists", "setConfig", "isAuth", "contains",
+];
+
 /// Kết quả: mã Swift và các điều đáng báo (layout web bị thay bằng layout hệ thống…).
 #[derive(Debug, PartialEq, Eq)]
 pub struct SwiftOutput {
@@ -54,10 +78,43 @@ pub fn compile_swiftui(parts: &SourceParts, name: &str, source: &str, load: Opti
     compile_swiftui_css(parts, name, source, load, &[])
 }
 
+fn native_parts<'a>(parts: &'a SourceParts) -> R<(std::borrow::Cow<'a, SourceParts>, Vec<Decl>, bool)> {
+    let mut uses_auth = false;
+    let mut transformed = Vec::with_capacity(parts.declarations.len());
+    let mut auth_count = 0usize;
+    for d in &parts.declarations {
+        let trim = d.trim();
+        let lower = trim.to_ascii_lowercase();
+        if lower == "@useauth" || (lower.starts_with("@useauth") && lower.trim_end().ends_with(')') && lower["@useauth".len()..lower.len() - 1].trim() == "(") {
+            auth_count += 1;
+            if auth_count > 1 {
+                return Err(ViewError::Structure("@useAuth khai báo hai lần".into()));
+            }
+            uses_auth = true;
+            transformed.push("@computed(__auth__: any = App.Auth.user())".to_string());
+        } else {
+            transformed.push(d.clone());
+        }
+    }
+    if uses_auth && parts.declarations.iter().any(|d| !d.trim().to_ascii_lowercase().starts_with("@useauth") && d.contains("__auth__")) {
+        return Err(ViewError::Unsupported("khai báo dùng tên `__auth__` cùng @useAuth".into()));
+    }
+    let decls = shell::parse_decls(&transformed, &|s: &str| Ok(s.to_string()))?;
+    let cow = if uses_auth {
+        let mut p = parts.clone();
+        p.declarations = transformed;
+        std::borrow::Cow::Owned(p)
+    } else {
+        std::borrow::Cow::Borrowed(parts)
+    };
+    Ok((cow, decls, uses_auth))
+}
+
 /// Như `compile_swiftui` nhưng áp CSS của dự án (`css`: nội dung các tệp .css) và `<style>` của view lên bố cục/kiểu (N3).
 /// Không có CSS nào (kể cả `<style>`) thì giữ ánh xạ mặc định.
 pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: Option<&dyn Fn(&str) -> Option<View>>, css: &[&str]) -> R<SwiftOutput> {
-    check_scope(parts)?;
+    let (parts, names_only, uses_auth) = native_parts(parts)?;
+    check_scope(&parts)?;
     let script = parse_scripts(&parts.cleaned_content)?;
     let funcs = ts::parse_script(&script.setup_content.join("\n\n")).map_err(|e| ViewError::Unsupported(format!("<script setup>: {e}")))?;
     let (blade, _cache) = strip_cache(&parts.blade)?;
@@ -66,9 +123,10 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
     let mut warnings = Vec::new();
     let (nodes, title) = page(view, name, load, &mut warnings)?;
 
-    // lượt 1: lấy tên đã khai báo; lượt 2: dịch giá trị khởi tạo với đủ tên
-    let names_only = shell::parse_decls(&parts.declarations, &|s: &str| Ok(s.to_string()))?;
     let mut cx = Cx::new();
+    if uses_auth {
+        cx.reactive_global.set(true);
+    }
     for d in &names_only {
         cx.declare(d);
     }
@@ -122,6 +180,8 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
     if uses_live {
         out.push_str("    @State private var __live = SaolaLive()\n");
     }
+    let reactive_marker = "    /*__SAOLA_OBSERVED_APP__*/\n";
+    out.push_str(reactive_marker);
     if has_children {
         params.push("@ViewBuilder children: () -> Children".into());
         inits.push("self.children = children()".into());
@@ -192,7 +252,21 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
     }
     if uses_live {
         // luồng thời gian thực theo màn hình: mở khi hiện, đóng khi ẩn (app xuống nền thì SaolaLive tự tạm dừng)
-        out.push_str("        .onAppear { __live.start() }\n        .onDisappear { __live.stop() }\n");
+        out.push_str("        .onAppear { __live.start() }\n");
+    }
+    let mut disappear = Vec::new();
+    if uses_live {
+        disappear.push("__live.stop()".to_string());
+    }
+    if let Some(f) = funcs.iter().find(|f| matches!(f.name.as_str(), "unmounted" | "onUnmounted") && f.params.is_empty() && f.body.is_some()) {
+        disappear.push(if f.is_async {
+            format!("Task {{ _ = try? await {}() }}", ident(&f.name))
+        } else {
+            format!("{}()", ident(&f.name))
+        });
+    }
+    if !disappear.is_empty() {
+        out.push_str(&format!("        .onDisappear {{ {} }}\n", disappear.join("; ")));
     }
     out.push_str("    }\n}\n");
     if let Some(st) = &styler {
@@ -215,6 +289,12 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
     if !methods.is_empty() {
         out.push_str(&format!("\nextension {name} {{\n{}\n}}\n", methods.join("\n")));
     }
+    let observed_line = if cx.reactive_global.get() {
+        "    @ObservedObject private var __app = SaolaAppState.shared\n"
+    } else {
+        ""
+    };
+    out = out.replacen(reactive_marker, observed_line, 1);
     Ok(SwiftOutput { code: out, warnings })
 }
 
@@ -249,7 +329,7 @@ pub fn routes_swift(json: &str, context: &str, source: &str) -> Result<String, S
     for (name, c, path) in &table {
         out.push_str(&format!("            {}: (context: {}, path: {}),\n", q(name), q(c), q(path)));
     }
-    out.push_str("        ])\n    }\n\n    static func screen(_ route: SaolaRoute) -> AnyView {\n        switch route.name {\n");
+    out.push_str("        ])\n        SaolaRouter.setInitial(initial)\n    }\n\n    static func screen(_ route: SaolaRoute) -> AnyView {\n        switch route.name {\n");
     let prefix = format!("{context}.");
     for r in routes {
         let (Some(name), Some(component)) = (r["name"].as_str(), r["component"].as_str()) else { continue };
@@ -429,6 +509,7 @@ struct Cx {
     /// dòng cần chạy TRƯỚC câu lệnh đang dịch (kết quả `await` đưa vào biến tạm: Swift cấm `await` bên phải toán tử)
     pre: RefCell<Vec<String>>,
     tmp: Cell<u32>,
+    reactive_global: Cell<bool>,
 }
 
 fn coerce(code: &str, from: Ty, to: Ty) -> R<String> {
@@ -489,6 +570,7 @@ impl Cx {
             in_async: Cell::new(false),
             pre: RefCell::new(vec![]),
             tmp: Cell::new(0),
+            reactive_global: Cell::new(false),
         }
     }
 
@@ -763,6 +845,23 @@ impl Cx {
         Ok((t, ty))
     }
 
+    fn val_list(&self, args: &[Expr]) -> R<String> {
+        let vals = args.iter().map(|a| self.tx(a).and_then(|(c, t)| coerce(&c, t, Ty::Val))).collect::<R<Vec<_>>>()?;
+        Ok(match (kt(), vals.is_empty()) {
+            (true, true) => "emptyList()".into(),
+            (true, false) => format!("listOf({})", vals.join(", ")),
+            (false, _) => format!("[{}]", vals.join(", ")),
+        })
+    }
+
+    fn helper_call(&self, name: &str, args: &[Expr]) -> R<(String, Ty, bool)> {
+        if matches!(name, "__" | "trans" | "lang" | "text" | "choice" | "trans_choice" | "getLocale" | "setLocale" | "getLanguageScope" | "isAuth") {
+            self.reactive_global.set(true);
+        }
+        let list = self.val_list(args)?;
+        Ok((format!("SaolaHelper.call({}, {list})", swift_str(name)), Ty::Val, false))
+    }
+
     fn args(&self, args: &[Expr], want: &[Ty]) -> R<Vec<String>> {
         if args.len() > want.len() {
             return unsupported(format!("nhiều đối số hơn khai báo ({} > {})", args.len(), want.len()));
@@ -784,16 +883,202 @@ impl Cx {
                 let owner = if kt() && !self.in_method.get() { "m." } else { "" };
                 Ok((format!("{owner}{}({})", ident(name), self.args(args, &want)?.join(", ")), sig.ret, sig.is_async))
             }
-            Expr::Ident(name) => unsupported(format!("lời gọi `{name}(…)` (chỉ nhận href, hàm của script, String, Number)")),
+            Expr::Ident(name) if self.lookup(name).is_none() && NATIVE_HELPERS.contains(&name.as_str()) => {
+                self.helper_call(name, args)
+            }
+            Expr::Ident(name) => unsupported(format!("lời gọi `{name}(…)` (chỉ nhận href, hàm của script, String, Number hoặc helper chuẩn)")),
             Expr::Member { obj, name, .. } => {
-                // App.Router.href / App.API.getHttpService
+                if matches!(&**obj, Expr::Ident(a) if a == "App") {
+                    return match name.as_str() {
+                        "shared" | "site" => {
+                            let ps = self.args(args, &[Str, Val])?;
+                            let code = match ps.len() {
+                                0 => format!("SaolaApp.{name}()"),
+                                1 => format!("SaolaApp.{name}({})", ps[0]),
+                                _ if kt() => format!("SaolaApp.{name}({}, {})", ps[0], ps[1]),
+                                _ => format!("SaolaApp.{name}({}, fallback: {})", ps[0], ps[1]),
+                            };
+                            Ok((code, Val, false))
+                        }
+                        _ => unsupported(format!("App.{name}(…) chưa có trên native")),
+                    };
+                }
+                // App.<Sub>.<name>(…)
                 if let Expr::Member { obj: root, name: sub, .. } = &**obj {
                     if matches!(&**root, Expr::Ident(a) if a == "App") {
                         return match (sub.as_str(), name.as_str()) {
+                            ("Helper", fn_name) => self.helper_call(fn_name, args),
                             ("Router", "href") => route(self),
                             ("Router", "go") => Ok((format!("SaolaRouter.go({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
+                            ("Router", "navigate") => Ok((format!("SaolaRouter.navigate({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
+                            ("Router", "replace") => Ok((format!("SaolaRouter.replace({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
                             ("Router", "back") => Ok(("SaolaRouter.back()".into(), Void, false)),
+                            ("Router", "currentRoute") => {
+                                let _ = self.args(args, &[])?;
+                                Ok(("SaolaRouter.currentRouteValue()".into(), Val, false))
+                            }
                             ("API", "getHttpService") => Ok(("SaolaApp.http".into(), Http, false)),
+                            ("API", "getViewData") => Ok((format!("SaolaApp.api.getViewData({})", self.args(args, &[Str])?.join(", ")), Val, true)),
+                            ("API", "getSystemConfig") => {
+                                let _ = self.args(args, &[])?;
+                                Ok(("SaolaApp.api.getSystemConfig()".into(), Val, true))
+                            }
+                            ("API", "getSystemData") => {
+                                let _ = self.args(args, &[])?;
+                                Ok(("SaolaApp.api.getSystemData()".into(), Val, true))
+                            }
+                            ("API", "setEndpoint") => Ok((format!("SaolaApp.api.setEndpoint({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
+                            ("Http", "request") => Ok((format!("SaolaApp.http.request({})", self.args(args, &[Str, Str, Val])?.join(", ")), Val, true)),
+                            ("Http", "get" | "delete") => Ok((format!("SaolaApp.http.{name}({})", self.args(args, &[Str])?.join(", ")), Val, true)),
+                            ("Http", "post" | "put" | "patch") => Ok((format!("SaolaApp.http.{name}({})", self.args(args, &[Str, Val])?.join(", ")), Val, true)),
+                            ("Http", "setBaseUrl" | "removeHeader") => Ok((format!("SaolaApp.http.{name}({})", self.args(args, &[Str])?.join(", ")), Void, false)),
+                            ("Http", "setHeader") => Ok((format!("SaolaApp.http.setHeader({})", self.args(args, &[Str, Str])?.join(", ")), Void, false)),
+                            ("Http", "setTimeout") => Ok((format!("SaolaApp.http.setTimeout({})", self.args(args, &[Num])?.join(", ")), Void, false)),
+                            ("Event", "emit") => {
+                                if args.is_empty() {
+                                    return unsupported("App.Event.emit cần tên sự kiện");
+                                }
+                                let ev = self.args(&args[..1], &[Str])?.remove(0);
+                                if args.len() == 1 {
+                                    Ok((format!("SaolaApp.event.emit({ev})"), Void, false))
+                                } else {
+                                    let rest = self.val_list(&args[1..])?;
+                                    Ok((format!("SaolaApp.event.emit({ev}, {rest})"), Void, false))
+                                }
+                            }
+                            ("Event", "off") => Ok((format!("SaolaApp.event.off({})", self.args(args, &[Str])?.join(", ")), Void, false)),
+                            ("Event", "clear") => {
+                                let _ = self.args(args, &[])?;
+                                Ok(("SaolaApp.event.clear()".into(), Void, false))
+                            }
+                            ("Event", "listenerCount") => {
+                                let ps = self.args(args, &[Str])?;
+                                let code = if kt() {
+                                    format!("SaolaApp.event.listenerCount({}).toDouble()", ps[0])
+                                } else {
+                                    format!("Double(SaolaApp.event.listenerCount({}))", ps[0])
+                                };
+                                Ok((code, Num, false))
+                            }
+                            ("Event", "hasListeners") => Ok((format!("SaolaApp.event.hasListeners({})", self.args(args, &[Str])?.join(", ")), Bool, false)),
+                            ("Store", "get" | "remove") => {
+                                self.reactive_global.set(true);
+                                Ok((format!("SaolaApp.store.{name}({})", self.args(args, &[Str])?.join(", ")), Val, false))
+                            }
+                            ("Store", "has") => {
+                                self.reactive_global.set(true);
+                                Ok((format!("SaolaApp.store.has({})", self.args(args, &[Str])?.join(", ")), Bool, false))
+                            }
+                            ("Store", "set") => {
+                                self.reactive_global.set(true);
+                                let ps = self.args(args, &[Str, Val, Num])?;
+                                let code = match ps.len() {
+                                    2 => format!("SaolaApp.store.set({}, {})", ps[0], ps[1]),
+                                    3 if kt() => format!("SaolaApp.store.set({}, {}, {})", ps[0], ps[1], ps[2]),
+                                    3 => format!("SaolaApp.store.set({}, {}, ttl: {})", ps[0], ps[1], ps[2]),
+                                    _ => return unsupported("App.Store.set cần (key, value, ttl?)"),
+                                };
+                                Ok((code, Void, false))
+                            }
+                            ("Store", "clear") => {
+                                self.reactive_global.set(true);
+                                let _ = self.args(args, &[])?;
+                                Ok(("SaolaApp.store.clear()".into(), Void, false))
+                            }
+                            ("Storage", "get") => {
+                                let ps = self.args(args, &[Str, Val])?;
+                                let code = match ps.len() {
+                                    1 => format!("SaolaApp.storage.get({})", ps[0]),
+                                    2 if kt() => format!("SaolaApp.storage.get({}, {})", ps[0], ps[1]),
+                                    2 => format!("SaolaApp.storage.get({}, default: {})", ps[0], ps[1]),
+                                    _ => return unsupported("App.Storage.get cần (key, default?)"),
+                                };
+                                Ok((code, Val, false))
+                            }
+                            ("Storage", "set") => {
+                                let ps = self.args(args, &[Str, Val, Num])?;
+                                let code = match ps.len() {
+                                    2 => format!("SaolaApp.storage.set({}, {})", ps[0], ps[1]),
+                                    3 if kt() => format!("SaolaApp.storage.set({}, {}, {})", ps[0], ps[1], ps[2]),
+                                    3 => format!("SaolaApp.storage.set({}, {}, ttl: {})", ps[0], ps[1], ps[2]),
+                                    _ => return unsupported("App.Storage.set cần (key, value, ttl?)"),
+                                };
+                                Ok((code, Bool, false))
+                            }
+                            ("Storage", "has" | "remove") => Ok((format!("SaolaApp.storage.{name}({})", self.args(args, &[Str])?.join(", ")), Bool, false)),
+                            ("Storage", "clear") => {
+                                let _ = self.args(args, &[])?;
+                                Ok(("SaolaApp.storage.clear()".into(), Void, false))
+                            }
+                            ("Storage", "size") => {
+                                let _ = self.args(args, &[])?;
+                                Ok((if kt() { "SaolaApp.storage.size().toDouble()".into() } else { "Double(SaolaApp.storage.size())".into() }, Num, false))
+                            }
+                            ("Storage", "isEmpty") => {
+                                let _ = self.args(args, &[])?;
+                                Ok(("SaolaApp.storage.isEmpty()".into(), Bool, false))
+                            }
+                            ("Logger", "debug" | "info" | "log" | "warn" | "error") => {
+                                let list = self.val_list(args)?;
+                                Ok((format!("SaolaApp.logger.{name}({list})"), Void, false))
+                            }
+                            ("Logger", "setPrefix") => Ok((format!("SaolaApp.logger.setPrefix({})", self.args(args, &[Str])?.join(", ")), Void, false)),
+                            ("Logger", "enable" | "disable" | "clearHistory") => {
+                                let _ = self.args(args, &[])?;
+                                Ok((format!("SaolaApp.logger.{name}()"), Void, false))
+                            }
+                            ("Auth", "check" | "guest") => {
+                                self.reactive_global.set(true);
+                                let ps = self.args(args, &[Str])?;
+                                let code = match ps.len() {
+                                    0 => format!("SaolaAuth.{name}()"),
+                                    _ if kt() => format!("SaolaAuth.{name}({})", ps[0]),
+                                    _ => format!("SaolaAuth.{name}(guard: {})", ps[0]),
+                                };
+                                Ok((code, Bool, false))
+                            }
+                            ("Auth", "user" | "id") => {
+                                self.reactive_global.set(true);
+                                let ps = self.args(args, &[Str])?;
+                                let code = match ps.len() {
+                                    0 => format!("SaolaAuth.{name}()"),
+                                    _ if kt() => format!("SaolaAuth.{name}({})", ps[0]),
+                                    _ => format!("SaolaAuth.{name}(guard: {})", ps[0]),
+                                };
+                                Ok((code, Val, false))
+                            }
+                            ("Auth", "logout") => {
+                                self.reactive_global.set(true);
+                                let ps = self.args(args, &[Str])?;
+                                let code = match ps.len() {
+                                    0 => "SaolaAuth.logout()".into(),
+                                    _ if kt() => format!("SaolaAuth.logout({})", ps[0]),
+                                    _ => format!("SaolaAuth.logout(guard: {})", ps[0]),
+                                };
+                                Ok((code, Void, false))
+                            }
+                            ("Auth", "signIn") => {
+                                self.reactive_global.set(true);
+                                let ps = self.args(args, &[Str, Str, Str])?;
+                                let code = match ps.len() {
+                                    2 if kt() => format!("SaolaAuth.signIn({}, {})", ps[0], ps[1]),
+                                    2 => format!("SaolaAuth.signIn(email: {}, password: {})", ps[0], ps[1]),
+                                    3 if kt() => format!("SaolaAuth.signIn({}, {}, {})", ps[0], ps[1], ps[2]),
+                                    3 => format!("SaolaAuth.signIn(email: {}, password: {}, deviceName: {})", ps[0], ps[1], ps[2]),
+                                    _ => return unsupported("App.Auth.signIn cần (email, password, deviceName?)"),
+                                };
+                                Ok((code, Void, true))
+                            }
+                            ("Auth", "signOut") => {
+                                self.reactive_global.set(true);
+                                let _ = self.args(args, &[])?;
+                                Ok(("SaolaAuth.signOut()".into(), Void, true))
+                            }
+                            ("Auth", "restore") => {
+                                self.reactive_global.set(true);
+                                let _ = self.args(args, &[])?;
+                                Ok(("SaolaAuth.restore()".into(), Bool, true))
+                            }
                             _ => unsupported(format!("App.{sub}.{name}(…) chưa có trên native")),
                         };
                     }
@@ -1659,6 +1944,39 @@ impl Emit<'_> {
                     let first = if prompt.is_some() { "\"\"".to_string() } else { placeholder };
                     let mut v = vec![format!("{p}{field}({first}, text: ${b}{})", prompt.unwrap_or_default())];
                     v.push(format!("{p}    .textFieldStyle({})", if project_css { ".plain" } else { ".roundedBorder" }));
+                    match kind.as_str() {
+                        "\"email\"" => {
+                            v.push(format!("{p}    #if os(iOS)"));
+                            v.push(format!("{p}    .keyboardType(.emailAddress)"));
+                            v.push(format!("{p}    .textInputAutocapitalization(.never)"));
+                            v.push(format!("{p}    #endif"));
+                            v.push(format!("{p}    .autocorrectionDisabled()"));
+                        }
+                        "\"password\"" => {
+                            v.push(format!("{p}    #if os(iOS)"));
+                            v.push(format!("{p}    .textInputAutocapitalization(.never)"));
+                            v.push(format!("{p}    #endif"));
+                            v.push(format!("{p}    .autocorrectionDisabled()"));
+                        }
+                        "\"url\"" => {
+                            v.push(format!("{p}    #if os(iOS)"));
+                            v.push(format!("{p}    .keyboardType(.URL)"));
+                            v.push(format!("{p}    .textInputAutocapitalization(.never)"));
+                            v.push(format!("{p}    #endif"));
+                            v.push(format!("{p}    .autocorrectionDisabled()"));
+                        }
+                        "\"number\"" => {
+                            v.push(format!("{p}    #if os(iOS)"));
+                            v.push(format!("{p}    .keyboardType(.decimalPad)"));
+                            v.push(format!("{p}    #endif"));
+                        }
+                        "\"tel\"" => {
+                            v.push(format!("{p}    #if os(iOS)"));
+                            v.push(format!("{p}    .keyboardType(.phonePad)"));
+                            v.push(format!("{p}    #endif"));
+                        }
+                        _ => {}
+                    }
                     v
                 };
                 if let Some(submit) = &self.form_submit {
@@ -1810,6 +2128,15 @@ mod tests {
             assert!(c.contains(want), "thiếu `{want}` trong:\n{c}");
         }
         assert_eq!(out.warnings.len(), 1, "layout web được thay bằng NativeShell: {:?}", out.warnings);
+    }
+
+    #[test]
+    fn email_input_sets_email_keyboard_and_disables_autocapitalize() {
+        let src = "<template>\n<input type=\"email\" placeholder=\"a@b.c\" @bind(email) />\n</template>\n<script setup lang=\"ts\">\n@state(email: string = '')\n</script>";
+        let c = swift(src).unwrap().code;
+        assert!(c.contains(".keyboardType(.emailAddress)"), "{c}");
+        assert!(c.contains(".textInputAutocapitalization(.never)"), "{c}");
+        assert!(c.contains(".autocorrectionDisabled()"), "{c}");
     }
 
     #[test]
@@ -1977,5 +2304,119 @@ mod tests {
     fn mounted_runs_as_the_screen_task() {
         let out = swift("<script setup lang=\"ts\">\n    @state(n: number = 0)\n    async function mounted() { setN(1); }\n</script>\n<template>\n<p>x</p>\n</template>").unwrap().code;
         assert!(out.contains("        .task { _ = try? await mounted() }"), "{out}");
+    }
+
+    #[test]
+    fn use_auth_unmounted_and_global_reactivity_follow_native_idioms() {
+        let src = r#"<script setup lang="ts">
+    @useAuth
+    async function mounted() {
+        await App.Auth.restore();
+    }
+    function unmounted() {
+        App.Logger.info('bye');
+    }
+    async function doLogin() {
+        await App.Auth.signIn('a@b.c', 'secret');
+        App.Router.replace('/home');
+    }
+</script>
+<template>
+    <p>{{ __auth__.name }} — {{ App.Router.currentRoute().name }}</p>
+    <button @click(doLogin())>Login</button>
+</template>"#;
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let sw = compile_swiftui(&parts, "LoginScreen", "login.sao", None).unwrap().code;
+        for want in [
+            "var __auth__: SaolaValue { SaolaAuth.user() }",
+            "@ObservedObject private var __app = SaolaAppState.shared",
+            ".task { _ = try? await mounted() }",
+            ".onDisappear { unmounted() }",
+            "try await SaolaAuth.restore()",
+            "try await SaolaAuth.signIn(email: \"a@b.c\", password: \"secret\")",
+            "SaolaRouter.replace(\"/home\")",
+            "SaolaRouter.currentRouteValue()",
+        ] {
+            assert!(sw.contains(want), "Swift thiếu `{want}` trong:\n{sw}");
+        }
+        assert!(!sw.contains("$controller"), "{sw}");
+
+        let kt = compile_compose_css(&parts, "LoginScreen", "login.sao", "dev.saola.generated", None, &[]).unwrap().code;
+        for want in [
+            "val __auth__: SaolaValue get() = SaolaAuth.user()",
+            "LaunchedEffect(Unit) { m.mounted() }",
+            "DisposableEffect(Unit) { onDispose { m.unmounted() } }",
+            "SaolaAuth.restore()",
+            "SaolaAuth.signIn(\"a@b.c\", \"secret\")",
+            "SaolaRouter.replace(\"/home\")",
+            "SaolaRouter.currentRouteValue()",
+        ] {
+            assert!(kt.contains(want), "Kotlin thiếu `{want}` trong:\n{kt}");
+        }
+    }
+
+    #[test]
+    fn app_services_and_helpers_lower_for_both_swift_and_compose() {
+        let src = r#"<script setup lang="ts">
+    @vars(price: number = 1234.5)
+    @vars(items: any[] = [])
+    async function save() {
+        App.Logger.info('saving', price);
+        App.Store.set('draft', price, 5);
+        App.Storage.set('last', price, 60);
+        App.Event.emit('saved', price);
+        await App.Http.post('/api/save', { total: price });
+        const sys = await App.API.getSystemConfig();
+        if (App.Auth.check()) {
+            App.Router.navigate('web.done');
+        }
+        App.Helper.site_url('/ok');
+    }
+</script>
+<template>
+    <p>{{ trans('Welcome', { name: 'An' }) }} — {{ number_format(price, 2) }} ({{ count(items) }})</p>
+    <p>{{ App.shared('flash.msg', 'none') }} / {{ App.site('theme.name') }}</p>
+    <button @click(save())>Save</button>
+</template>"#;
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let sw = compile_swiftui(&parts, "ShopScreen", "shop.sao", None).unwrap().code;
+        for want in [
+            "SaolaHelper.call(\"trans\", [SaolaValue(\"Welcome\"), SaolaValue.object([\"name\": SaolaValue(\"An\")])])",
+            "SaolaHelper.call(\"number_format\", [SaolaValue(price), SaolaValue(2)])",
+            "SaolaHelper.call(\"count\", [items])",
+            "SaolaApp.shared(\"flash.msg\", fallback: SaolaValue(\"none\"))",
+            "SaolaApp.site(\"theme.name\")",
+            "SaolaApp.logger.info([SaolaValue(\"saving\"), SaolaValue(self.price)])",
+            "SaolaApp.store.set(\"draft\", SaolaValue(self.price), ttl: 5)",
+            "SaolaApp.storage.set(\"last\", SaolaValue(self.price), ttl: 60)",
+            "SaolaApp.event.emit(\"saved\", [SaolaValue(self.price)])",
+            "try await SaolaApp.http.post(\"/api/save\"",
+            "try await SaolaApp.api.getSystemConfig()",
+            "if SaolaAuth.check() {",
+            "SaolaRouter.navigate(\"web.done\")",
+            "SaolaHelper.call(\"site_url\", [SaolaValue(\"/ok\")])",
+        ] {
+            assert!(sw.contains(want), "Swift thiếu `{want}` trong:\n{sw}");
+        }
+
+        let kt = compile_compose_css(&parts, "ShopScreen", "shop.sao", "dev.saola.generated", None, &[]).unwrap().code;
+        for want in [
+            "SaolaHelper.call(\"trans\", listOf(SaolaValue(\"Welcome\"), SaolaValue.Obj(mapOf(\"name\" to SaolaValue(\"An\")))))",
+            "SaolaHelper.call(\"number_format\", listOf(SaolaValue(price), SaolaValue(2.0)))",
+            "SaolaHelper.call(\"count\", listOf(items))",
+            "SaolaApp.shared(\"flash.msg\", SaolaValue(\"none\"))",
+            "SaolaApp.site(\"theme.name\")",
+            "SaolaApp.logger.info(listOf(SaolaValue(\"saving\"), SaolaValue(this.price)))",
+            "SaolaApp.store.set(\"draft\", SaolaValue(this.price), 5.0)",
+            "SaolaApp.storage.set(\"last\", SaolaValue(this.price), 60.0)",
+            "SaolaApp.event.emit(\"saved\", listOf(SaolaValue(this.price)))",
+            "SaolaApp.http.post(\"/api/save\"",
+            "SaolaApp.api.getSystemConfig()",
+            "if (SaolaAuth.check()) {",
+            "SaolaRouter.navigate(\"web.done\")",
+            "SaolaHelper.call(\"site_url\", listOf(SaolaValue(\"/ok\")))",
+        ] {
+            assert!(kt.contains(want), "Kotlin thiếu `{want}` trong:\n{kt}");
+        }
     }
 }

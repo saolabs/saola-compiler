@@ -163,7 +163,8 @@ fn text_call(text: &str, kv: &TextKv, mods: &[String], p: &str) -> String {
 pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, package: &str, load: Option<&dyn Fn(&str) -> Option<View>>, css: &[&str]) -> R<SwiftOutput> {
     set_kotlin(true);
     let _guard = KtGuard;
-    check_scope(parts)?;
+    let (parts, names_only, uses_auth) = native_parts(parts)?;
+    check_scope(&parts)?;
     let script = parse_scripts(&parts.cleaned_content)?;
     let funcs = ts::parse_script(&script.setup_content.join("\n\n")).map_err(|e| ViewError::Unsupported(format!("<script setup>: {e}")))?;
     let (blade, _cache) = strip_cache(&parts.blade)?;
@@ -172,8 +173,10 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
     let mut warnings = Vec::new();
     let (nodes, title) = page(view, name, load, &mut warnings)?;
 
-    let names_only = shell::parse_decls(&parts.declarations, &|s: &str| Ok(s.to_string()))?;
     let mut cx = Cx::new();
+    if uses_auth {
+        cx.reactive_global.set(true);
+    }
     for d in &names_only {
         cx.declare(d);
     }
@@ -324,9 +327,16 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
         out.push('\n');
     }
     out.push_str("    val scope = rememberCoroutineScope()\n");
-    if funcs.iter().any(|f| matches!(f.name.as_str(), "mounted" | "onMounted") && f.params.is_empty() && f.body.is_some()) {
-        let f = funcs.iter().find(|f| matches!(f.name.as_str(), "mounted" | "onMounted")).unwrap();
+    if let Some(f) = funcs.iter().find(|f| matches!(f.name.as_str(), "mounted" | "onMounted") && f.params.is_empty() && f.body.is_some()) {
         out.push_str(&format!("    LaunchedEffect(Unit) {{ m.{}() }}\n", ident(&f.name)));
+    }
+    if let Some(f) = funcs.iter().find(|f| matches!(f.name.as_str(), "unmounted" | "onUnmounted") && f.params.is_empty() && f.body.is_some()) {
+        let call = if f.is_async {
+            format!("scope.launch {{ runCatching {{ m.{}() }} }}", ident(&f.name))
+        } else {
+            format!("m.{}()", ident(&f.name))
+        };
+        out.push_str(&format!("    DisposableEffect(Unit) {{ onDispose {{ {call} }} }}\n"));
     }
     if uses_live {
         out.push_str("    SaolaLiveEffect(m.__live)\n");
@@ -370,7 +380,7 @@ pub fn routes_kotlin(json: &str, context: &str, source: &str, package: &str) -> 
     for (name, c, path) in &table {
         out.push_str(&format!("            {} to ({} to {}),\n", q(name), q(c), q(path)));
     }
-    out.push_str("        ))\n    }\n\n    @Composable\n    fun Screen(route: SaolaRoute) {\n        when (route.name) {\n");
+    out.push_str("        ))\n        SaolaRouter.setInitial(initial)\n    }\n\n    @Composable\n    fun Screen(route: SaolaRoute) {\n        when (route.name) {\n");
     let prefix = format!("{context}.");
     for r in routes {
         let (Some(name), Some(component)) = (r["name"].as_str(), r["component"].as_str()) else { continue };
@@ -670,6 +680,8 @@ impl Emit<'_> {
                     }
                     if kind == "\"password\"" {
                         args.push("password = true".into());
+                    } else if matches!(kind.as_str(), "\"email\"" | "\"url\"" | "\"number\"" | "\"tel\"") {
+                        args.push(format!("inputType = {kind}"));
                     }
                     args.push(format!("plain = {project_css}"));
                     let ta = own_kv.text_args();
@@ -832,6 +844,13 @@ mod tests {
             assert!(c.contains(want), "thiếu `{want}` trong:\n{c}");
         }
         assert!(!c.contains("Color.sao") && !c.contains("saolaTruthy(m.busy) ?"), "không lẫn cú pháp Swift:\n{c}");
+    }
+
+    #[test]
+    fn email_input_emits_email_input_type() {
+        let src = "<template>\n<input type=\"email\" placeholder=\"a@b.c\" @bind(email) />\n</template>\n<script setup lang=\"ts\">\n@state(email: string = '')\n</script>";
+        let c = kotlin(src, &[]).unwrap().code;
+        assert!(c.contains("inputType = \"email\""), "{c}");
     }
 
     #[test]
