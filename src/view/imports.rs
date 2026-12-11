@@ -7,6 +7,26 @@ use crate::support::{extract_parens_at, split_top_level_loose};
 
 type R<T> = Result<T, ViewError>;
 
+/// `@import(…)` có `from '…'` là import JS/TS; trả `(dòng import, là import kiểu)`. Không có `from` ⇒ khai báo thẻ view.
+pub fn js_import(inner: &str) -> Option<(String, bool)> {
+    let inner = inner.trim();
+    if !crate::rx!(r#"(?-u)\bfrom\s+(?:'[^']*'|"[^"]*")\s*\z"#).is_match(inner.as_bytes()) {
+        return None;
+    }
+    let is_type = crate::rx!(r"(?-u)\Atype\b").is_match(inner.as_bytes());
+    Some((format!("import {inner};"), is_type))
+}
+
+/// Khai báo `@import(…)` ở cấp ngoài (cả chuỗi `@import(...)`) có phải import JS/TS không.
+pub fn js_import_decl(d: &str) -> Option<(String, bool)> {
+    let t = d.trim();
+    if !(t.len() > 7 && t[..7].eq_ignore_ascii_case("@import") && t[7..].trim_start().starts_with('(')) {
+        return None;
+    }
+    let (inner, _) = extract_parens_at(t, t.find('(')?);
+    js_import(inner?.trim())
+}
+
 /// Bảng thẻ → biểu thức đường dẫn (nguyên văn), theo thứ tự khai báo; khai báo sau đè khai báo trước.
 #[derive(Default, Clone, Debug)]
 pub struct Imports(pub Vec<(String, String)>);
@@ -24,7 +44,8 @@ impl Imports {
         let (mut imports, mut rest) = (Imports::default(), Vec::new());
         for d in declarations {
             let t = d.trim();
-            let is_import = t.len() > 7 && t[..7].eq_ignore_ascii_case("@import") && t[7..].trim_start().starts_with('(');
+            let is_import = (t.len() > 7 && t[..7].eq_ignore_ascii_case("@import") && t[7..].trim_start().starts_with('('))
+                || (t.len() > 4 && t[..4].eq_ignore_ascii_case("@use") && t[4..].trim_start().starts_with('('));
             if !is_import {
                 rest.push(d.clone());
                 continue;
@@ -38,6 +59,8 @@ impl Imports {
     }
 
     fn parse(&mut self, inner: &str) -> R<()> {
+        // import JS/TS (`… from 'x'`) không phải khai báo thẻ: `with_imports` đã tách trước khi tới đây
+        debug_assert!(js_import(inner).is_none());
         if (inner.starts_with('{') && inner.ends_with('}')) || (inner.starts_with('[') && inner.ends_with(']')) {
             for entry in split_top_level_loose(&inner[1..inner.len() - 1], ",") {
                 let entry = entry.trim();
@@ -423,5 +446,24 @@ mod tests {
         assert_eq!(i.resolve("<card @edit(go)><p>x</p></card>").unwrap(), "@importInclude(__c__ + 'card', { 'on$edit': go })\n<p>x</p>\n@endImportInclude");
         assert_eq!(i.resolve("<card><card/></card>").unwrap(), "@importInclude(__c__ + 'card')\n@include(__c__ + 'card')\n@endImportInclude");
         assert_eq!(i.resolve("<cardx/>").unwrap(), "<cardx/>");
+    }
+
+    #[test]
+    fn use_is_a_view_import_like_import_as() {
+        let i = imports(&["@use(__module__ + 'roster.item' as RosterItem)", "@use(__c__ + 'card')"]);
+        let tags: Vec<_> = i.0.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(tags, ["RosterItem", "card"]);
+        // `@useState`/`@useAuth` không phải `@use(`
+        assert!(imports(&["@useState(x)", "@useAuth()"]).0.is_empty());
+    }
+
+    #[test]
+    fn import_with_from_is_js_not_a_view() {
+        assert_eq!(js_import_decl("@import({ money } from '@web/lib/format')"), Some(("import { money } from '@web/lib/format';".into(), false)));
+        assert_eq!(js_import_decl("@import(type { Row } from \"./types\")"), Some(("import type { Row } from \"./types\";".into(), true)));
+        assert_eq!(js_import_decl("@import(Chart from 'chart.js')").map(|x| x.0), Some("import Chart from 'chart.js';".into()));
+        // dạng cũ nạp view: không có `from`
+        assert_eq!(js_import_decl("@import(__module__ + 'roster.item' as RosterItem)"), None);
+        assert_eq!(js_import_decl("@use({ a } from 'x')"), None);
     }
 }

@@ -65,3 +65,40 @@ fn literal_internal_path_warns_by_default_and_fails_when_strict() {
     let ok = "<template>\n<a href=\"/todos\">x</a> sao-allow-url: ví dụ\n</template>\n";
     assert_eq!(run_src(&["--strict-urls"], ok).0, 0);
 }
+
+fn compile_src(src: &str) -> serde_json::Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rust-saoc"))
+        .args(["compile", "-", "--json"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().unwrap();
+    child.stdin.take().unwrap().write_all(src.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn use_and_import_from_outside_script() {
+    let v = compile_src("@import(type { Row } from './types')\n@import({ money } from '@web/lib/format')\n@use(__module__ + 'roster.item' as RosterItem)\n@props(rows: Row[] = [])\n<RosterItem :row=\"rows\" />\n<p>{{ money(1) }}</p>\n");
+    let js = v["js"].as_str().unwrap();
+    assert!(js.contains("import type { Row } from './types';"), "{js}");
+    assert!(js.contains("import { money } from '@web/lib/format';"), "{js}");
+    assert_eq!(v["lang"], "ts");
+    assert!(!v["blade"].as_str().unwrap().contains("@import"), "{}", v["blade"]);
+}
+
+#[test]
+fn bare_declarations_without_parens() {
+    let v = compile_src("@state title: string = 'Việc'\n@props {\n    name: string = 'abc',\n    id: number = 0\n}\n@vars { rows: any[] = [] }\n@use __base__ + 'x.card' as Card\n@import { money } from '@web/lib/format'\n@const [a, b] = useState(0), c = 1;\n<Card :n=\"a\" /><p>{{ title }} {{ name }} {{ money(c) }}</p>\n");
+    let js = v["js"].as_str().unwrap();
+    assert_eq!(v["lang"], "ts");
+    assert!(js.contains("import { money } from '@web/lib/format';"), "{js}");
+    assert!(js.contains("name?: string;") && js.contains("rows?: any[];"), "{js}");
+    assert!(!v["blade"].as_str().unwrap().contains("@state"), "{}", v["blade"]);
+}
+
+#[test]
+fn extends_without_parens_in_template() {
+    let v = compile_src("@state n: number = 0\n<template>\n    @extends __layout__ + 'app'\n    @block('content')<p>{{ n }}</p>@endblock\n</template>\n");
+    assert!(v["js"].as_str().unwrap().contains("hasSuperView: true"), "{}", v["js"]);
+}

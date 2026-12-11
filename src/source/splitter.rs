@@ -8,8 +8,8 @@ use crate::source::wrapper::{WrapperScanner, WrapperTag};
 use crate::support::{blade_comment, extract_parens, extract_parens_at, php};
 
 /// Khai báo ở cấp ngoài cùng. Thứ tự khớp bản JS; đổi có thể đổi kết quả khi hai tên chồng lấn.
-const DECLARATION_TYPES: [&str; 12] = [
-    "useState", "const", "let", "var", "vars", "state", "props", "states", "computed", "import", "asset", "assets",
+const DECLARATION_TYPES: [&str; 13] = [
+    "useState", "const", "let", "var", "vars", "state", "props", "states", "computed", "import", "use", "asset", "assets",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,9 @@ pub struct SourceSplitter {
 impl SourceSplitter {
     pub fn split(&self, source: &str) -> Result<SourceParts, CompileError> {
         // Blade giữ nguyên bản gốc: hydrate processor cần thấy @ssr để bỏ qua id cho element chỉ có ở server.
+        // khai báo không ngoặc ở đầu dòng (`@state n: number = 0`, `@props { a: string = 'x' }`) thành dạng `@tên(…)`; số dòng giữ nguyên
+        let expanded = self.expand_bare_declarations(source);
+        let source = expanded.as_str();
         let content_for_blade = source;
 
         // JS thì bỏ hẳn khối @ssr
@@ -92,14 +95,32 @@ impl SourceSplitter {
         };
 
         Ok(SourceParts {
-            blade: prepend_flags(blade, has_await, fetch_prefix.as_deref()),
-            blade_with_ssr: prepend_flags(blade_with_ssr, has_await, fetch_prefix.as_deref()),
+            blade: prepend_flags(crate::source::bare::expand_extends(&blade), has_await, fetch_prefix.as_deref()),
+            blade_with_ssr: prepend_flags(crate::source::bare::expand_extends(&blade_with_ssr), has_await, fetch_prefix.as_deref()),
             script: extract_tag_body(&content, "script"),
             style: extract_tag_body(&content, "style"),
             cleaned_content: content,
             wrapper_type,
             declarations,
         })
+    }
+
+    fn expand_bare_declarations(&self, source: &str) -> String {
+        let scan = blank_scripts_and_styles(&blade_comment::blank(source.as_bytes()));
+        let scan = {
+            let re = rx!(r"(?-u)@verbatim\b(?s:.)*?@endverbatim\b");
+            let mut out = Vec::with_capacity(scan.len());
+            let mut last = 0;
+            for m in re.find_iter(&scan) {
+                out.extend_from_slice(&scan[last..m.start()]);
+                out.extend(php::blank_keep_crlf(m.as_bytes()));
+                last = m.end();
+            }
+            out.extend_from_slice(&scan[last..]);
+            out
+        };
+        let wrappers = self.wrappers.scan(source);
+        crate::source::bare::expand(source, &scan, &|s, e| wrappers.iter().any(|w| w.covers(s, e)))
     }
 
     /// Bóc khai báo ở cấp ngoài cùng, GIỮ thứ tự trong tệp. Khớp ngoặc theo cặp (không regex).

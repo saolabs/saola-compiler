@@ -290,6 +290,28 @@ fn strip_await(blade: &str) -> (String, bool) {
 }
 
 /// `@cache(...)` do bộ tách đặt ở đầu blade: bóc ra làm cấu hình (PHP `parseCache`: chỉ nhận `true`, `false`, `{ ttl: <số> }`).
+/// `@viewtype('page')` / `@viewType page`: chỉ là gợi ý cho người và agent (loại view do cách dùng quyết định:
+/// được `@extends` là layout, handler gọi thẳng là page, `@include`/thẻ là component, mặc định component), nên chỉ kiểm giá trị rồi bỏ dòng.
+fn strip_viewtype(blade: &str) -> Result<String, ViewError> {
+    const KINDS: [&str; 5] = ["page", "layout", "component", "view", "template"];
+    let mut kept = Vec::new();
+    for l in blade.split('\n') {
+        let t = l.trim();
+        let tb = t.as_bytes();
+        let is_dir = tb.len() > 9 && tb[..9].eq_ignore_ascii_case(b"@viewtype") && !tb[9].is_ascii_alphanumeric() && tb[9] != b'_';
+        if !is_dir {
+            kept.push(l);
+            continue;
+        }
+        let rest = t[9..].trim(); // an toàn: 9 byte đầu là ASCII "@viewtype"
+        let v = rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or(rest).trim().trim_matches(|c| c == '\'' || c == '"').to_ascii_lowercase();
+        if !KINDS.contains(&v.as_str()) {
+            return Err(ViewError::Structure(format!("@viewtype chỉ nhận page, layout hoặc component (hướng dẫn, không đổi hành vi), nhận được: {rest}")));
+        }
+    }
+    Ok(kept.join("\n"))
+}
+
 fn strip_cache(blade: &str) -> Result<(String, Option<String>), ViewError> {
     let mut cache = None;
     let mut kept = Vec::new();
@@ -323,7 +345,7 @@ pub fn compile_file(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, leg
         return Err(ViewError::Unsupported("khung tệp: thẻ bọc <blade>/wrapper".into()));
     }
     let parts = &*with_imports(with_auth(parts)?)?;
-    let ts = is_typescript(&parts.declarations);
+    let ts = is_ts(parts);
     let c = compile_all(parts, asset_prefix, ws, legacy_access_params)?;
     // giá trị khai báo đi qua cùng bộ hạ biểu thức như `render()` (ngữ cảnh không phải handler)
     let lower_src = |src: &str| -> Result<String, ViewError> {
@@ -406,11 +428,17 @@ fn with_auth(parts: &SourceParts) -> Result<std::borrow::Cow<'_, SourceParts>, V
 
 /// `@import(…)` ra khỏi khai báo; thẻ component trong template (và bản SSR) thành `@include`/`@importInclude`.
 fn with_imports(parts: std::borrow::Cow<'_, SourceParts>) -> Result<std::borrow::Cow<'_, SourceParts>, ViewError> {
-    let (imports, rest) = imports::Imports::collect(&parts.declarations)?;
-    if imports.0.is_empty() && rest.len() == parts.declarations.len() {
+    // `@import(… from '…')` là import JS/TS: thành dòng `import` thật trong một `<script setup>` đặt đầu tệp (như `with_auth`)
+    let (js, views): (Vec<String>, Vec<String>) = parts.declarations.iter().cloned().partition(|d| imports::js_import_decl(d).is_some());
+    let (imports, rest) = imports::Imports::collect(&views)?;
+    if js.is_empty() && imports.0.is_empty() && rest.len() == parts.declarations.len() {
         return Ok(parts);
     }
     let mut p = parts.into_owned();
+    if !js.is_empty() {
+        let lines: Vec<String> = js.iter().filter_map(|d| imports::js_import_decl(d).map(|(l, _)| l)).collect();
+        p.cleaned_content = format!("<script setup>\n{}\n</script>\n{}", lines.join("\n"), p.cleaned_content);
+    }
     p.declarations = rest;
     p.blade = imports.resolve(&p.blade)?;
     p.blade_with_ssr = imports.resolve(&p.blade_with_ssr)?;
@@ -454,7 +482,7 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
         return Err(ViewError::Unsupported("<link rel=stylesheet>/<style>/<script> nằm trong <template> (PHP gom vào cấu hình)".into()));
     }
     let mut table = build_table(parts)?;
-    let (blade, cache) = strip_cache(&parts.blade)?;
+    let (blade, cache) = strip_cache(&strip_viewtype(&parts.blade)?)?;
     let (blade, has_await) = strip_await(&blade);
     let mut view = parse_view(&blade)?;
     let has_children = contains_children(&view.children);
@@ -464,7 +492,7 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
     }
-    let ts = is_typescript(&parts.declarations);
+    let ts = is_ts(parts);
     let mut var_names: Vec<String> = table
         .root_entries()
         .filter(|(_, s)| matches!(s.ty, crate::preprocessor::SymbolType::Var | crate::preprocessor::SymbolType::State | crate::preprocessor::SymbolType::Setter | crate::preprocessor::SymbolType::Computed))
@@ -695,6 +723,11 @@ fn object_then_type_annotation(body: &str) -> bool {
 }
 
 /// Có khai báo kiểu (`@state/@vars/@props` có kiểu) → view sinh ra là TypeScript (`lang: "ts"` của lệnh `compile`).
+/// Đầu ra TS: có annotation trong khai báo, hoặc có `import type` (kể cả do `@import(type {…} from '…')` sinh ra).
+fn is_ts(parts: &SourceParts) -> bool {
+    is_typescript(&parts.declarations) || crate::rx!(r"(?-u)(?m)^import\s+type\b").is_match(parts.cleaned_content.as_bytes())
+}
+
 pub fn is_typescript(declarations: &[String]) -> bool {
     use crate::support::{extract_parens, find_assignment, split_top_level};
     declarations.iter().any(|d| {
@@ -899,7 +932,7 @@ mod tests {
 pub fn view_html(parts: &SourceParts, ws: Whitespace, branch: usize) -> Result<String, ViewError> {
     let parts = &*with_imports(std::borrow::Cow::Borrowed(parts))?;
     check_scope(parts)?;
-    let (blade, _has_await) = strip_await(&parts.blade);
+    let (blade, _has_await) = strip_await(&strip_viewtype(&parts.blade)?);
     let mut view = parse_view(&blade)?;
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
@@ -913,6 +946,10 @@ mod cache_tests {
 
     #[test]
     fn cache_values_follow_php() {
+        assert_eq!(super::strip_viewtype("@viewtype('page')\n@viewType component\n<p/>").unwrap(), "<p/>");
+        assert!(super::strip_viewtype("@viewtype(banana)\n<p/>").is_err());
+        assert_eq!(super::strip_viewtype("Đây là chữ\n<p/>").unwrap(), "Đây là chữ\n<p/>");
+        assert_eq!(super::strip_viewtype("@viewtypes\n<p/>").unwrap(), "@viewtypes\n<p/>");
         assert_eq!(strip_cache("@cache(false)\n<p/>").unwrap(), ("<p/>".to_string(), Some("false".to_string())));
         assert_eq!(strip_cache("@cache({ ttl: 5 })\nx").unwrap().1.as_deref(), Some("{ ttl: 5 }"));
         assert!(strip_cache("@cache(maybe)\nx").is_err());

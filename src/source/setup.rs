@@ -6,9 +6,9 @@ use crate::rx;
 use crate::source::wrapper::WrapperScanner;
 use crate::support::{blade_comment, php};
 
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 14] = [
     "vars", "props", "state", "states", "let", "const", "computed", "asset", "assets", "useState",
-    "importView", "import", "middleware",
+    "importView", "import", "use", "middleware",
 ];
 
 /// `{index, text}`: vị trí byte trong nguồn gốc và nội dung khai báo.
@@ -107,7 +107,7 @@ impl SetupDeclarations {
                             }
                             if name == "import" {
                                 return Err(CompileError::at(
-                                    "Use @importView inside <script setup>; @import remains supported outside.",
+                                    "Use @use (or @importView) inside <script setup>; use a plain `import` for JS modules. @import is supported outside.",
                                     line,
                                 ));
                             }
@@ -185,7 +185,7 @@ fn declaration_end(body: &[u8], start: usize, line: usize) -> Result<usize, Comp
 }
 
 /// Bỏ qua comment, chuỗi, template literal lồng nhau và regex literal.
-fn skip_literal(s: &[u8], i: &mut usize, can_regex: &mut bool) -> bool {
+pub(crate) fn skip_literal(s: &[u8], i: &mut usize, can_regex: &mut bool) -> bool {
     let n = s.len();
     let c = s[*i];
     let pair = php::substr(s, *i, 2);
@@ -266,7 +266,7 @@ fn skip_interpolation(s: &[u8], i: &mut usize) {
     }
 }
 
-fn advance_token(s: &[u8], i: &mut usize, can_regex: &mut bool) {
+pub(crate) fn advance_token(s: &[u8], i: &mut usize, can_regex: &mut bool) {
     let is_start = |b: u8| b.is_ascii_alphabetic() || b == b'_' || b == b'$';
     if is_start(s[*i]) {
         let mut j = *i + 1;

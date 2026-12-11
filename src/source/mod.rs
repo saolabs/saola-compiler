@@ -1,5 +1,6 @@
 //! Tách tệp `.sao` thành khai báo / template / script / style. Port của `compiler/src/Source/`.
 
+mod bare;
 mod setup;
 mod setup_functions;
 mod splitter;
