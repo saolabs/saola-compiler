@@ -480,6 +480,13 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     let pre: std::collections::HashSet<String> = if has_prerender && has_await { sections.iter().filter(|s| !s.use_vars).map(|s| s.name.clone()).collect() } else { Default::default() };
     // Tên method của view chỉ dùng cho arrow viết tay của listener `on$…` (PHP phân giải `this.view.<method>(…)` ở đó);
     // ở nhánh biểu thức → arrow nó để `go(1)` trần (đúng lúc chạy vì hàm nằm trong phạm vi constructor). Fixture view/53 khoá điều này.
+    // `@section('meta:…')` phụ thuộc biến ở view độc lập `@await`: khi điều hướng SPA nó chỉ được đăng ký sau khi dữ liệu về, lúc runtime đã
+    // gắn section của trang xong (view @extends thì có mountSectionsAcrossChain) — tiêu đề sẽ không đổi. Báo lỗi thay vì phát mã hỏng im lặng.
+    if !has_extends && has_prerender && has_await {
+        if let Some(s) = sections.iter().find(|s| s.use_vars && s.name.starts_with("meta:")) {
+            return Err(ViewError::Unsupported(format!("@section('{}') dùng biến trong view @await không @extends: dùng giá trị tĩnh hoặc @extends một layout", s.name)));
+        }
+    }
     let render = render_body_with(&view, &table, asset_prefix, ts, legacy_access_params, script_data.method_names(), &pre, &script_data.scope_class)?;
     let prerender = if !has_prerender {
         prerender_function(false)
@@ -490,7 +497,9 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     } else if let Some([a, b]) = extends_lines(&view, &table, asset_prefix, ts, &script_data.scope_class) {
         format!("function() {{\n    {a}\n    {b}\n}}")
     } else {
-        prerender_function(true)
+        let heads = emit_js::head_section_lines(&view, &table, asset_prefix, ts, &script_data.scope_class, &pre);
+        let lines: String = heads.iter().map(|l| format!("            {l}\n")).collect();
+        prerender_function(true).replacen("            return this.wrapper(", &format!("{lines}            return this.wrapper("), 1)
     };
     let super_view = match view.extends.as_ref().map(|e| &e.layout) {
         None => "null".to_string(),
@@ -941,8 +950,12 @@ pub fn compile_ssr(parts: &SourceParts, ws: Whitespace) -> Result<String, ViewEr
     // của thân không đổi so với JS (JS bỏ hai directive này).
     let extends_system = has_page_wrapper(&parts.blade);
     let assets = if extends_system || body.contains("{% extends") { head_asset_block(&parts.cleaned_content) } else { String::new() };
+    let head_blocks = emit_jinja::head_sections(&view)?;
     if extends_system {
-        return Ok(format!("{head}{{% extends (__system__ ~ 'app') %}}{{% block page %}}{body}{{% endblock %}}{assets}"));
+        return Ok(format!("{head}{{% extends (__system__ ~ 'app') %}}{{% block page %}}{body}{{% endblock %}}{head_blocks}{assets}"));
+    }
+    if !head_blocks.is_empty() {
+        return Err(ViewError::Unsupported("@section('meta:…') chỉ có nghĩa ở trang (@pageStart … @pageEnd) hoặc view có @extends".into()));
     }
     Ok(format!("{head}{body}{assets}"))
 }

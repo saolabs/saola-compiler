@@ -73,7 +73,19 @@ fn render_inner(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescri
         }
         body.extend(e.extends_lines(ext));
     } else {
-        let children = e.children_list(&view.children, "    ")?;
+        // View độc lập: `@section('meta:…')` ở gốc đăng ký trước `wrapper` (section tĩnh của trang `@await` nằm ở `prerender()`).
+        let mut nodes = Vec::new();
+        for n in &view.children {
+            match n.head_section() {
+                Some((name, value)) => {
+                    if !pre.contains(name) {
+                        body.push(e.section(name, value));
+                    }
+                }
+                None => nodes.push(n.clone()),
+            }
+        }
+        let children = e.children_list(&nodes, "    ")?;
         body.push(format!("return this.wrapper({} [", e.arrow_parent()));
         body.push(children);
         body.push("]);".into());
@@ -116,6 +128,12 @@ pub fn layout_expr(layout: &Layout) -> String {
         Layout::Literal(v) => format!("__layout__ + '{v}'"),
         Layout::Concat(pieces) => format!("`${{{}}}`", pieces.join("+")),
     }
+}
+
+/// `this.section('meta:…', …)` của view độc lập cho các tên trong `pre` (thân đầu của `prerender()` khi trang `@await`).
+pub fn head_section_lines(view: &View, symbols: &SymbolTable, asset_prefix: &str, typescript: bool, scope_class: &str, pre: &HashSet<String>) -> Vec<String> {
+    let mut e = Emitter { seen_blocks: HashSet::new(), loop_scopes: vec![], count_vars: HashSet::new(), legacy_access_params: false, ids: HydrateIdGenerator::new(), symbols, user_methods: HashSet::new(), listener_methods: HashSet::new(), scope_class: scope_class.to_string(), asset_prefix, hoisted: vec![], ts: typescript };
+    view.children.iter().filter_map(|n| n.head_section()).filter(|(name, _)| pre.contains(*name)).map(|(name, value)| e.section(name, value)).collect()
 }
 
 /// Hai dòng `this.superViewPath = …; return this.extendView(…)` của view kế thừa (thân `prerender()` khi trang `@await` không có section tĩnh).

@@ -193,3 +193,44 @@ fn href_qua_duoc_ssr() {
     let tpl = template("<template>\n<a href=\"{{ href('app.agents.show', { slug: a.slug }) }}\">x</a>\n</template>\n");
     assert!(tpl.contains("href(\"app.agents.show\"") || tpl.contains("href('app.agents.show'"), "{tpl}");
 }
+
+/// Trang độc lập (`@pageStart … @pageEnd`, không `@extends`) được khai `@section('meta:…')`: SSR đặt block meta NGOÀI `{% block page %}` để
+/// view hệ thống in vào `<head>` (tiêu đề không lọt vào thân), còn JS đăng ký section để runtime đổi `document.title` khi điều hướng SPA —
+/// ở `prerender()` nếu trang `@await` (runtime gắn section ngay sau prerender, trước khi dữ liệu về), ở `render()` nếu không.
+#[test]
+fn trang_doc_lap_khai_duoc_section_meta() {
+    let page = "<template>\n@section('meta:title', 'Việc cần làm')\n@pageStart\n<main>a</main>\n@pageEnd\n</template>\n";
+    let mut env = minijinja::Environment::new();
+    env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
+    env.add_template("sysapp", "<title>{% block section__meta_title %}mặc định{% endblock %}</title><body>{% block page %}{% endblock %}</body>").unwrap();
+    env.add_template_owned("page", template(page)).unwrap();
+    let out = env.get_template("page").unwrap().render(serde_json::json!({ "__system__": "sys", "__VIEW_ID__": "v1" })).unwrap();
+    assert!(out.starts_with("<title>Việc cần làm</title><body><!--s:v:v1-s-->"), "{out}");
+    assert_eq!(out.matches("Việc cần làm").count(), 1, "{out}");
+
+    let js = |src: &str| {
+        let parts = SourceSplitter::default().split(src).expect("tách được");
+        saola_compiler::view::compile_render(&parts, "").unwrap_or_else(|e| panic!("{e}"))
+    };
+    let section = "this.section('meta:title', { type: 'static', contentType: 'text', stateKeys: [] }, () => 'Việc cần làm');";
+    let render = js(page);
+    assert!(render.contains(section) && render.find(section) < render.find("return this.wrapper("), "{render}");
+    // trang `@await`: section tĩnh nằm ở `prerender()` (cấu hình đánh dấu), không lặp lại ở `render()`
+    // trang `@await` có dữ liệu: section tĩnh chuyển sang `prerender()`, không còn trong `render()`
+    let awaited = js(&format!("<script setup>\n    @vars(items: any[] = [])\n</script>\n{}", page.replace("<template>\n", "<template>\n@await\n").replace("<main>a</main>", "<main>{{ items.length }}</main>")));
+    assert!(!awaited.contains(section), "{awaited}");
+}
+
+/// Ngoài `meta:*`, `@section/@block` ở view độc lập vẫn bị từ chối; `meta:*` phụ thuộc biến ở view `@await` không `@extends` cũng vậy
+/// (runtime chỉ gắn section trước khi dữ liệu về — tiêu đề sẽ không đổi), lỗi chỉ ra cách sửa.
+#[test]
+fn section_khong_phai_meta_o_view_doc_lap_van_bi_tu_choi() {
+    let compile = |src: &str| {
+        let parts = SourceSplitter::default().split(src).expect("tách được");
+        saola_compiler::view::compile_render(&parts, "").map(|_| ())
+    };
+    assert!(compile("<template>\n@section('sidebar', 'a')\n<p>a</p>\n</template>\n").is_err());
+    let dynamic = "<script setup>\n    @vars(name: string = '')\n</script>\n<template>\n@await\n@section('meta:title', name)\n@pageStart\n<p>{{ name }}</p>\n@pageEnd\n</template>\n";
+    let err = compile(dynamic).unwrap_err().to_string();
+    assert!(err.contains("meta:title") && err.contains("@extends"), "{err}");
+}

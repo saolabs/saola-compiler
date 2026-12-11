@@ -40,10 +40,22 @@ pub fn render(view: &View, symbols: &SymbolTable, scope_class: &str) -> R<String
     let mut e = Emitter::for_ssr(symbols, scope_class);
     // `@wrapper`: cặp marker `view` bao thân; client claim nó và (với component) đọc viewId của con từ đây
     let mut out = String::from("<!--s:v:{{ __VIEW_ID__ }}-s-->");
-    for n in &view.children {
+    for n in view.children.iter().filter(|n| n.head_section().is_none()) {
         node(&mut e, n, &mut out)?;
     }
     out.push_str("<!--s:v:{{ __VIEW_ID__ }}-e-->");
+    Ok(out)
+}
+
+/// `{% block section__meta_… %}` của `@section('meta:…')` ở gốc view độc lập; đặt NGOÀI `{% block page %}` để view hệ thống in vào `<head>`.
+pub fn head_sections(view: &View) -> R<String> {
+    if view.extends.is_some() {
+        return Ok(String::new());
+    }
+    let mut out = String::new();
+    for (name, value) in view.children.iter().filter_map(|n| n.head_section()) {
+        out.push_str(&format!("{{% block section__{} %}}{{{{ {} }}}}{{% endblock %}}", ident(name), jinja(value)?));
+    }
     Ok(out)
 }
 

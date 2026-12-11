@@ -165,3 +165,14 @@ pub struct ClassItem {
     pub name: String,
     pub cond: Option<Expr>,
 }
+
+impl Node {
+    /// `@section('meta:…', giá_trị)` ngắn: dữ liệu `<head>` (tiêu đề, mô tả…) — hợp lệ cả ở gốc view KHÔNG `@extends`,
+    /// vì runtime đẩy nó thẳng vào `<head>` và trang SSR đã kế thừa view hệ thống.
+    pub fn head_section(&self) -> Option<(&str, &Expr)> {
+        match self {
+            Node::Section { name, value, .. } if name.starts_with("meta:") => Some((name, value)),
+            _ => None,
+        }
+    }
+}
