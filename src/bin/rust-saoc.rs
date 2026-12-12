@@ -1425,6 +1425,10 @@ fn compile_cmd(file: &str, flags: &[String]) {
         }
         warnings.push(msg);
     }
+    // luật khai báo: tên trùng hoặc đè tên dành riêng làm view hỏng, nên từ chối biên dịch
+    if let Some(msg) = saola_compiler::view::decl_lint::report(&saola_compiler::view::decl_lint::lint(&parts)) {
+        fail(3, &msg);
+    }
     let js = if emit == "blade" {
         String::new()
     } else {

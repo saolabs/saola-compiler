@@ -29,6 +29,7 @@ mod parser;
 mod scoped;
 mod script;
 mod shell;
+pub mod decl_lint;
 pub mod url_lint;
 
 pub use ast::*;
