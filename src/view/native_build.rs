@@ -41,10 +41,12 @@ pub struct Options<'a> {
     pub runtime: Option<(&'a str, &'a str)>,
     /// `Some(package)` = đích Jetpack Compose (`*.kt`, N4); `None` = SwiftUI (`*.swift`)
     pub compose_package: Option<&'a str>,
+    /// `Some((app_id, tiêu đề))` = đích Rust desktop (`*.rs` gọi `saolakit`)
+    pub desktop: Option<(&'a str, &'a str)>,
 }
 
 pub fn build_swiftui(o: &Options) -> Result<Report, String> {
-    let ext = if o.compose_package.is_some() { "kt" } else { "swift" };
+    let ext = if o.desktop.is_some() { "rs" } else if o.compose_package.is_some() { "kt" } else { "swift" };
     let io = |e: std::io::Error| e.to_string();
     let mut css_texts = Vec::new();
     for f in o.css_files {
@@ -62,6 +64,7 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
     std::fs::create_dir_all(o.out).map_err(io)?;
     let mut report = Report::default();
     let mut keep: Vec<String> = Vec::new();
+    let mut compiled_views: Vec<String> = Vec::new();
     for f in files {
         let rel = f.strip_prefix(o.views).unwrap_or(&f).with_extension("");
         let rel_s = rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, ".");
@@ -79,21 +82,29 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
         };
         let loader: Option<&dyn Fn(&str) -> Option<View>> = layouts_dir.is_dir().then_some(&load as &dyn Fn(&str) -> Option<View>);
         let compiled = match o.compose_package {
+            _ if o.desktop.is_some() => super::desktop::compile_desktop(&parts, &rel_s, loader, &css),
             Some(pkg) => compile_compose_css(&parts, &name, &f.to_string_lossy(), pkg, loader, &css),
             None => compile_swiftui_css(&parts, &name, &f.to_string_lossy(), loader, &css),
         };
         match compiled {
             Ok(out) => {
-                let file = format!("{name}.{ext}");
+                let file = if o.desktop.is_some() { format!("{}.rs", super::desktop::module_name(&rel_s)) } else { format!("{name}.{ext}") };
                 std::fs::write(o.out.join(&file), out.code).map_err(io)?;
                 report.warnings.extend(out.warnings.into_iter().map(|w| (rel_s.clone(), w)));
                 report.written.push(file.clone());
                 keep.push(file);
+                compiled_views.push(rel_s);
             }
             Err(e) => report.failed.push((rel_s, e.to_string())),
         }
     }
-    if let Some((json, ctx)) = o.runtime {
+    if let Some((id, title)) = o.desktop {
+        let views: Vec<String> = compiled_views;
+        let code = super::desktop::app_module(o.runtime, &views, id, title)?;
+        std::fs::write(o.out.join("mod.rs"), code).map_err(io)?;
+        report.written.push("mod.rs".into());
+        keep.push("mod.rs".into());
+    } else if let Some((json, ctx)) = o.runtime {
         let code = match o.compose_package {
             Some(pkg) => routes_kotlin(json, ctx, "dist-runtime.json", pkg)?,
             None => routes_swift(json, ctx, "dist-runtime.json")?,
@@ -154,7 +165,7 @@ mod tests {
         let json = r#"{"web":{"routes":[{"name":"web.home","path":"/","component":"web.home"}],"href":{"links":{},"primary":"http://x"}}}"#;
         let css = d.join("a.css");
         std::fs::write(&css, "p { color: #123456 }").unwrap();
-        let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[css], runtime: Some((json, "web")), compose_package: None }).unwrap();
+        let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[css], runtime: Some((json, "web")), compose_package: None, desktop: None }).unwrap();
         assert_eq!(r.written, vec!["ComponentsCard.swift", "Home.swift", "SaolaGenerated.swift"]);
         assert_eq!(r.failed.len(), 1);
         assert!(r.failed[0].1.contains("<table>"), "{:?}", r.failed);
@@ -177,7 +188,7 @@ mod tests {
         std::fs::write(out.join("Keep.swift"), format!("{MARK} từ swift\n")).unwrap();
         std::fs::write(out.join("Hand.native.kt"), "// tay\n").unwrap();
         let json = r#"{"web":{"routes":[{"name":"web.home","path":"/","component":"web.home"}],"href":{"links":{},"primary":"http://x"}}}"#;
-        let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[], runtime: Some((json, "web")), compose_package: Some("app.gen") }).unwrap();
+        let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[], runtime: Some((json, "web")), compose_package: Some("app.gen"), desktop: None }).unwrap();
         assert_eq!(r.written, vec!["Home.kt", "SaolaGenerated.kt"]);
         assert_eq!(r.removed, vec!["Old.kt"]);
         assert!(out.join("Keep.swift").exists() && out.join("Hand.native.kt").exists());

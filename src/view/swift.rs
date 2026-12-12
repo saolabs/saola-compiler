@@ -78,7 +78,7 @@ pub fn compile_swiftui(parts: &SourceParts, name: &str, source: &str, load: Opti
     compile_swiftui_css(parts, name, source, load, &[])
 }
 
-fn native_parts<'a>(parts: &'a SourceParts) -> R<(std::borrow::Cow<'a, SourceParts>, Vec<Decl>, bool)> {
+pub(super) fn native_parts<'a>(parts: &'a SourceParts) -> R<(std::borrow::Cow<'a, SourceParts>, Vec<Decl>, bool)> {
     let mut uses_auth = false;
     let mut transformed = Vec::with_capacity(parts.declarations.len());
     let mut auth_count = 0usize;
@@ -364,7 +364,7 @@ pub fn view_struct_name(path: &str) -> String {
 }
 
 /// Nội dung màn hình và tiêu đề: nếu trang `@extends`, gộp qua `layout::resolve` khi có `load`, không thì lấy nội dung các `@block`.
-fn page(view: View, name: &str, load: Option<&dyn Fn(&str) -> Option<View>>, warnings: &mut Vec<String>) -> R<(Vec<Node>, Option<Expr>)> {
+pub(super) fn page(view: View, name: &str, load: Option<&dyn Fn(&str) -> Option<View>>, warnings: &mut Vec<String>) -> R<(Vec<Node>, Option<Expr>)> {
     let title_of = |nodes: &[&Node]| {
         nodes.iter().find_map(|n| if let Node::Section { name, value, .. } = n { (name == "title").then(|| value.clone()) } else { None })
     };

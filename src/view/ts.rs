@@ -67,6 +67,7 @@ pub fn parse_script(src: &str) -> R<Vec<Func>> {
         match st {
             js::Statement::FunctionDeclaration(f) => out.push(lx.func(f)?),
             // kiểu thuần không có mặt ở runtime
+            js::Statement::ImportDeclaration(i) if i.import_kind.is_type() => {}
             js::Statement::TSTypeAliasDeclaration(_) | js::Statement::TSInterfaceDeclaration(_) | js::Statement::EmptyStatement(_) => {}
             other => return Err(format!("ở cấp ngoài của script chỉ nhận `function` (gặp `{}`)", lx.text(other.span()))),
         }

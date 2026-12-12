@@ -1224,6 +1224,7 @@ fn native_build(dir: &str, flags: &[String]) {
     use std::path::{Path, PathBuf};
     let (mut out, mut runtime, mut context) = (None, None, "web".to_string());
     let (mut compose, mut package) = (false, "dev.saola.generated".to_string());
+    let (mut desktop, mut title) = (false, "Saola".to_string());
     let mut css: Vec<PathBuf> = Vec::new();
     for f in flags {
         if let Some(v) = f.strip_prefix("--out=") {
@@ -1235,12 +1236,15 @@ fn native_build(dir: &str, flags: &[String]) {
         } else if let Some(v) = f.strip_prefix("--emit=") {
             match v {
                 "swiftui" => compose = false,
+                "rust" => desktop = true,
                 "compose" => compose = true,
                 other => {
-                    eprintln!("--emit nhận swiftui|compose, không phải `{other}`");
+                    eprintln!("--emit nhận swiftui|compose|rust, không phải `{other}`");
                     std::process::exit(2);
                 }
             }
+        } else if let Some(v) = f.strip_prefix("--title=") {
+            title = v.to_string();
         } else if let Some(v) = f.strip_prefix("--package=") {
             package = v.to_string();
         } else if let Some(v) = f.strip_prefix("--css=") {
@@ -1257,7 +1261,7 @@ fn native_build(dir: &str, flags: &[String]) {
         std::process::exit(2);
     };
     let json = runtime.map(|r| std::fs::read_to_string(&r).unwrap_or_else(|e| panic!("đọc {r}: {e}")));
-    let opts = Options { views: Path::new(dir), out: Path::new(&out), css_files: &css, runtime: json.as_deref().map(|j| (j, context.as_str())), compose_package: compose.then_some(package.as_str()) };
+    let opts = Options { views: Path::new(dir), out: Path::new(&out), css_files: &css, runtime: json.as_deref().map(|j| (j, context.as_str())), compose_package: compose.then_some(package.as_str()), desktop: desktop.then_some((package.as_str(), title.as_str())) };
     match build_swiftui(&opts) {
         Ok(r) => {
             for (v, w) in &r.warnings {
