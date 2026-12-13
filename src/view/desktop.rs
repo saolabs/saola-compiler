@@ -605,7 +605,7 @@ impl Emit<'_> {
 
     fn element(&mut self, el: &Element, sib: &Sib, row: bool) -> R<(String, Rc<ElemInfo>)> {
         let tag = el.tag.to_ascii_lowercase();
-        if matches!(tag.as_str(), "select" | "textarea" | "img" | "table" | "video" | "iframe" | "svg" | "canvas") || el.tag.starts_with(char::is_uppercase) {
+        if matches!(tag.as_str(), "select" | "textarea" | "table" | "video" | "iframe" | "svg" | "canvas") || el.tag.starts_with(char::is_uppercase) {
             return unsupported(format!("<{}> chưa hỗ trợ trên desktop", el.tag));
         }
         let mut info = ElemInfo {
@@ -627,7 +627,7 @@ impl Emit<'_> {
             };
             info.classes.push((item.name.clone(), cond));
         }
-        let (mut input_type, mut placeholder) = (String::new(), None);
+        let (mut input_type, mut placeholder, mut src) = (String::new(), None, None);
         for a in &el.attrs {
             let val = match &a.value {
                 AttrValue::True => AttrVal::Static(String::new()),
@@ -642,6 +642,8 @@ impl Emit<'_> {
                 ("type", AttrVal::Static(s)) => input_type = s.clone(),
                 ("placeholder", AttrVal::Static(s)) => placeholder = Some(format!("{}.to_string()", lit(s))),
                 ("placeholder", AttrVal::Dyn(code)) => placeholder = Some(code.clone()),
+                ("src", AttrVal::Static(s)) if tag == "img" => src = Some(format!("{}.to_string()", lit(s))),
+                ("src", AttrVal::Dyn(code)) if tag == "img" => src = Some(code.clone()),
                 _ => {}
             }
             info.attrs.push((a.name.clone(), val));
@@ -704,6 +706,9 @@ impl Emit<'_> {
         }
         if let Some(p) = placeholder {
             extra.push_str(&format!("n.placeholder = {p};\n"));
+        }
+        if let Some(p) = src {
+            extra.push_str(&format!("n.value = {p};\n"));
         }
 
         let node = self.sty.node(&self.stack, info);
@@ -846,11 +851,37 @@ pub fn compile_desktop(parts: &SourceParts, source: &str, load: Option<&dyn Fn(&
     if !parts.style.trim().is_empty() {
         all_css.push(&parts.style);
     }
-    let styler = Styler::new(&all_css);
-    let mut em = Emit { gen_, sty: &styler, stack: styler.roots(), next_key: 0, warnings, submit: None };
-    // `html` rồi `body` cùng nằm trên nút gốc
-    let root_style = format!("{}{}", em.style(&em.stack[0]), em.style(&em.stack[1]));
-    let body = em.nodes(&nodes, false)?;
+    // một thân cho mỗi khoảng bề rộng; khoảng nào ra mã y hệt khoảng trước thì gộp
+    let mut layouts: Vec<(f64, String)> = Vec::new();
+    for width in Styler::widths(&all_css) {
+        let styler = Styler::at(&all_css, width);
+        let mut em = Emit { gen_, sty: &styler, stack: styler.roots(), next_key: 0, warnings, submit: None };
+        // `html` rồi `body` cùng nằm trên nút gốc
+        let root_style = format!("{}{}", em.style(&em.stack[0]), em.style(&em.stack[1]));
+        let body = em.nodes(&nodes, false)?;
+        (gen_, warnings) = (em.gen_, em.warnings);
+        warnings.extend(styler.warns.take());
+        let layout = format!("let mut n = Node::new(\"body\", \"body\");\n{root_style}n.children = {{\nlet mut out = Vec::new();\n{body}out\n}};\nn\n");
+        if layouts.last().is_none_or(|(_, last)| *last != layout) {
+            layouts.push((width, layout));
+        }
+    }
+    warnings.sort();
+    warnings.dedup();
+    let render = match layouts.as_slice() {
+        [(_, only)] => format!("fn render(ctx: &Ctx) -> Node {{\n{only}}}\n"),
+        _ => {
+            let mut pick = String::from("fn render(ctx: &Ctx) -> Node {\n");
+            for (i, (width, _)) in layouts.iter().enumerate().skip(1).rev() {
+                pick.push_str(&format!("if ctx.width() >= {width:?} {{\nreturn render_{i}(ctx);\n}}\n"));
+            }
+            pick.push_str("render_0(ctx)\n}\n");
+            for (i, (_, layout)) in layouts.iter().enumerate() {
+                pick.push_str(&format!("fn render_{i}(ctx: &Ctx) -> Node {{\n{layout}}}\n"));
+            }
+            pick
+        }
+    };
 
     let title = match title {
         Some(Expr::Str(s)) => s,
@@ -867,13 +898,11 @@ pub fn compile_desktop(parts: &SourceParts, source: &str, load: Option<&dyn Fn(&
          pub fn screen() -> Screen {{\nScreen {{ title: {title}, init, render, mounted: {mounted}, unmounted: {unmounted} }}\n}}\n\n\
          fn init(ctx: &Ctx) {{\n{init}}}\n\n\
          {derived}\n{methods}\n\
-         fn render(ctx: &Ctx) -> Node {{\nlet mut n = Node::new(\"body\", \"body\");\n{root_style}n.children = {{\nlet mut out = Vec::new();\n{body}out\n}};\nn\n}}\n",
+         {render}",
         title = lit(&title),
         mounted = hook(["mounted", "onMounted"]),
         unmounted = hook(["unmounted", "onUnmounted"]),
     );
-    let mut warnings = em.warnings;
-    warnings.extend(styler.warns.take());
     Ok(SwiftOutput { code: indent(&code), warnings })
 }
 
@@ -941,6 +970,13 @@ mod tests {
         let parts = SourceSplitter::default().split(sao).unwrap();
         let out = compile_desktop(&parts, "home", None, &[]).unwrap().code;
         assert!(out.contains("ctx.native(\"notify\", vec![") , "{out}");
+    }
+
+    #[test]
+    fn a_picture_keeps_its_path() {
+        let parts = SourceSplitter::default().split("<script setup>\n@state(photo: string = '')\n</script>\n<template>\n<img src=\"{{ photo }}\" />\n</template>").unwrap();
+        let out = compile_desktop(&parts, "home", None, &[]).unwrap().code;
+        assert!(out.contains("Node::new(\"img\"") && out.contains("n.value = "), "{out}");
     }
 
     #[test]

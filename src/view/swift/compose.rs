@@ -252,49 +252,74 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
     if !parts.style.trim().is_empty() {
         all_css.push(&parts.style);
     }
-    let styler = (!all_css.is_empty()).then(|| Styler::new(&all_css));
-    let mut em = Emit {
-        cx: &mut cx,
-        form_submit: None,
-        sty: styler.as_ref(),
-        stack: Vec::new(),
-        parent: Parent { flow: Flow::Block, stretch: true },
-        sib: Sib::default(),
-        last_info: None,
-        last_mb: 0.0,
-        pending_repeat: None,
-        depth: 0,
+    // một thân cho mỗi khoảng bề rộng của `@media`; khoảng nào ra mã y hệt khoảng trước thì gộp
+    let stylers: Vec<(f64, Option<Styler>)> = if all_css.is_empty() {
+        vec![(0.0, None)]
+    } else {
+        Styler::widths(&all_css).into_iter().map(|w| (w, Some(Styler::at(&all_css, w)))).collect()
     };
-    let mut root_mods: Vec<String> = Vec::new();
-    let mut root_kv: Vec<String> = Vec::new();
+    let mut layouts: Vec<(f64, Vec<String>)> = Vec::new();
     let mut shell_args = String::new();
-    if let Some(st) = em.sty {
-        em.stack = st.roots();
-        let root = Parent { flow: Flow::Block, stretch: true };
-        let html = st.look(&em.stack[0], root, None, "html");
-        let body = st.look(&em.stack[1], root, None, "body");
-        root_kv.extend(html.text.iter().cloned());
-        root_kv.extend(body.text.iter().cloned());
-        root_mods.extend(body.boxed.iter().filter(|m| !m.starts_with(".background(") && !m.starts_with(".fillMax") && !m.starts_with(".width") && !m.starts_with(".height")).cloned());
-        root_mods.extend(body.outer.iter().filter(|m| !m.starts_with(".fillMax") && !m.starts_with(".wrapContent")).cloned());
-        if st.has_user_css {
-            shell_args = format!(", padded = false{}", st.page_background(&em.stack).map(|c| format!(", background = {c}")).unwrap_or_default());
+    for (width, styler) in &stylers {
+        let mut em = Emit {
+            cx: &mut cx,
+            form_submit: None,
+            sty: styler.as_ref(),
+            stack: Vec::new(),
+            parent: Parent { flow: Flow::Block, stretch: true },
+            sib: Sib::default(),
+            last_info: None,
+            last_mb: 0.0,
+            pending_repeat: None,
+            depth: 0,
+        };
+        let mut root_mods: Vec<String> = Vec::new();
+        let mut root_kv: Vec<String> = Vec::new();
+        if let Some(st) = em.sty {
+            em.stack = st.roots();
+            let root = Parent { flow: Flow::Block, stretch: true };
+            let html = st.look(&em.stack[0], root, None, "html");
+            let body = st.look(&em.stack[1], root, None, "body");
+            root_kv.extend(html.text.iter().cloned());
+            root_kv.extend(body.text.iter().cloned());
+            root_mods.extend(body.boxed.iter().filter(|m| !m.starts_with(".background(") && !m.starts_with(".fillMax") && !m.starts_with(".width") && !m.starts_with(".height")).cloned());
+            root_mods.extend(body.outer.iter().filter(|m| !m.starts_with(".fillMax") && !m.starts_with(".wrapContent")).cloned());
+            if st.has_user_css && layouts.is_empty() {
+                shell_args = format!(", padded = false{}", st.page_background(&em.stack).map(|c| format!(", background = {c}")).unwrap_or_default());
+            }
+        }
+        let wrap = em.sty.is_some();
+        let content = em.nodes(&nodes, 0)?;
+        let lines = if wrap {
+            let m = chain(&root_mods);
+            let mut col = vec![format!("{} {{", stack_head_kt(&crate::view::swift_style::Look::block(), &m))];
+            col.extend(indent(content));
+            col.push("}".into());
+            wrap_text(&TextKv::parse(&root_kv), col)
+        } else {
+            content
+        };
+        if let Some(st) = styler {
+            warnings.extend(st.warns.take());
+        }
+        if layouts.last().is_none_or(|(_, last)| *last != lines) {
+            layouts.push((*width, lines));
         }
     }
-    let wrap = em.sty.is_some();
-    let content = em.nodes(&nodes, 0)?;
-    let shell_lines = if wrap {
-        let m = chain(&root_mods);
-        let mut col = vec![format!("{} {{", stack_head_kt(&crate::view::swift_style::Look::block(), &m))];
-        col.extend(indent(content));
-        col.push("}".into());
-        wrap_text(&TextKv::parse(&root_kv), col)
+    warnings.sort();
+    warnings.dedup();
+    let shell_lines = if layouts.len() == 1 {
+        layouts.remove(0).1
     } else {
-        content
+        let mut pick = vec!["val __w = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp".to_string()];
+        for (i, (width, lines)) in layouts.iter().enumerate().rev() {
+            let head = if i == 0 { "} else {".to_string() } else { format!("{}if (__w >= {width}) {{", if i + 1 == layouts.len() { "" } else { "} else " }) };
+            pick.push(head);
+            pick.extend(indent(lines.clone()));
+        }
+        pick.push("}".into());
+        pick
     };
-    if let Some(st) = &styler {
-        warnings.extend(st.warns.take());
-    }
 
     let mut out = format!("// Sinh bởi rust-saoc view-compose từ {source}. Đừng sửa: sửa view .sao.\npackage {package}\n\n{IMPORTS}\n");
     out.push_str(&format!("internal class {name}Model({}) {{\n", ctor.join(", ")));
@@ -309,7 +334,7 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
             if !fields.is_empty() || !methods.is_empty() {
                 methods.push(String::new());
             }
-            methods.extend(em.cx.method(f).map_err(|e| match e {
+            methods.extend(cx.method(f).map_err(|e| match e {
                 ViewError::Unsupported(m) => ViewError::Unsupported(format!("hàm `{}`: {m}", f.name)),
                 other => other,
             })?);
@@ -777,6 +802,17 @@ impl Emit<'_> {
                 }
                 mods.extend(behaviour.iter().cloned());
                 vec![text_call(&text, &kv, &mods, &p)]
+            }
+            "img" => {
+                let Some(src) = self.attr(e, "src")? else { return unsupported("<img> cần src") };
+                let mut all = style_mods.clone();
+                all.extend(behaviour.iter().cloned());
+                let mut args = vec![format!("path = {src}"), format!("description = {}", self.attr(e, "alt")?.unwrap_or_else(|| "\"\"".into()))];
+                let m = chain(&all);
+                if !m.is_empty() {
+                    args.push(format!("modifier = {m}"));
+                }
+                vec![format!("{p}SaolaImage({})", args.join(", "))]
             }
             other => return unsupported(format!("thẻ <{other}> chưa có ánh xạ Compose")),
         };

@@ -4,7 +4,8 @@
 //! Chỉ phân tích tĩnh nên phần phụ thuộc dữ liệu (thuộc tính ràng buộc `aria-pressed="{{ … }}"`, `@disabled(e)`, vị trí dòng của `#foreach`)
 //! thành ĐIỀU KIỆN mã Swift đi kèm từng lớp (`Layer::conds`); `swift_style.rs` biến chúng thành biểu thức `cond ? a : b`.
 //! Không có trên native và bị bỏ có cảnh báo: `:hover/:focus/:active`, `@keyframes`, `position`, `transform`, `grid`, `float`, ảnh nền.
-//! Viewport giả định: iPhone dọc 390×844pt (dùng cho `vw/vh`, `clamp()` và `@media` theo chiều rộng).
+//! Viewport giả định: iPhone dọc 390×844pt (dùng cho `vw/vh`, `clamp()`). `@media` theo chiều rộng được tính lại cho từng khoảng
+//! giữa các mốc (`Sheet::breaks`): mỗi khoảng ra một bố cục, app chọn theo bề ngang cửa sổ lúc chạy.
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -97,6 +98,8 @@ pub struct Rule {
 #[derive(Clone, Debug, Default)]
 pub struct Sheet {
     pub rules: Vec<Rule>,
+    /// Bề rộng (px) nơi một `@media (min/max-width)` bắt đầu hoặc thôi áp dụng.
+    pub breaks: BTreeSet<u32>,
 }
 
 /// Cảnh báo (không trùng) gom trong lúc dịch.
@@ -263,7 +266,7 @@ pub fn parse_decls(body: &str) -> Vec<Decl> {
     out
 }
 
-fn media_of(query: &str, warns: &Warns) -> Option<Media> {
+fn media_of(query: &str, width: f64, breaks: &mut BTreeSet<u32>, warns: &Warns) -> Option<Media> {
     let q = query.trim().to_ascii_lowercase();
     if q.contains("prefers-color-scheme") {
         return Some(if q.contains("dark") { Media::Dark } else { Media::Light });
@@ -283,8 +286,14 @@ fn media_of(query: &str, warns: &Warns) -> Option<Media> {
         let Some(px) = len_px(v.trim(), 16.0) else { continue };
         let (k, v) = (k.trim(), px);
         match k {
-            "min-width" => (ok, known) = (ok && VIEW_W >= v, true),
-            "max-width" => (ok, known) = (ok && VIEW_W <= v, true),
+            "min-width" => {
+                breaks.insert(v.round() as u32);
+                (ok, known) = (ok && width >= v, true)
+            }
+            "max-width" => {
+                breaks.insert(v.round() as u32 + 1);
+                (ok, known) = (ok && width <= v, true)
+            }
             "min-height" => (ok, known) = (ok && VIEW_H >= v, true),
             "max-height" => (ok, known) = (ok && VIEW_H <= v, true),
             _ => {}
@@ -299,12 +308,17 @@ fn media_of(query: &str, warns: &Warns) -> Option<Media> {
 
 impl Sheet {
     pub fn parse(css: &str, warns: &Warns) -> Sheet {
+        Sheet::parse_at(css, VIEW_W, warns)
+    }
+
+    /// Như `parse` cho cửa sổ rộng `width` px.
+    pub fn parse_at(css: &str, width: f64, warns: &Warns) -> Sheet {
         let mut sheet = Sheet::default();
-        sheet.add(&strip_comments(css), Media::Always, warns);
+        sheet.add(&strip_comments(css), Media::Always, width, warns);
         sheet
     }
 
-    fn add(&mut self, css: &str, media: Media, warns: &Warns) {
+    fn add(&mut self, css: &str, media: Media, width: f64, warns: &Warns) {
         let mut rest = css.trim_start();
         while !rest.is_empty() {
             let Some(open) = find_top_brace(rest) else {
@@ -326,12 +340,12 @@ impl Sheet {
                 let params = params.trim();
                 match kw.to_ascii_lowercase().as_str() {
                     "media" => {
-                        if let Some(m) = media_of(params, warns) {
+                        if let Some(m) = media_of(params, width, &mut self.breaks, warns) {
                             // chỉ lồng được một mức scheme; Always trong khối Dark vẫn là Dark
-                            self.add(inner, if media == Media::Always { m } else { media }, warns);
+                            self.add(inner, if media == Media::Always { m } else { media }, width, warns);
                         }
                     }
-                    "supports" | "layer" => self.add(inner, media, warns),
+                    "supports" | "layer" => self.add(inner, media, width, warns),
                     "keyframes" | "-webkit-keyframes" => warns.add("@keyframes: hoạt hình không có trên native, bỏ"),
                     "font-face" => warns.add("@font-face: font tuỳ chỉnh chưa được nạp (dùng font hệ thống)"),
                     _ => {}
@@ -1635,6 +1649,15 @@ mod tests {
         let s = Sheet::parse("@media (max-width: 600px) { p { color: red } } @media (min-width: 900px) { p { color: blue } } @media print { p { color: green } }", &w);
         assert_eq!(s.rules.len(), 1);
         assert_eq!(s.rules[0].decls[0].value, "red");
+    }
+
+    #[test]
+    fn width_media_queries_apply_at_that_width() {
+        let w = Warns::default();
+        let css = "@media (min-width: 760px) { p { color: blue } } @media (max-width: 400px) { p { color: red } }";
+        let wide = Sheet::parse_at(css, 800.0, &w);
+        assert_eq!(wide.rules[0].decls[0].value, "blue");
+        assert_eq!(wide.breaks.into_iter().collect::<Vec<_>>(), [401, 760]);
     }
 
     #[test]

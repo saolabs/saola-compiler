@@ -151,13 +151,27 @@ fn kw(s: &str) -> String {
 }
 
 impl Styler {
+    /// Bề rộng đại diện cho từng khoảng giữa các mốc `@media (min/max-width)` của CSS dự án, hẹp trước.
+    /// Không có mốc nào thì chỉ có viewport điện thoại.
+    pub fn widths(user: &[&str]) -> Vec<f64> {
+        let warns = Warns::default();
+        let breaks: std::collections::BTreeSet<u32> = user.iter().flat_map(|css| Sheet::parse(css, &warns).breaks).collect();
+        let narrow = breaks.first().map_or(VIEW_W, |b| VIEW_W.min(f64::from(*b) - 1.0));
+        std::iter::once(narrow).chain(breaks.iter().map(|b| f64::from(*b))).collect()
+    }
+
     pub fn new(user: &[&str]) -> Styler {
+        Styler::at(user, VIEW_W)
+    }
+
+    /// Cascade cho cửa sổ rộng `width` px.
+    pub fn at(user: &[&str], width: f64) -> Styler {
         let warns = Warns::default();
         let mut sheet = Sheet::parse(UA, &warns);
         let ua_count = sheet.rules.len();
         let mut has_user_css = false;
         for css in user {
-            let s = Sheet::parse(css, &warns);
+            let s = Sheet::parse_at(css, width, &warns);
             has_user_css |= !s.rules.is_empty();
             let base = sheet.rules.len();
             sheet.rules.extend(s.rules.into_iter().map(|mut r| {

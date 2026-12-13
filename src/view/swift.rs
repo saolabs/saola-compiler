@@ -199,51 +199,70 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
     if !parts.style.trim().is_empty() {
         all_css.push(&parts.style);
     }
-    let styler = (!all_css.is_empty()).then(|| Styler::new(&all_css));
-    let mut em = Emit {
-        cx: &mut cx,
-        form_submit: None,
-        sty: styler.as_ref(),
-        stack: Vec::new(),
-        parent: Parent { flow: Flow::Block, stretch: true },
-        sib: Sib::default(),
-        last_info: None,
-        last_mb: 0.0,
-        pending_repeat: None,
-        depth: 0,
-    };
-    let mut root_mods: Vec<String> = Vec::new();
-    let mut shell_args = String::new();
-    if let Some(st) = em.sty {
-        em.stack = st.roots();
-        let root = Parent { flow: Flow::Block, stretch: true };
-        let html = st.look(&em.stack[0], root, None, "html");
-        let body = st.look(&em.stack[1], root, None, "body");
-        // `body` (trong) đứng trước `html` (ngoài): thuộc tính môi trường của phần tử gần hơn thắng
-        root_mods.extend(body.text.iter().cloned());
-        root_mods.extend(html.text.iter().cloned());
-        root_mods.extend(body.boxed.iter().filter(|m| !m.starts_with(".background(") && !m.starts_with(".frame(")).cloned());
-        root_mods.extend(body.outer.iter().cloned());
-        if st.has_user_css {
-            shell_args = format!(", padded: false{}", st.page_background(&em.stack).map(|c| format!(", background: {c}")).unwrap_or_default());
-        }
-    }
-    let wrap = em.sty.is_some();
-    let body_lines = em.nodes(&nodes, if wrap { 4 } else { 3 })?;
-    if wrap {
-        out.push_str(&format!("        NativeShell({title_arg}{shell_args}) {{\n            VStack(alignment: .leading, spacing: 0) {{\n"));
+    // một thân cho mỗi khoảng bề rộng của `@media`; khoảng nào ra mã y hệt khoảng trước thì gộp
+    let stylers: Vec<(f64, Option<Styler>)> = if all_css.is_empty() {
+        vec![(0.0, None)]
     } else {
-        out.push_str(&format!("        NativeShell({title_arg}) {{\n"));
-    }
-    for line in body_lines {
-        out.push_str(&line);
-        out.push('\n');
-    }
-    if wrap {
-        out.push_str("            }\n");
-        for m in &root_mods {
-            out.push_str(&format!("            {m}\n"));
+        Styler::widths(&all_css).into_iter().map(|w| (w, Some(Styler::at(&all_css, w)))).collect()
+    };
+    let mut layouts: Vec<(f64, Vec<String>)> = Vec::new();
+    let mut shell_args = String::new();
+    for (width, styler) in &stylers {
+        let mut em = Emit {
+            cx: &mut cx,
+            form_submit: None,
+            sty: styler.as_ref(),
+            stack: Vec::new(),
+            parent: Parent { flow: Flow::Block, stretch: true },
+            sib: Sib::default(),
+            last_info: None,
+            last_mb: 0.0,
+            pending_repeat: None,
+            depth: 0,
+        };
+        let mut root_mods: Vec<String> = Vec::new();
+        if let Some(st) = em.sty {
+            em.stack = st.roots();
+            let root = Parent { flow: Flow::Block, stretch: true };
+            let html = st.look(&em.stack[0], root, None, "html");
+            let body = st.look(&em.stack[1], root, None, "body");
+            // `body` (trong) đứng trước `html` (ngoài): thuộc tính môi trường của phần tử gần hơn thắng
+            root_mods.extend(body.text.iter().cloned());
+            root_mods.extend(html.text.iter().cloned());
+            root_mods.extend(body.boxed.iter().filter(|m| !m.starts_with(".background(") && !m.starts_with(".frame(")).cloned());
+            root_mods.extend(body.outer.iter().cloned());
+            if st.has_user_css && layouts.is_empty() {
+                shell_args = format!(", padded: false{}", st.page_background(&em.stack).map(|c| format!(", background: {c}")).unwrap_or_default());
+            }
         }
+        let wrap = em.sty.is_some();
+        let mut lines = em.nodes(&nodes, if wrap { 4 } else { 3 })?;
+        if wrap {
+            lines.insert(0, "            VStack(alignment: .leading, spacing: 0) {".into());
+            lines.push("            }".into());
+            lines.extend(root_mods.iter().map(|m| format!("            {m}")));
+        }
+        if let Some(st) = styler {
+            warnings.extend(st.warns.take());
+        }
+        if layouts.last().is_none_or(|(_, last)| *last != lines) {
+            layouts.push((*width, lines));
+        }
+    }
+    warnings.sort();
+    warnings.dedup();
+    out.push_str(&format!("        NativeShell({title_arg}{shell_args}) {{\n"));
+    if let [(_, only)] = layouts.as_slice() {
+        for line in only {
+            out.push_str(line);
+            out.push('\n');
+        }
+    } else {
+        out.push_str("            SaolaAdaptive { __w in\n");
+        for (i, (width, _)) in layouts.iter().enumerate().skip(1).rev() {
+            out.push_str(&format!("                {}if __w >= {width} {{ __layout{i} }}\n", if i + 1 == layouts.len() { "" } else { "else " }));
+        }
+        out.push_str("                else { __layout0 }\n            }\n");
     }
     out.push_str("        }\n");
     // vòng đời: hàm `mounted()` của script chạy khi màn hình hiện (SwiftUI `.task`)
@@ -268,10 +287,13 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
     if !disappear.is_empty() {
         out.push_str(&format!("        .onDisappear {{ {} }}\n", disappear.join("; ")));
     }
-    out.push_str("    }\n}\n");
-    if let Some(st) = &styler {
-        warnings.extend(st.warns.take());
+    out.push_str("    }\n");
+    if layouts.len() > 1 {
+        for (i, (_, lines)) in layouts.iter().enumerate() {
+            out.push_str(&format!("\n    @ViewBuilder private var __layout{i}: some View {{\n{}\n    }}\n", lines.join("\n")));
+        }
     }
+    out.push_str("}\n");
 
     // hàm của <script setup> thành method trong `extension`; `declare function` do `*.native.swift` cài tay
     let mut methods = Vec::new();
@@ -1948,14 +1970,16 @@ impl Emit<'_> {
                     }
                     let placeholder = self.attr(e, "placeholder")?.unwrap_or_else(|| "\"\"".into());
                     let field = if kind == "\"password\"" { "SecureField" } else { "TextField" };
-                    // màu chữ gợi ý từ `::placeholder`
+                    // màu chữ gợi ý từ `::placeholder`; chữ có email/URL phải `verbatim:` kẻo SwiftUI tô thành link
+                    let hint = literal_text(&placeholder);
                     let prompt = match (sty, &node) {
                         (Some(st), Some(n)) => st
                             .pseudo(&self.stack, n, "placeholder")
                             .and_then(|pn| st.color_of(&pn))
-                            .map(|c| format!(", prompt: Text({placeholder}).foregroundStyle({c})")),
+                            .map(|c| format!(", prompt: Text({hint}).foregroundStyle({c})")),
                         _ => None,
-                    };
+                    }
+                    .or_else(|| (hint != placeholder).then(|| format!(", prompt: Text({hint})")));
                     let first = if prompt.is_some() { "\"\"".to_string() } else { placeholder };
                     let mut v = vec![format!("{p}{field}({first}, text: ${b}{})", prompt.unwrap_or_default())];
                     v.push(format!("{p}    .textFieldStyle({})", if project_css { ".plain" } else { ".roundedBorder" }));
@@ -2075,6 +2099,14 @@ impl Emit<'_> {
                 }
                 vec![format!("{p}Text({})", literal_text(&text))]
             }
+            // ảnh trên máy (đường dẫn do `App.Native` trả về)
+            "img" => {
+                let Some(src) = self.attr(e, "src")? else { return unsupported("<img> cần src") };
+                if let Some(alt) = self.attr(e, "alt")? {
+                    mods.push(format!(".accessibilityLabel(Text({alt}))"));
+                }
+                vec![format!("{p}SaolaImage({src})")]
+            }
             other => return unsupported(format!("thẻ <{other}> chưa có ánh xạ SwiftUI")),
         };
         if project_css && tag == "button" {
@@ -2110,6 +2142,12 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_on_the_device_is_shown() {
+        let code = swift("<script setup>\n@state(photo: string = '')\n</script>\n<template>\n<img src=\"{{ photo }}\" alt=\"Ảnh\" />\n</template>").unwrap().code;
+        assert!(code.contains("SaolaImage("), "{code}");
+    }
+
+    #[test]
     fn device_features_go_through_one_call() {
         let sao = "<script setup>\n@state(note: string = '')\nasync function ping() { const r = await App.Native.notify('a', 'b', 5); setNote(r.error); }\n</script>\n<template>\n<button @click(ping())>A</button>\n</template>";
         let code = swift(sao).unwrap().code;
@@ -2136,6 +2174,15 @@ mod tests {
         let code = swift(sao).unwrap().code;
         assert!(code.contains("Text(verbatim: \"gửi a@b.test\")"), "{code}");
         assert!(code.contains("alignment: .center)"), "{code}");
+    }
+
+    #[test]
+    fn email_placeholders_are_not_turned_into_links() {
+        let sao = "<script setup>\n@state(mail: string = '')\n</script>\n<template>\n<input type=\"email\" placeholder=\"a@b.test\" @bind(mail) />\n</template>";
+        for style in ["", "<style>input::placeholder { color: gray }</style>"] {
+            let code = swift(&format!("{sao}\n{style}")).unwrap().code;
+            assert!(code.contains("prompt: Text(verbatim: \"a@b.test\")"), "{code}");
+        }
     }
 
     #[test]
