@@ -374,7 +374,7 @@ pub fn routes_kotlin(json: &str, context: &str, source: &str, package: &str) -> 
     set_kotlin(true);
     let _guard = KtGuard;
     let q = |s: &str| swift_str(s);
-    let first = routes.first().and_then(|r| r["name"].as_str()).ok_or_else(|| format!("context `{context}` chưa có route trang nào"))?;
+    let first = super::initial_route(routes).ok_or_else(|| format!("context `{context}` chưa có route trang nào"))?;
     let mut out = format!("// Sinh bởi rust-saoc native-routes từ {source} (context {context}). Đừng sửa.\npackage {package}\n\nimport androidx.compose.material3.Text\nimport androidx.compose.runtime.Composable\nimport dev.saola.kit.*\n\nobject SaolaGenerated {{\n    val initial = {}\n\n", q(first));
     out.push_str(&format!("    /** `apiURL`: gốc của route context `api` (mặc định là địa chỉ chính trong cấu hình dist). */\n    fun boot(apiURL: String = {}) {{\n        SaolaRoutes.apiURL = apiURL\n        SaolaRoutes.register(mapOf(\n", q(primary)));
     for (name, c, path) in &table {
@@ -872,6 +872,12 @@ mod tests {
         let (bg, pad) = (line.find(".background(").unwrap(), line.rfind(".padding(").unwrap());
         assert!(bg < pad, "background phải đứng trước padding trong của chuỗi Compose: {line}");
         assert!(line.contains("color = sao(18, 52, 86)") && line.contains("fontSize = 20.0.sp") && line.contains("RoundedCornerShape(8.0.dp)"), "{line}");
+    }
+
+    #[test]
+    fn a_transparent_color_has_a_double_alpha() {
+        let c = kotlin("<template>\n<button aria-pressed=\"{{ on ? 'true' : 'false' }}\">A</button>\n</template>\n<script setup lang=\"ts\">\n@state(on: boolean = true)\n</script>", &["button { background: transparent } button[aria-pressed=\"true\"] { background: #000 }"]).unwrap().code;
+        assert!(c.contains("sao(0, 0, 0, 0.0)") && !c.contains("sao(0, 0, 0, 0)"), "{c}");
     }
 
     #[test]

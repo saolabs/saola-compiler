@@ -1183,7 +1183,15 @@ impl Rgba {
     pub fn swift(&self) -> String {
         let (r, g, b) = (self.r.round() as i32, self.g.round() as i32, self.b.round() as i32);
         let ctor = if super::swift::kt() { "sao" } else { "Color.sao" };
-        if (self.a - 1.0).abs() < 1e-3 { format!("{ctor}({r}, {g}, {b})") } else { format!("{ctor}({r}, {g}, {b}, {})", trim_f(self.a)) }
+        if (self.a - 1.0).abs() < 1e-3 {
+            return format!("{ctor}({r}, {g}, {b})");
+        }
+        let mut a = trim_f(self.a);
+        // Kotlin không tự đổi Int sang Double
+        if super::swift::kt() && !a.contains('.') {
+            a.push_str(".0");
+        }
+        format!("{ctor}({r}, {g}, {b}, {a})")
     }
 }
 

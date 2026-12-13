@@ -298,6 +298,13 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
     Ok(SwiftOutput { code: out, warnings })
 }
 
+/// Màn mở đầu: route gốc của context (không tham số, đường dẫn ngắn nhất), như bản desktop.
+/// Không lấy route đầu danh sách: thứ tự theo tên, thêm một route mới là đổi màn mở app.
+fn initial_route(routes: &[serde_json::Value]) -> Option<&str> {
+    let plain = routes.iter().filter(|r| r["path"].as_str().is_some_and(|p| !p.contains('{')));
+    plain.min_by_key(|r| r["path"].as_str().map_or(0, str::len)).or_else(|| routes.first())?["name"].as_str()
+}
+
 /// Bảng route và màn hình cho Swift, sinh từ `dist-runtime.json` của một context (`web`, `admin`…): `SaolaGenerated.boot()` đăng ký
 /// route với `SaolaRoutes`, `screen(_:)` trả struct của view theo `component` (tên theo `view_struct_name` sau khi bỏ tiền tố context).
 pub fn routes_swift(json: &str, context: &str, source: &str) -> Result<String, String> {
@@ -321,7 +328,7 @@ pub fn routes_swift(json: &str, context: &str, source: &str) -> Result<String, S
     let primary = ctx["href"]["primary"].as_str().unwrap_or("");
     let q = |s: &str| swift_str(s);
     let mut out = format!("// Sinh bởi rust-saoc native-routes từ {source} (context {context}). Đừng sửa.\nimport SwiftUI\nimport SaolaKit\n\nenum SaolaGenerated {{\n");
-    match routes.first().and_then(|r| r["name"].as_str()) {
+    match initial_route(routes) {
         Some(first) => out.push_str(&format!("    static let initial = {}\n\n", q(first))),
         None => return Err(format!("context `{context}` chưa có route trang nào")),
     }
@@ -463,6 +470,12 @@ const KT_KEYWORDS: &[&str] = &[
 
 fn ident(name: &str) -> String {
     if (if kt() { KT_KEYWORDS } else { KEYWORDS }).contains(&name) { format!("`{name}`") } else { name.to_string() }
+}
+
+/// `Text("…")` của SwiftUI đọc literal như markdown và tự biến email, URL thành link; `verbatim:` giữ nguyên chữ như web.
+fn literal_text(arg: &str) -> String {
+    let linkish = arg.starts_with('"') && ["@", "://", "www.", "**", "`", "]("].iter().any(|m| arg.contains(m));
+    if linkish && !kt() { format!("verbatim: {arg}") } else { arg.to_string() }
 }
 
 fn swift_str(s: &str) -> String {
@@ -1018,6 +1031,8 @@ impl Cx {
                                 let _ = self.args(args, &[])?;
                                 Ok(("SaolaApp.storage.isEmpty()".into(), Bool, false))
                             }
+                            // Tính năng thiết bị (thông báo, ghi âm, tệp…): một lối gọi chung, tên nào có là việc của SaolaKit
+                            ("Native", _) => Ok((format!("SaolaNative.call({}, {})", swift_str(name), self.val_list(args)?), Val, true)),
                             ("Logger", "debug" | "info" | "log" | "warn" | "error") => {
                                 let list = self.val_list(args)?;
                                 Ok((format!("SaolaApp.logger.{name}({list})"), Void, false))
@@ -1517,7 +1532,7 @@ impl Emit<'_> {
         match node {
             Node::Text(t) => {
                 let text = collapse(&decode_entities(t)?);
-                Ok(if text.is_empty() { vec![] } else { vec![format!("{p}Text({})", swift_str(&text))] })
+                Ok(if text.is_empty() { vec![] } else { vec![format!("{p}Text({})", literal_text(&swift_str(&text)))] })
             }
             Node::Echo { expr, .. } => Ok(vec![format!("{p}Text(saolaText({}))", self.cx.expr(expr)?)]),
             Node::If(block) => self.if_block(block, ind),
@@ -1762,7 +1777,7 @@ impl Emit<'_> {
             }
             vec![format!("{p}Color.clear")]
         } else {
-            vec![format!("{p}Text({})", swift_str(&content))]
+            vec![format!("{p}Text({})", literal_text(&swift_str(&content)))]
         };
         for m in look.text.iter().chain(&look.boxed).chain(&look.outer) {
             lines.push(format!("{p}    {m}"));
@@ -1869,7 +1884,7 @@ impl Emit<'_> {
                     (Some(l), text) if l.flow != Flow::Block || text.is_none() || node.as_ref().is_some_and(|n| sty.is_some_and(|st| st.pseudo(&self.stack, n, "before").is_some() || st.pseudo(&self.stack, n, "after").is_some())) => {
                         // nhãn là một ngăn xếp flex (có `::before` hoặc `display: flex`)
                         let inner = match text {
-                            Some(t) if node.as_ref().is_none_or(|n| sty.is_some_and(|st| st.pseudo(&self.stack, n, "before").is_none() && st.pseudo(&self.stack, n, "after").is_none())) => vec![format!("{p}    Text({t})")],
+                            Some(t) if node.as_ref().is_none_or(|n| sty.is_some_and(|st| st.pseudo(&self.stack, n, "before").is_none() && st.pseudo(&self.stack, n, "after").is_none())) => vec![format!("{p}    Text({})", literal_text(&t))],
                             Some(t) => {
                                 let parent = Parent { flow: l.flow, stretch: false };
                                 let n = node.as_ref().unwrap();
@@ -1878,7 +1893,7 @@ impl Emit<'_> {
                                 if !b.is_empty() {
                                     g.extend(b);
                                 }
-                                g.push(format!("{p}        Text({t})"));
+                                g.push(format!("{p}        Text({})", literal_text(&t)));
                                 g.extend(self.pseudo_lines(n, "after", parent, ind + 2));
                                 let head = if l.flow == Flow::Col { stack_head(l) } else if l.flow == Flow::Row { stack_head(l) } else { "HStack(alignment: .center, spacing: 0)".into() };
                                 let mut v = vec![format!("{p}    {head} {{")];
@@ -1890,7 +1905,7 @@ impl Emit<'_> {
                         };
                         inner
                     }
-                    (_, Some(t)) => vec![format!("{p}    Text({t})")],
+                    (_, Some(t)) => vec![format!("{p}    Text({})", literal_text(&t))],
                     (_, None) => self.nodes(&e.children, ind + 1)?,
                 };
                 let mut v = vec![format!("{p}Button(action: {{ {action} }}) {{")];
@@ -2014,7 +2029,7 @@ impl Emit<'_> {
                     Some(l) => {
                         let text = self.text_of(&e.children)?;
                         match text.filter(|_| node.as_ref().is_none_or(|n| sty.is_some_and(|st| st.pseudo(&self.stack, n, "before").is_none() && st.pseudo(&self.stack, n, "after").is_none()))) {
-                            Some(t) => vec![format!("{p}Text({t})")],
+                            Some(t) => vec![format!("{p}Text({})", literal_text(&t))],
                             None => {
                                 let inner = self.children_of(e, node.as_ref(), look.as_ref(), ind + 1)?;
                                 let mut v = vec![format!("{p}{} {{", stack_head(l))];
@@ -2058,7 +2073,7 @@ impl Emit<'_> {
                 if tag.starts_with('h') && tag.len() == 2 {
                     mods.push(".accessibilityAddTraits(.isHeader)".into());
                 }
-                vec![format!("{p}Text({text})")]
+                vec![format!("{p}Text({})", literal_text(&text))]
             }
             other => return unsupported(format!("thẻ <{other}> chưa có ánh xạ SwiftUI")),
         };
@@ -2086,6 +2101,41 @@ mod tests {
 
     fn err(src: &str) -> String {
         swift(src).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn the_app_opens_on_the_context_root() {
+        let routes = serde_json::json!([{ "name": "m.auth", "path": "/m/login" }, { "name": "m.device", "path": "/m/device" }, { "name": "m.todos", "path": "/m" }]);
+        assert_eq!(initial_route(routes.as_array().unwrap()), Some("m.todos"));
+    }
+
+    #[test]
+    fn device_features_go_through_one_call() {
+        let sao = "<script setup>\n@state(note: string = '')\nasync function ping() { const r = await App.Native.notify('a', 'b', 5); setNote(r.error); }\n</script>\n<template>\n<button @click(ping())>A</button>\n</template>";
+        let code = swift(sao).unwrap().code;
+        assert!(code.contains("try await SaolaNative.call(\"notify\", [SaolaValue.string(\"a\")") || code.contains("try await SaolaNative.call(\"notify\", ["), "{code}");
+    }
+
+    #[test]
+    fn a_state_border_of_the_same_width_still_follows_the_radius() {
+        let sao = "<script setup>\n@state(on: boolean = true)\n</script>\n<template>\n<button aria-pressed=\"{{ on ? 'true' : 'false' }}\">A</button>\n</template>\n<style>button { border: 1px solid #ccc; border-radius: 999px } button[aria-pressed=\"true\"] { border: 1px solid #000 }</style>";
+        let code = swift(sao).unwrap().code;
+        assert!(code.contains("strokeBorder(") && !code.contains("overlay(alignment: .top)"), "{code}");
+    }
+
+    #[test]
+    fn a_background_that_is_clear_only_in_one_state_is_kept() {
+        let sao = "<script setup>\n@state(on: boolean = true)\n</script>\n<template>\n<button aria-selected=\"{{ on ? 'true' : 'false' }}\">A</button>\n</template>\n<style>button { background-color: transparent } button[aria-selected=\"true\"] { background-color: #fff }</style>";
+        let code = swift(sao).unwrap().code;
+        assert!(code.contains(".background("), "{code}");
+    }
+
+    #[test]
+    fn emails_stay_plain_text_and_centered_columns_stay_centered() {
+        let sao = "<template>\n<div class=\"c\"><p>gửi a@b.test</p></div>\n</template>\n<style>.c { display: flex; flex-direction: column; align-items: center }</style>";
+        let code = swift(sao).unwrap().code;
+        assert!(code.contains("Text(verbatim: \"gửi a@b.test\")"), "{code}");
+        assert!(code.contains("alignment: .center)"), "{code}");
     }
 
     #[test]

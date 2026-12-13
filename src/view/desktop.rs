@@ -256,6 +256,10 @@ impl Gen {
                 return Ok(self.fail(format!("ctx.auth_sign_in(&{a}, &{b})")));
             }
             Some("App.Auth.signOut") => return Ok(self.fail("ctx.auth_sign_out()".into())),
+            Some(p) if p.starts_with("App.Native.") => {
+                let passed = (0..args.len()).map(|i| self.arg(args, i)).collect::<R<Vec<_>>>()?;
+                return Ok(self.fail(format!("ctx.native({}, vec![{}])", lit(name), passed.join(", "))));
+            }
             _ => {}
         }
         if self.is_http(obj) {
@@ -431,6 +435,9 @@ struct Emit<'a> {
     stack: Vec<StyleNode>,
     next_key: usize,
     warnings: Vec<String>,
+    /// `@submit` của `<form>` bao ngoài, gắn vào nút `type="submit"` bên trong.
+    /// ponytail: Enter trong ô nhập chưa gửi form; cần `on_submit` ở runtime.
+    submit: Option<String>,
 }
 
 impl Emit<'_> {
@@ -652,9 +659,12 @@ impl Emit<'_> {
                 return unsupported(format!("@{} chưa hỗ trợ trên desktop", p.name));
             }
         }
+        let outer_submit = self.submit.clone();
+        let mut clicked = false;
         for ev in &el.events {
-            let slot = match ev.name.as_str() {
-                "click" if tag == "button" || tag == "a" => "on_click",
+            let form = match ev.name.as_str() {
+                "click" if tag == "button" || tag == "a" => false,
+                "submit" if tag == "form" => true,
                 other => return unsupported(format!("@{other} trên <{tag}> chưa hỗ trợ trên desktop")),
             };
             let outer = std::mem::replace(&mut self.gen_.fallible, true);
@@ -668,9 +678,20 @@ impl Emit<'_> {
             }
             self.gen_.fallible = outer;
             let captured: String = self.gen_.locals.iter().map(|l| format!("let v_{l} = v_{l}.clone();\n")).collect();
-            extra.push_str(&format!(
-                "n.{slot} = Some({{\n{captured}std::sync::Arc::new(move |ctx: &Ctx| saolakit::report((|| -> Result<Value, Value> {{\n{body}Ok(Value::Null)\n}})()))\n}});\n"
-            ));
+            let handler = format!(
+                "Some({{\n{captured}std::sync::Arc::new(move |ctx: &Ctx| saolakit::report((|| -> Result<Value, Value> {{\n{body}Ok(Value::Null)\n}})()))\n}})"
+            );
+            if form {
+                self.submit = Some(handler);
+            } else {
+                clicked = true;
+                extra.push_str(&format!("n.on_click = {handler};\n"));
+            }
+        }
+        if !clicked && tag == "button" && input_type == "submit" {
+            if let Some(handler) = &self.submit {
+                extra.push_str(&format!("n.on_click = {handler};\n"));
+            }
         }
         if let Some(name) = &el.bind {
             if !self.gen_.states.contains(name) {
@@ -699,6 +720,7 @@ impl Emit<'_> {
             inner = self.nodes(&el.children, false);
         }
         self.stack.pop();
+        self.submit = outer_submit;
         let key = self.key(row);
         let text = text.map(|t| format!("n.text = Some({t});\n")).unwrap_or_default();
         // phần tử chữ có `::before`: chữ phải đứng sau phần tử ảo — bộ dựng tự đặt `n.text` sau các con
@@ -825,7 +847,7 @@ pub fn compile_desktop(parts: &SourceParts, source: &str, load: Option<&dyn Fn(&
         all_css.push(&parts.style);
     }
     let styler = Styler::new(&all_css);
-    let mut em = Emit { gen_, sty: &styler, stack: styler.roots(), next_key: 0, warnings };
+    let mut em = Emit { gen_, sty: &styler, stack: styler.roots(), next_key: 0, warnings, submit: None };
     // `html` rồi `body` cùng nằm trên nút gốc
     let root_style = format!("{}{}", em.style(&em.stack[0]), em.style(&em.stack[1]));
     let body = em.nodes(&nodes, false)?;
@@ -911,5 +933,22 @@ mod tests {
         assert!(out.contains("fn f_inc(ctx: &Ctx)") && out.contains("n.style.set(\"color\", \"#123456\")"), "{out}");
         assert!(out.contains("n.on_click = Some(") && out.contains("js::concat(&[json!(\"Đếm \"), ctx.get(\"n\")])"), "{out}");
         assert!(!out.contains("#text"), "khoảng trắng giữa các thẻ không thành nút chữ: {out}");
+    }
+
+    #[test]
+    fn device_features_go_through_one_call() {
+        let sao = "<script setup>\n@state(note: string = '')\nasync function ping() { const r = await App.Native.notify('a', 'b', 5); setNote(r.error); }\n</script>\n<template>\n<button @click(ping())>A</button>\n</template>";
+        let parts = SourceSplitter::default().split(sao).unwrap();
+        let out = compile_desktop(&parts, "home", None, &[]).unwrap().code;
+        assert!(out.contains("ctx.native(\"notify\", vec![") , "{out}");
+    }
+
+    #[test]
+    fn form_submit_goes_to_the_submit_button() {
+        let sao = "<script setup>\n@state(ok: boolean = false)\nfunction send() { setOk(true) }\n</script>\n<template>\n<form @submit(send())><button type=\"submit\">Gửi</button><button type=\"button\">Huỷ</button></form>\n</template>";
+        let parts = SourceSplitter::default().split(sao).unwrap();
+        let out = compile_desktop(&parts, "home", None, &[]).unwrap().code;
+        assert_eq!(out.matches("n.on_click = Some(").count(), 1, "{out}");
+        assert!(out.contains("f_send(ctx)"), "{out}");
     }
 }

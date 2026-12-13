@@ -141,8 +141,9 @@ pub(super) fn dp(x: &str) -> String {
     if x.parse::<f64>().is_ok() { format!("{x}.dp") } else { format!("({x}).dp") }
 }
 
+/// Trong suốt tĩnh. Biểu thức có điều kiện (`x ? màu : trong suốt`, vd `[aria-selected]`) không phải: phải giữ lại.
 fn is_clear(c: &str) -> bool {
-    c.contains("sao(0, 0, 0, 0)")
+    matches!(c, "Color.sao(0, 0, 0, 0)" | "sao(0, 0, 0, 0.0)")
 }
 
 fn kw(s: &str) -> String {
@@ -428,6 +429,9 @@ impl Styler {
         let align = match self.word(n, "text-align").as_deref() {
             Some("center") => ".center",
             Some("right") | Some("end") => ".trailing",
+            // cột flex: khung phải căn nội dung theo `align-items`, nếu không cả ngăn xếp nằm sát trái
+            _ if flow == Flow::Col && cross == Align::Center => ".center",
+            _ if flow == Flow::Col && cross == Align::End => ".trailing",
             _ => ".leading",
         };
         let _ = align;
@@ -616,6 +620,9 @@ impl Styler {
             };
             expr = if conds.is_empty() {
                 Some(num(v))
+            } else if expr.as_deref().is_some_and(|e| e.parse::<f64>() == Ok(v)) {
+                // `x ? 1 : 1` làm bốn cạnh trông khác nhau và mất viền bo góc
+                expr
             } else if kt() {
                 Some(format!("(if ({}) {} else {})", conds.join(" && "), num(v), expr.unwrap_or_else(|| zero().into())))
             } else {
