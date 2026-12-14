@@ -6,7 +6,7 @@
 //! không bao giờ dịch sai trong im lặng. Runtime phía Swift là `SaolaKit` (`native/swift/`).
 use super::emit_js::decode_entities;
 use super::layout;
-use super::shell::{self, Decl};
+use super::shell::{self, Decl, StateDecl};
 use super::ts::{self, Func, Param, Stmt, Ty, AWAIT};
 use super::style::{AttrVal, ElemInfo, EmptyState, Scheme};
 use super::swift_style::{Align, Flow, Justify, Look, Parent, StyleNode, Styler};
@@ -154,7 +154,14 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
     let (blade, _await) = strip_await(&blade);
     let view = parse_view(&blade)?;
     let mut warnings = Vec::new();
-    let (nodes, title, layout_vars, layout_scripts) = page_with_vars(view, name, load, &mut warnings)?;
+    let (nodes, title, layout_vars, layout_scripts, layout_states) = page_with_vars(view, name, load, &mut warnings)?;
+    let mut names_only = names_only;
+    // state của layout thành state của trang (trùng tên với trang: dùng của trang)
+    let own: Vec<String> = names_only.iter().flat_map(|d| match d { Decl::State(v) => v.iter().map(|s| s.name.clone()).collect(), _ => Vec::new() }).collect();
+    let extra: Vec<StateDecl> = layout_states.into_iter().filter(|s| !own.contains(&s.name)).collect();
+    if !extra.is_empty() {
+        names_only.insert(0, Decl::State(extra));
+    }
     let mut setup_text = page_script.clone();
     if script_mode && !layout_scripts.is_empty() {
         // hàm của layout chạy cùng script của trang (một hàm `__setup`); trùng tên với trang là lỗi, không để cái này đè cái kia
@@ -506,7 +513,7 @@ pub fn view_struct_name(path: &str) -> String {
 
 /// Nội dung màn hình và tiêu đề: nếu trang `@extends`, gộp qua `layout::resolve` khi có `load`, không thì lấy nội dung các `@block`.
 pub(super) fn page(view: View, name: &str, load: Option<&dyn Fn(&str) -> Option<View>>, warnings: &mut Vec<String>) -> R<(Vec<Node>, Option<Expr>)> {
-    page_with_vars(view, name, load, warnings).map(|(n, t, _, _)| (n, t))
+    page_with_vars(view, name, load, warnings).map(|(n, t, _, _, _)| (n, t))
 }
 
 /// Biến `@vars` của layout (tên, kiểu, nguồn giá trị mặc định), ghi bởi bộ nạp layout của `native_build` để `page_with_vars` đọc.
@@ -515,6 +522,8 @@ thread_local! {
     static LAYOUT_VARS: RefCell<HashMap<String, Vec<LayoutDecl>>> = RefCell::new(HashMap::new());
     /// `<script setup>` của layout: hàm của nó (vd `closeNav`) được nút layout gọi sau khi trải phẳng, nên đi cùng script của trang.
     static LAYOUT_SCRIPTS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// `@state` của layout: sau khi trải phẳng, nút của layout đọc/ghi chúng nên chúng là state của trang.
+    static LAYOUT_STATES: RefCell<HashMap<String, Vec<StateDecl>>> = RefCell::new(HashMap::new());
 }
 
 thread_local! {
@@ -545,16 +554,18 @@ pub(super) fn register_layout_vars(layout: &str, decls: &[Decl]) {
         .map(|v| (v.name.clone(), ty_of(v.ty.as_deref()), v.default.clone()))
         .collect();
     LAYOUT_VARS.with(|m| m.borrow_mut().insert(layout.to_string(), vars));
+    let states: Vec<StateDecl> = decls.iter().filter_map(|d| if let Decl::State(v) = d { Some(v.clone()) } else { None }).flatten().collect();
+    LAYOUT_STATES.with(|m| m.borrow_mut().insert(layout.to_string(), states));
 }
 
 /// Như `page`, kèm giá trị của biến layout: `@extends(layout, {section: 'agents'})` gán `section` cho `@vars` của layout (không có thì mặc định
 /// của layout); các nút của layout sau khi trải phẳng nhắc tới chúng như hằng.
-pub(super) fn page_with_vars(view: View, name: &str, load: Option<&dyn Fn(&str) -> Option<View>>, warnings: &mut Vec<String>) -> R<(Vec<Node>, Option<Expr>, Vec<(String, Ty, Expr)>, Vec<String>)> {
+pub(super) fn page_with_vars(view: View, name: &str, load: Option<&dyn Fn(&str) -> Option<View>>, warnings: &mut Vec<String>) -> R<(Vec<Node>, Option<Expr>, Vec<(String, Ty, Expr)>, Vec<String>, Vec<StateDecl>)> {
     let title_of = |nodes: &[&Node]| {
         nodes.iter().find_map(|n| if let Node::Section { name, value, .. } = n { (name == "title").then(|| value.clone()) } else { None })
     };
     if view.extends.is_none() {
-        return Ok((view.children, None, Vec::new(), Vec::new()));
+        return Ok((view.children, None, Vec::new(), Vec::new(), Vec::new()));
     }
     if let Some(load) = load {
         let consts = HashMap::from([("__layout__".to_string(), String::new()), ("__base__".to_string(), String::new())]);
@@ -575,7 +586,8 @@ pub(super) fn page_with_vars(view: View, name: &str, load: Option<&dyn Fn(&str) 
         }
         // script của các layout, từ layout gốc tới layout gần trang nhất
         let scripts: Vec<String> = chain.layers.iter().skip(1).rev().filter_map(|l| LAYOUT_SCRIPTS.with(|m| m.borrow().get(&l.name).cloned())).filter(|t| !t.trim().is_empty()).collect();
-        return Ok((chain.flatten().children, title, vars, scripts));
+        let states: Vec<StateDecl> = chain.layers.iter().skip(1).rev().flat_map(|l| LAYOUT_STATES.with(|m| m.borrow().get(&l.name).cloned().unwrap_or_default())).collect();
+        return Ok((chain.flatten().children, title, vars, scripts, states));
     }
     let extends = view.extends.clone();
     let title = title_of(&view.children.iter().collect::<Vec<_>>());
@@ -588,7 +600,7 @@ pub(super) fn page_with_vars(view: View, name: &str, load: Option<&dyn Fn(&str) 
     if let Some(e) = extends {
         warnings.push(format!("{name}: layout web `{}` thay bằng layout hệ thống NativeShell (chưa có layout native)", layout_label(&e.layout)));
     }
-    Ok((body, title, Vec::new(), Vec::new()))
+    Ok((body, title, Vec::new(), Vec::new(), Vec::new()))
 }
 
 fn layout_label(l: &super::Layout) -> String {
@@ -901,6 +913,7 @@ impl Cx {
                     self.reactive_global.set(true);
                     ("SaolaAuth.user()".to_string(), Val)
                 }
+                None if name == "undefined" => (null_code().into(), Val),
                 None if !kt() && name == "__site" => ("SaolaApp.site()".to_string(), Val),
                 None => {
                     let hint = if matches!(name.as_str(), "document" | "window" | "event" | "FormData" | "localStorage" | "console") { " — DOM/trình duyệt không có trên native" } else { "" };
@@ -1133,6 +1146,10 @@ impl Cx {
         match callee {
             Expr::Ident(name) if matches!(name.as_str(), "href" | "route") => route(self),
             Expr::Ident(name) if name == "String" => Ok((text_arg(self, args)?, Str, false)),
+            Expr::Ident(name) if !kt() && matches!(name.as_str(), "encodeURIComponent" | "decodeURIComponent") && self.lookup(name).is_none() && !self.fns.contains_key(name) => {
+                let f = if name == "encodeURIComponent" { "saolaEncodeURIComponent" } else { "saolaDecodeURIComponent" };
+                Ok((format!("{f}({})", text_arg(self, args)?), Str, false))
+            }
             Expr::Ident(name) if name == "Number" => Ok((format!("saolaNumber({})", self.args(args, &[Val])?[0]), Num, false)),
             Expr::Ident(name) if self.lookup(name).is_none() && self.fns.contains_key(name) => {
                 let sig = &self.fns[name];
@@ -2855,6 +2872,25 @@ mod tests {
         assert!(out.code.contains("saolaLength((saolaLogicalOr(vm[\"a\"], SaolaValue.array([]))))"), "{}", out.code);
         assert!(out.code.contains("saolaLogicalAnd(vm[\"c\"], SaolaValue(\"x\"))"), "{}", out.code);
         assert!(out.code.contains("saolaTruthy(saolaLogicalOr(vm[\"a\"], vm[\"b\"]))"), "{}", out.code);
+    }
+
+    #[test]
+    fn undefined_and_uri_helpers_lower_for_swiftui() {
+        let out = swift("@vars { q: string = '' }\n<template>\n<a href=\"{{ '/x?q=' + encodeURIComponent(q) }}\">{{ q ?? undefined }}</a>\n</template>").unwrap();
+        assert!(out.code.contains("saolaEncodeURIComponent(q)"), "{}", out.code);
+    }
+
+    #[test]
+    fn layout_state_becomes_page_state_when_the_layout_is_flattened() {
+        let layout = SourceSplitter::default().split("@state open: boolean = false\n<template>\n<nav><button @click(setOpen(true))>m</button></nav>\n<footer>\n@useBlock('content')\n</footer>\n</template>").unwrap();
+        let (lparts, decls, _) = native_parts(&layout).unwrap();
+        register_layout_vars("layouts.shell", &decls);
+        let lview = parse_view(&lparts.blade).unwrap();
+        let load = |n: &str| (n == "layouts.shell").then(|| lview.clone());
+        let page = "<template>\n@extends('layouts.shell')\n@block('content')\n<p>x</p>\n@endblock\n</template>";
+        let out = compile_swiftui(&SourceSplitter::default().split(page).unwrap(), "P", "p.sao", Some(&load)).unwrap();
+        assert!(out.code.contains("@State var open: Bool"), "{}", out.code);
+        assert!(out.code.contains("open = true"), "{}", out.code);
     }
 
     #[test]
