@@ -517,6 +517,21 @@ thread_local! {
     static LAYOUT_SCRIPTS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
 
+thread_local! {
+    /// Prop (`@vars`/`@props`) của từng view theo tên struct: cha ép đối số `<Tag :x="…">` về đúng kiểu của con, prop con không khai báo bị bỏ kèm cảnh báo.
+    static COMPONENT_PROPS: RefCell<HashMap<String, Vec<(String, Ty)>>> = RefCell::new(HashMap::new());
+}
+
+pub(super) fn register_component_props(struct_name: &str, decls: &[Decl]) {
+    let props: Vec<(String, Ty)> = decls
+        .iter()
+        .filter_map(|d| if let Decl::Data(v) = d { Some(v) } else { None })
+        .flatten()
+        .map(|v| (v.name.clone(), ty_of(v.ty.as_deref())))
+        .collect();
+    COMPONENT_PROPS.with(|m| m.borrow_mut().insert(struct_name.to_string(), props));
+}
+
 pub(super) fn register_layout_script(layout: &str, parts: &SourceParts) {
     let text = parse_scripts(&parts.cleaned_content).map(|s| s.setup_content.join("\n\n")).unwrap_or_default();
     LAYOUT_SCRIPTS.with(|m| m.borrow_mut().insert(layout.to_string(), text));
@@ -1930,11 +1945,29 @@ impl Emit<'_> {
         let p = pad(ind);
         let Expr::Str(path) = &i.path else { return unsupported("@include với đường dẫn động") };
         let mut args = Vec::new();
+        let known = COMPONENT_PROPS.with(|m| m.borrow().get(&view_struct_name(path)).cloned());
         for (k, e) in &i.data {
+            let want = match &known {
+                Some(props) => match props.iter().find(|(n, _)| n == k) {
+                    Some((_, t)) => Some(*t),
+                    None => {
+                        // web bỏ qua prop con không khai báo; Swift không có init nhận đối số thừa
+                        self.cx.notes.borrow_mut().push(format!("<{}> không khai báo prop `{k}`: bị bỏ qua", view_struct_name(path)));
+                        continue;
+                    }
+                },
+                None => None,
+            };
             let v = match e {
                 // hàm mũi tên truyền làm prop (`:onPick="(x) => go(x)"`)
                 Expr::Arrow { .. } if !kt() => format!("SaolaValue.function({})", self.listener(k, e)?),
-                _ => self.cx.expr(e)?,
+                _ => match want {
+                    Some(t) => {
+                        let (c, ct) = self.cx.tx(e)?;
+                        coerce(&c, ct, t)?
+                    }
+                    None => self.cx.expr(e)?,
+                },
             };
             args.push(format!("{}: {v}", ident(k)));
         }
@@ -2770,6 +2803,17 @@ mod tests {
         }
         assert!(out.code.contains("SaolaAuth.user()"), "{}", out.code);
         assert!(out.code.contains("Group {") && out.code.contains(".tag(\"a\")"), "{}", out.code);
+    }
+
+    #[test]
+    fn component_props_are_coerced_to_the_childs_declared_types_and_unknown_ones_dropped() {
+        let child = SourceSplitter::default().split("@vars { title: string = '', n: number = 0 }\n<template>\n<p>{{ title }}</p>\n</template>").unwrap();
+        let (_, decls, _) = native_parts(&child).unwrap();
+        register_component_props("ComponentsCard", &decls);
+        let parent = "@use __component__ + 'card' as Card\n@vars { row: any = {} }\n<template>\n<Card :title=\"row['t']\" :n=\"3\" :extra=\"true\" />\n</template>";
+        let out = swift(parent).unwrap();
+        assert!(out.code.contains("ComponentsCard(title: saolaText(row[\"t\"]), n: 3)"), "{}", out.code);
+        assert!(out.warnings.iter().any(|w| w.contains("extra")), "{:?}", out.warnings);
     }
 
     #[test]

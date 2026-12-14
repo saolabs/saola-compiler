@@ -76,6 +76,19 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
     // module TS/JS mà view nhập: dịch sang Swift (chỉ đích SwiftUI; Kotlin/desktop chưa có runtime JS)
     let _bridge = if o.compose_package.is_none() && o.desktop.is_none() { JsBridge::prepare(o, &files, &mut report, &mut keep)? } else { None };
     let mut compiled_views: Vec<String> = Vec::new();
+    // khai báo prop của mọi view, để cha ép đối số về kiểu của con (view nào không đọc được thì bỏ qua: lỗi sẽ báo ở lượt biên dịch chính)
+    if o.desktop.is_none() {
+        for f in &files {
+            let rel = f.strip_prefix(o.views).unwrap_or(f).with_extension("");
+            let name = view_struct_name(&rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "."));
+            let registered = std::fs::read_to_string(f).ok().and_then(|t| SourceSplitter::default().split(&t).ok()).and_then(|parts| {
+                let (_, decls, _) = super::swift::native_parts(&parts).ok()?;
+                super::swift::register_component_props(&name, &decls);
+                Some(())
+            });
+            let _ = registered;
+        }
+    }
     for f in files {
         let rel = f.strip_prefix(o.views).unwrap_or(&f).with_extension("");
         let rel_s = rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, ".");
