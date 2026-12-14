@@ -26,6 +26,7 @@ pub mod desktop;
 pub mod swift;
 pub mod swift_style;
 pub mod ts;
+pub mod jsmod;
 mod parser;
 mod scoped;
 mod script;

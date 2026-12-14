@@ -41,6 +41,7 @@ fn main() {
         [cmd, file] if cmd == "view-ssr" => view_ssr(file),
         // `view-swiftui <tệp.sao> [--name=<Struct>] [--layouts=<thư mục>]`: mã SwiftUI của view (N1). Có `--layouts` thì giải `@extends` từ
         // `<thư mục>/<tên>.sao`; không có thì nội dung các `@block` đi vào NativeShell.
+        [cmd, root, files @ ..] if cmd == "ts-swift" => ts_swift(root, files),
         [cmd, file, flags @ ..] if cmd == "view-swiftui" => view_swiftui(file, flags),
         [cmd, file, flags @ ..] if cmd == "native-routes" => native_routes(file, flags),
         [cmd, dir, flags @ ..] if cmd == "native-build" => native_build(dir, flags),
@@ -1458,4 +1459,45 @@ fn compile_cmd(file: &str, flags: &[String]) {
 fn fail(code: i32, message: &str) -> ! {
     eprintln!("{message}");
     std::process::exit(code)
+}
+
+/// `ts-swift <gốc dự án> <tệp.ts>…`: dịch các module TS (và mọi thứ chúng nạp) sang Swift, in ra thư mục `--out` nếu có.
+fn ts_swift(root: &str, files: &[String]) {
+    use saola_compiler::view::jsmod::project::{Graph, Project};
+    let mut out_dir: Option<String> = None;
+    let mut entries: Vec<std::path::PathBuf> = Vec::new();
+    let mut it = files.iter();
+    while let Some(f) = it.next() {
+        if f == "--out" {
+            out_dir = it.next().cloned();
+        } else {
+            entries.push(std::path::PathBuf::from(f));
+        }
+    }
+    let proj = Project::new(std::path::Path::new(root));
+    let mut g = Graph::default();
+    proj.translate_graph(&entries, &mut g);
+    for e in &g.errors {
+        eprintln!("LỖI {e}");
+    }
+    for (path, (ident, m)) in &g.modules {
+        for w in &m.warnings {
+            eprintln!("cảnh báo {w}");
+        }
+        for (k, why) in &m.unsupported {
+            eprintln!("không dịch được [{k}] {why}");
+        }
+        match &out_dir {
+            Some(d) => {
+                std::fs::create_dir_all(d).unwrap();
+                std::fs::write(format!("{d}/{ident}.swift"), &m.code).unwrap();
+            }
+            None => {
+                println!("// ===== {} ({ident}) =====\n{}", path.display(), m.code);
+            }
+        }
+    }
+    if !g.errors.is_empty() {
+        std::process::exit(1);
+    }
 }
