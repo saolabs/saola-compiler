@@ -718,6 +718,8 @@ fn coerce(code: &str, from: Ty, to: Ty) -> R<String> {
         (Void, _) | (_, Void) => return unsupported("giá trị rỗng (Void) dùng như một giá trị"),
         (Http, _) | (_, Http) => return unsupported("đối tượng HTTP chỉ để gọi request/get/post/put/patch/delete"),
         (_, Val) => format!("SaolaValue({code})"),
+        // literal số nguyên trần (`0`, `1`) khớp cả Double lẫn SaolaValue: ép Double cho Swift khỏi mơ hồ
+        (Num, Bool) if !kt() && code.chars().all(|c| c.is_ascii_digit()) => format!("saolaTruthy({code}.0)"),
         (Val | Num | Str, Bool) => format!("saolaTruthy({code})"),
         (Val | Num | Bool, Str) => format!("saolaText({code})"),
         (Val, Num) => format!("saolaNumber({code})"),
@@ -879,6 +881,11 @@ impl Cx {
                     (format!("SaolaValue.function(SaolaFn {{ __a in {stmt}; return .null }})"), Val)
                 }
                 // biến hệ thống của website (`__site.locale`, `__site.branding…`): native lấy từ dữ liệu `SaolaApp.setSite`
+                // người dùng đăng nhập khi view không khai báo @useAuth (biến toàn cục của view trên web)
+                None if !kt() && name == "__auth__" => {
+                    self.reactive_global.set(true);
+                    ("SaolaAuth.user()".to_string(), Val)
+                }
                 None if !kt() && name == "__site" => ("SaolaApp.site()".to_string(), Val),
                 None => {
                     let hint = if matches!(name.as_str(), "document" | "window" | "event" | "FormData" | "localStorage" | "console") { " — DOM/trình duyệt không có trên native" } else { "" };
@@ -1159,7 +1166,7 @@ impl Cx {
                     if matches!(&**root, Expr::Ident(a) if a == "App") {
                         return match (sub.as_str(), name.as_str()) {
                             ("Helper", fn_name) => self.helper_call(fn_name, args),
-                            ("Router", "href") => route(self),
+                            ("Router", "href" | "getURL") => route(self),
                             ("Router", "go") => Ok((format!("SaolaRouter.go({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
                             ("Router", "navigate") => Ok((format!("SaolaRouter.navigate({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
                             ("Router", "replace") => Ok((format!("SaolaRouter.replace({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
@@ -1331,6 +1338,11 @@ impl Cx {
                                 self.reactive_global.set(true);
                                 let _ = self.args(args, &[])?;
                                 Ok(("SaolaAuth.restore()".into(), Bool, true))
+                            }
+                            // dịch vụ riêng của khung trang web (thu gọn thanh bên, cuộn…): không có khái niệm tương ứng trên native
+                            ("Web", _) => {
+                                self.notes.borrow_mut().push(format!("App.Web.{name}(…) chỉ có trên web, bị bỏ qua trên native"));
+                                Ok(("()".into(), Void, false))
                             }
                             _ => unsupported(format!("App.{sub}.{name}(…) chưa có trên native")),
                         };
@@ -2218,7 +2230,7 @@ impl Emit<'_> {
                 "click" | "submit" => {}
                 "input" | "change" if matches!(e.tag.as_str(), "input" | "textarea" | "select") => {}
                 // bàn phím/con trỏ/focus/cuộn không có trên màn hình cảm ứng: bỏ qua nhưng báo, không im lặng
-                "keydown" | "keyup" | "keypress" | "blur" | "focus" | "focusin" | "focusout" | "mouseenter" | "mouseleave" | "mouseover" | "mouseout" | "mousedown" | "mouseup" | "mousemove" | "pointerdown" | "pointerup" | "pointermove" | "pointerenter" | "pointerleave" | "touchstart" | "touchend" | "touchmove" | "dblclick" | "drop" | "dragstart" | "dragend" | "contextmenu" | "scroll" | "resize" | "wheel" | "dragover" | "dragenter" | "dragleave" => {
+                "keydown" | "keyup" | "keypress" | "blur" | "focus" | "focusin" | "focusout" | "mouseenter" | "mouseleave" | "mouseover" | "mouseout" | "mousedown" | "mouseup" | "mousemove" | "paste" | "cut" | "copy" | "pointerdown" | "pointerup" | "pointermove" | "pointerenter" | "pointerleave" | "touchstart" | "touchend" | "touchmove" | "dblclick" | "drop" | "dragstart" | "dragend" | "contextmenu" | "scroll" | "resize" | "wheel" | "dragover" | "dragenter" | "dragleave" => {
                     self.cx.notes.borrow_mut().push(format!("@{}(…) trên <{}> bị bỏ qua: sự kiện này không có trên native", ev.name, e.tag));
                 }
                 other => return unsupported(format!("@{other}(…) trên <{}> (nhận click, submit)", e.tag)),
@@ -2333,9 +2345,20 @@ impl Emit<'_> {
             "input" | "textarea" if e.bind.is_none() => self.controlled_field(e, &p, project_css)?,
             "select" => self.controlled_select(e, &p, ind)?,
             "option" => {
-                let Some(label) = self.text_of(&e.children)? else { return unsupported("<option> chứa phần tử con") };
-                let value = self.attr(e, "value")?.unwrap_or_else(|| label.clone());
-                vec![format!("{p}Text({}).tag({value})", literal_text(&label))]
+                match self.text_of(&e.children)? {
+                    Some(label) => {
+                        let value = self.attr(e, "value")?.unwrap_or_else(|| label.clone());
+                        vec![format!("{p}Text({}).tag({value})", literal_text(&label))]
+                    }
+                    // nhãn có @if/@foreach: nhóm các Text rồi gắn tag chung
+                    None => {
+                        let Some(value) = self.attr(e, "value")? else { return unsupported("<option> chứa phần tử con cần value") };
+                        let mut v = vec![format!("{p}Group {{")];
+                        v.extend(self.nodes(&e.children, ind + 1)?);
+                        v.push(format!("{p}}}.tag({value})"));
+                        v
+                    }
+                }
             }
             "input" => {
                 let Some(bound) = &e.bind else { return unsupported("<input> không có @bind") };
@@ -2508,6 +2531,10 @@ impl Emit<'_> {
             "meta" | "link" => vec![format!("{p}EmptyView()")],
             "hr" => vec![format!("{p}Divider()")],
             "br" => vec![format!("{p}Text(\"\")")],
+            "dialog" | "audio" => {
+                self.cx.notes.borrow_mut().push(format!("<{tag}> bị bỏ qua trên native: chưa có ánh xạ SwiftUI"));
+                vec![format!("{p}EmptyView()")]
+            }
             "svg" => {
                 self.cx.notes.borrow_mut().push("<svg> bị bỏ qua trên native: icon/hình vẽ vector chưa có ánh xạ SwiftUI".into());
                 vec![format!("{p}EmptyView()")]
@@ -2735,9 +2762,20 @@ mod tests {
     }
 
     #[test]
+    fn web_only_services_and_elements_are_dropped_with_a_warning_and_the_rest_maps() {
+        let src = "<script setup lang=\"ts\">\n    @state(q: string = '')\n</script>\n<template>\n<button @click(App.Web.setSideCollapsed(true))>x</button>\n<a href=\"{{ App.Router.getURL('web.home') }}\">h</a>\n<dialog>d</dialog><audio></audio>\n<span #if=\"__auth__\">{{ __auth__.name }}</span>\n<select value=\"{{ q }}\" @change(setQ(event.target.value))><option value=\"a\">@if(q === 'a')A@else B@endif</option></select>\n</template>";
+        let out = swift(src).unwrap();
+        for w in ["App.Web.setSideCollapsed", "<dialog>", "<audio>"] {
+            assert!(out.warnings.iter().any(|x| x.contains(w)), "{w}: {:?}", out.warnings);
+        }
+        assert!(out.code.contains("SaolaAuth.user()"), "{}", out.code);
+        assert!(out.code.contains("Group {") && out.code.contains(".tag(\"a\")"), "{}", out.code);
+    }
+
+    #[test]
     fn unsupported_markup_names_the_construct() {
         assert!(err("<template>\n<canvas></canvas>\n</template>").contains("<canvas>"));
-        assert!(err("<template>\n<input @paste(go())>\n</template>").contains("@paste"));
+        assert!(err("<template>\n<input @toggle(go())>\n</template>").contains("@toggle"));
         // listener là callback hợp lệ; lỗi nằm ở hàm `go` chưa khai báo
         let e = err("<template>\n@include('a.b', {on$edit: (e) => go()})\n</template>");
         assert!(e.contains("go"), "{e}");
