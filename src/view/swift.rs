@@ -1969,8 +1969,12 @@ impl Emit<'_> {
                     None => self.cx.expr(e)?,
                 },
             };
-            args.push(format!("{}: {v}", ident(k)));
+            // Swift bắt đối số theo thứ tự khai báo của con
+            let at = known.as_ref().and_then(|ps| ps.iter().position(|(n, _)| n == k)).unwrap_or(usize::MAX);
+            args.push((at, format!("{}: {v}", ident(k))));
         }
+        args.sort_by_key(|(at, _)| *at);
+        let mut args: Vec<String> = args.into_iter().map(|(_, a)| a).collect();
         if !i.listeners.is_empty() {
             let mut items = Vec::new();
             for (name, e) in &i.listeners {
@@ -2354,7 +2358,16 @@ impl Emit<'_> {
                     (_, None) => self.nodes(&e.children, ind + 1)?,
                 };
                 let mut v = vec![format!("{p}Button(action: {{ {action} }}) {{")];
+                // nhãn có nhiều nút con hay khối `if`: Swift không cho gắn modifier lên đó, nên bọc `Group`
+                let wrap = project_css && label.iter().filter(|l| l.starts_with(&format!("{p}    ")) && !l.starts_with(&format!("{p}     ")) && !l.trim_start().starts_with('}')).count() > 1
+                    || label.iter().any(|l| l.trim_start().starts_with("if "));
+                if wrap {
+                    v.push(format!("{p}    Group {{"));
+                }
                 v.extend(label);
+                if wrap {
+                    v.push(format!("{p}    }}"));
+                }
                 if project_css {
                     for m in style_mods(&look, true, true, false) {
                         v.push(format!("{p}    {m}"));
@@ -2564,6 +2577,13 @@ impl Emit<'_> {
             "meta" | "link" => vec![format!("{p}EmptyView()")],
             "hr" => vec![format!("{p}Divider()")],
             "br" => vec![format!("{p}Text(\"\")")],
+            // nhóm lựa chọn của <select>: Picker phẳng, nên chỉ gom các <option> con
+            "optgroup" => {
+                let mut v = vec![format!("{p}Group {{")];
+                v.extend(self.nodes(&e.children, ind + 1)?);
+                v.push(format!("{p}}}"));
+                v
+            }
             "dialog" | "audio" => {
                 self.cx.notes.borrow_mut().push(format!("<{tag}> bị bỏ qua trên native: chưa có ánh xạ SwiftUI"));
                 vec![format!("{p}EmptyView()")]
@@ -2814,6 +2834,14 @@ mod tests {
         let out = swift(parent).unwrap();
         assert!(out.code.contains("ComponentsCard(title: saolaText(row[\"t\"]), n: 3)"), "{}", out.code);
         assert!(out.warnings.iter().any(|w| w.contains("extra")), "{:?}", out.warnings);
+    }
+
+    #[test]
+    fn a_button_label_with_a_conditional_is_wrapped_so_modifiers_can_follow() {
+        let css = "button { padding: 4px }";
+        let parts = SourceSplitter::default().split("@vars { n: number = 0 }\n<template>\n<button type=\"button\" @click(n)><span>a</span><span #if=\"n\">b</span></button>\n</template>").unwrap();
+        let out = compile_swiftui_css(&parts, "D", "d.sao", None, &[css]).unwrap();
+        assert!(out.code.contains("Group {") && out.code.contains(".contentShape(Rectangle())"), "{}", out.code);
     }
 
     #[test]
