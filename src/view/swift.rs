@@ -918,7 +918,7 @@ impl Cx {
                     (Val | Str, "length") => (format!("saolaLength({o})"), Num),
                     (Val, _) if kt() => (format!("{o}[{}]", swift_str(name)), Val),
                     (Val, _) => (format!("{o}.{}", ident(name)), Val),
-                    _ => return unsupported(format!("thuộc tính `.{name}` trên giá trị không phải object")),
+                    _ => return unsupported(format!("thuộc tính `.{name}` trên giá trị không phải object ({t:?}: `{o}`)")),
                 }
             }
             Expr::Index { obj, key, .. } => {
@@ -1010,6 +1010,11 @@ impl Cx {
                     (t, Bool)
                 } else {
                     let (r, rt) = self.tx(right)?;
+                    // `a || []`, `a || 'x'`, `a && 'x'`: JS trả về một trong hai toán hạng, không phải boolean
+                    if !kt() && rt != Bool {
+                        let (lv, rv) = (coerce(&l, lt, Val)?, coerce(&r, rt, Val)?);
+                        return Ok((format!("saolaLogical{}({lv}, {rv})", if and { "And" } else { "Or" }), Val));
+                    }
                     (format!("({lc} {} {})", if and { "&&" } else { "||" }, truthy(&r, rt)?), Bool)
                 }
             }
@@ -2584,7 +2589,7 @@ impl Emit<'_> {
                 v.push(format!("{p}}}"));
                 v
             }
-            "dialog" | "audio" => {
+            "dialog" | "audio" | "datalist" | "iframe" => {
                 self.cx.notes.borrow_mut().push(format!("<{tag}> bị bỏ qua trên native: chưa có ánh xạ SwiftUI"));
                 vec![format!("{p}EmptyView()")]
             }
@@ -2842,6 +2847,14 @@ mod tests {
         let parts = SourceSplitter::default().split("@vars { n: number = 0 }\n<template>\n<button type=\"button\" @click(n)><span>a</span><span #if=\"n\">b</span></button>\n</template>").unwrap();
         let out = compile_swiftui_css(&parts, "D", "d.sao", None, &[css]).unwrap();
         assert!(out.code.contains("Group {") && out.code.contains(".contentShape(Rectangle())"), "{}", out.code);
+    }
+
+    #[test]
+    fn logical_or_and_return_an_operand_when_the_right_side_is_not_boolean() {
+        let out = swift("@vars { vm: any = {} }\n<template>\n<p>{{ (vm['a'] || []).length }}</p><p #if=\"vm['a'] || vm['b']\">{{ vm['c'] && 'x' }}</p>\n</template>").unwrap();
+        assert!(out.code.contains("saolaLength((saolaLogicalOr(vm[\"a\"], SaolaValue.array([]))))"), "{}", out.code);
+        assert!(out.code.contains("saolaLogicalAnd(vm[\"c\"], SaolaValue(\"x\"))"), "{}", out.code);
+        assert!(out.code.contains("saolaTruthy(saolaLogicalOr(vm[\"a\"], vm[\"b\"]))"), "{}", out.code);
     }
 
     #[test]
