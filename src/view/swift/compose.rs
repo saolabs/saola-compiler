@@ -163,6 +163,7 @@ fn text_call(text: &str, kv: &TextKv, mods: &[String], p: &str) -> String {
 pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, package: &str, load: Option<&dyn Fn(&str) -> Option<View>>, css: &[&str]) -> R<SwiftOutput> {
     set_kotlin(true);
     let _guard = KtGuard;
+    super::reset_lib_imports();
     let (parts, names_only, uses_auth) = native_parts(parts)?;
     check_scope(&parts)?;
     let script = parse_scripts(&parts.cleaned_content)?;
@@ -366,12 +367,13 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
     if uses_live {
         out.push_str("    SaolaLiveEffect(m.__live)\n");
     }
-    out.push_str(&format!("    SaolaShell({title_arg}{shell_args}) {{\n"));
+    out.push_str(&format!("    SaolaShell({title_arg}{shell_args}{}) {{\n", super::full_screen_arg()));
     for line in indent(indent(shell_lines)) {
         out.push_str(&line);
         out.push('\n');
     }
     out.push_str("    }\n}\n");
+    let out = super::splice_lib_imports(out, "import dev.saola.kit.*\n");
     Ok(SwiftOutput { code: out, warnings })
 }
 
@@ -432,6 +434,8 @@ impl Emit<'_> {
             Node::Include(i) => self.include_kt(i, ind),
             Node::BlockOutlet(n) => unsupported(format!("@useBlock('{n}') chưa được điền (layout chưa giải)")),
             Node::Children => Ok(vec![format!("{p}children()")]),
+            Node::Slot(n) => unsupported(format!("@slot('{n}') của component dự án trên native (chỉ component thư viện nhận slot có tên)")),
+            Node::Fill { name, .. } => unsupported(format!("#slot=\"{name}\" ngoài thẻ component thư viện")),
             Node::Block { name, .. } => unsupported(format!("@block('{name}') còn sót")),
             Node::CaseMark(_) => unsupported("@case ngoài @switch"),
         }
@@ -508,6 +512,9 @@ impl Emit<'_> {
     fn include_kt(&mut self, i: &super::super::Include, ind: usize) -> R<Vec<String>> {
         let p = pad(ind);
         let Expr::Str(path) = &i.path else { return unsupported("@include với đường dẫn động") };
+        if let Some((lib, c)) = super::super::uilib::by_view(path) {
+            return self.library_call(&lib, &c, i, ind);
+        }
         if let Some((name, _)) = i.listeners.first() {
             return unsupported(format!("{name} (callback con→cha của @include, N5)"));
         }
@@ -610,8 +617,9 @@ impl Emit<'_> {
         let tag = e.tag.as_str();
         let hidden = look.as_ref().and_then(|l| l.hidden.clone());
         let lines: Vec<String> = match tag {
-            "button" => {
+            "button" | "a" => {
                 let action = match self.handler(e, "click")? {
+                    None if tag == "a" => self.link_action(e)?,
                     Some(a) => a,
                     None if self.attr(e, "type")?.as_deref() == Some("\"submit\"") => self.form_submit.clone().unwrap_or_default(),
                     None => String::new(),
@@ -676,7 +684,8 @@ impl Emit<'_> {
                 v.push(format!("{p}}}"));
                 v
             }
-            "input" => {
+            // `<textarea @bind>` (kể cả `contenteditable` + `data-native-model`) dùng cùng ô nhập
+            "input" | "textarea" => {
                 let Some(bound) = &e.bind else { return unsupported("<input> không có @bind") };
                 if self.cx.state_ty(bound).is_none() {
                     return unsupported(format!("@bind({bound}): không phải @state"));
@@ -746,7 +755,8 @@ impl Emit<'_> {
                 self.form_submit = saved;
                 r?
             }
-            "main" | "div" | "section" | "header" | "footer" | "nav" | "article" | "aside" | "ul" | "ol" | "fieldset" | "li" => {
+            _ if matches!(tag, "main" | "div" | "section" | "header" | "footer" | "nav" | "article" | "aside" | "ul" | "ol" | "fieldset" | "li")
+                || (matches!(tag, "span" | "p") && self.text_of(&e.children)?.is_none()) => {
                 if e.events.iter().any(|x| x.name == "click") {
                     return unsupported(format!("@click trên <{tag}> (dùng <button>)"));
                 }
@@ -758,7 +768,7 @@ impl Emit<'_> {
                         None => self.stack_kt(e, node.as_ref(), l, &mods, ind)?,
                     },
                     None => {
-                        let row = tag == "li" || e.classes.iter().any(|c| c == "row");
+                        let row = matches!(tag, "li" | "span" | "p") || e.classes.iter().any(|c| c == "row");
                         let inner = self.nodes(&e.children, ind + 1)?;
                         let head = if row {
                             "Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically)"
@@ -772,13 +782,14 @@ impl Emit<'_> {
                     }
                 }
             }
-            "p" | "span" | "label" | "legend" | "small" | "strong" | "b" | "em" | "i" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            "p" | "span" | "code" | "label" | "legend" | "small" | "strong" | "b" | "em" | "i" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 let Some(text) = self.text_of(&e.children)? else {
                     return unsupported(format!("<{tag}> chứa phần tử con (chữ trộn thẻ inline, N5)"));
                 };
                 let mut kv = own_kv.clone();
                 if look.is_none() {
                     let defaults: &[&str] = match tag {
+                        "code" => &["fontFamily=FontFamily.Monospace"],
                         "h1" => &["fontSize=34.0.sp", "fontWeight=FontWeight.Bold"],
                         "h2" => &["fontSize=28.0.sp", "fontWeight=FontWeight.Bold"],
                         "h3" => &["fontSize=22.0.sp", "fontWeight=FontWeight.Bold"],

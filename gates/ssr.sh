@@ -6,7 +6,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$HERE/../.."
-BIN="$HERE/../target/debug/rust-saoc"
+BIN="$HERE/../../.cargo-target/debug/rust-saoc"
 if ! (cd "$HERE/.." && cargo test --offline --test ssr_render -q >/tmp/ssr_test.log 2>&1); then echo "❌ ssr-jinja: fixture render lệch"; tail -15 /tmp/ssr_test.log; exit 1; fi
 ok=0; skip=0; bad=0
 for r in vn360plus lamson.ai saola gehihi-app; do

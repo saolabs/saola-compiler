@@ -263,15 +263,37 @@ impl Lx<'_> {
             X::Identifier(i) => Expr::Ident(i.name.to_string()),
             X::ParenthesizedExpression(p) => Expr::Paren(b(self.expr(&p.expression)?)),
             X::ArrayExpression(a) => {
+                // `[...a, x, ...b]` = `a.concat([x], b)` (đầu là phần tử thường thì bắt đầu từ mảng của chúng)
+                let mut parts: Vec<Expr> = Vec::new();
                 let mut items = Vec::new();
                 for el in &a.elements {
                     match el {
-                        js::ArrayExpressionElement::SpreadElement(s) => return self.no(s.span, "spread chưa nhận"),
+                        js::ArrayExpressionElement::SpreadElement(s) => {
+                            if !items.is_empty() {
+                                parts.push(Expr::Array(std::mem::take(&mut items)));
+                            }
+                            parts.push(self.expr(&s.argument)?);
+                        }
                         js::ArrayExpressionElement::Elision(s) => return self.no(s.span, "phần tử trống chưa nhận"),
                         other => items.push(self.expr(other.to_expression())?),
                     }
                 }
-                Expr::Array(items)
+                if parts.is_empty() {
+                    Expr::Array(items)
+                } else {
+                    if !items.is_empty() {
+                        parts.push(Expr::Array(items));
+                    }
+                    let mut it = parts.into_iter();
+                    let first = it.next().unwrap();
+                    let rest: Vec<Expr> = it.collect();
+                    if rest.is_empty() {
+                        // `[...a]`: bản sao, cùng nghĩa với `a.concat()`
+                        Expr::Call { callee: b(Expr::Member { obj: b(first), name: "concat".into(), optional: false }), args: vec![], optional: false }
+                    } else {
+                        Expr::Call { callee: b(Expr::Member { obj: b(first), name: "concat".into(), optional: false }), args: rest, optional: false }
+                    }
+                }
             }
             X::ObjectExpression(o) => {
                 let mut entries = Vec::new();

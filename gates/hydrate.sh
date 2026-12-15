@@ -3,7 +3,7 @@
 # JS của fixture do compiler Rust biên dịch; client chạy từ mã nguồn `../client` trong jsdom (vitest). Cần `client/node_modules`.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN="$HERE/../target/debug/rust-saoc"
+BIN="$HERE/../../.cargo-target/debug/rust-saoc"
 CLIENT="$HERE/../../client"
 [ -d "$CLIENT/node_modules" ] || { echo "⏭ hydrate: bỏ qua (chưa cài client/node_modules)"; exit 0; }
 rm -rf "$HERE/hydrate/.tmp"; mkdir -p "$HERE/hydrate/.tmp"

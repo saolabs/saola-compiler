@@ -186,7 +186,7 @@ fn collect_outlets(nodes: &[Node], out: &mut Vec<String>) {
             Node::If(i) => i.branches.iter().for_each(|(_, body)| collect_outlets(body, out)),
             Node::Foreach(f) => collect_outlets(&f.children, out),
             Node::Include(i) => collect_outlets(&i.children, out),
-            Node::Block { children, .. } | Node::LongSection { children, .. } => collect_outlets(children, out),
+            Node::Block { children, .. } | Node::LongSection { children, .. } | Node::Fill { children, .. } => collect_outlets(children, out),
             _ => {}
         }
     }
@@ -224,6 +224,7 @@ fn substitute(nodes: &[Node], blocks: &HashMap<&str, &[Node]>) -> Vec<Node> {
                 i.children = substitute(&i.children, blocks);
                 out.push(Node::Include(i));
             }
+            Node::Fill { name, children } => out.push(Node::Fill { name: name.clone(), children: substitute(children, blocks) }),
             other => out.push(other.clone()),
         }
     }

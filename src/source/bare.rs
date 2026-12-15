@@ -5,9 +5,9 @@
 use crate::source::setup::{advance_token, skip_literal};
 use crate::support::php;
 
-const NAMES: [&str; 12] = ["var", "vars", "state", "states", "props", "const", "let", "computed", "asset", "assets", "use", "import"];
+const NAMES: [&str; 13] = ["var", "vars", "state", "states", "prop", "props", "const", "let", "computed", "asset", "assets", "use", "import"];
 /// Chỉ các directive dạng bảng được bỏ ngoặc nhọn ngoài cùng khi phần tử có `tên: Kiểu = giá_trị`.
-const TABLE: [&str; 3] = ["props", "states", "vars"];
+const TABLE: [&str; 4] = ["prop", "props", "states", "vars"];
 
 /// `scan`: nguồn đã làm trắng chú thích/script/style/verbatim (cùng độ dài); `covered`: đoạn nằm trong thẻ bọc (`<template>`…).
 pub fn expand(src: &str, scan: &[u8], covered: &dyn Fn(usize, usize) -> bool) -> String {
@@ -21,13 +21,15 @@ pub fn expand(src: &str, scan: &[u8], covered: &dyn Fn(usize, usize) -> bool) ->
             at += 1;
         }
         let next_line = |from: usize| b[from..].iter().position(|&c| c == b'\n').map_or(n, |p| from + p + 1);
-        // `@var(…)` (số ít, có ngoặc) là bí danh của `@vars(…)`: chỉ đổi tên
-        if scan.get(at) == Some(&b'@') && !covered(at, at + 1) && is_var_paren(scan, at) {
-            out.extend_from_slice(&b[copied..at]);
-            out.extend_from_slice(b"@vars");
-            copied = at + 4;
-            pos = next_line(at);
-            continue;
+        // `@var(…)` / `@prop(…)` (số ít, có ngoặc) là bí danh của `@vars(…)` / `@props(…)`: chỉ đổi tên
+        if scan.get(at) == Some(&b'@') && !covered(at, at + 1) {
+            if let Some((len, replacement)) = singular_paren_alias(scan, at) {
+                out.extend_from_slice(&b[copied..at]);
+                out.extend_from_slice(replacement);
+                copied = at + len;
+                pos = next_line(at);
+                continue;
+            }
         }
         let Some((name, mut s)) = (if scan.get(at) == Some(&b'@') && !covered(at, at + 1) { head(scan, at) } else { None }) else {
             pos = next_line(at.max(pos));
@@ -77,7 +79,11 @@ pub fn expand(src: &str, scan: &[u8], covered: &dyn Fn(usize, usize) -> bool) ->
         let body = std::str::from_utf8(&b[s..body_end]).unwrap_or("");
         let body = if TABLE.contains(&name) { unbrace(body) } else { body.to_string() };
         out.extend_from_slice(&b[copied..at]);
-        let name = if name == "var" { "vars" } else { name }; // `@var` là bí danh của `@vars`
+        let name = match name {
+            "var" => "vars",
+            "prop" => "props",
+            _ => name,
+        }; // `@var`/`@prop` là bí danh của `@vars`/`@props`
         out.extend_from_slice(format!("@{name}({body})").as_bytes());
         match semi {
             Some(sj) => {
@@ -95,16 +101,27 @@ pub fn expand(src: &str, scan: &[u8], covered: &dyn Fn(usize, usize) -> bool) ->
     String::from_utf8(out).unwrap_or_else(|_| src.to_string())
 }
 
-/// `@var(` (không phải `@vars(`/`@variable(`) tại `at`.
-fn is_var_paren(scan: &[u8], at: usize) -> bool {
-    if !scan[at..].starts_with(b"@var") {
-        return false;
+/// `@var(` hoặc `@prop(` (không phải `@vars(`/`@props(`) tại `at`.
+fn singular_paren_alias(scan: &[u8], at: usize) -> Option<(usize, &'static [u8])> {
+    let (len, replacement): (usize, &'static [u8]) = if scan[at..].starts_with(b"@var") {
+        (4, b"@vars")
+    } else if scan[at..].starts_with(b"@prop") {
+        (5, b"@props")
+    } else {
+        return None;
+    };
+    if !scan.get(at + len).is_some_and(|c| !c.is_ascii_alphanumeric() && *c != b'_') {
+        return None;
     }
-    let mut k = at + 4;
+    let mut k = at + len;
     while k < scan.len() && (scan[k] == b' ' || scan[k] == b'\t') {
         k += 1;
     }
-    scan.get(at + 4).is_some_and(|c| !c.is_ascii_alphanumeric() && *c != b'_') && scan.get(k) == Some(&b'(')
+    if scan.get(k) == Some(&b'(') {
+        Some((len, replacement))
+    } else {
+        None
+    }
 }
 
 /// `@extends __layout__ + 'app'` ở đầu dòng (trong template) thành `@extends(__layout__ + 'app')`. Thân là biểu thức tới cuối dòng
@@ -234,9 +251,14 @@ mod tests {
     fn single_line_forms() {
         assert_eq!(run("@var todoData: any[] = []\n"), "@vars(todoData: any[] = [])\n");
         assert_eq!(run("@var(todoData: any[] = [])\n@vars(a = 1)\n"), "@vars(todoData: any[] = [])\n@vars(a = 1)\n");
+        assert_eq!(run("@prop title: string = 'x'\n"), "@props(title: string = 'x')\n");
+        assert_eq!(run("@prop(title: string = 'x')\n@props(a = 1)\n"), "@props(title: string = 'x')\n@props(a = 1)\n");
         assert_eq!(run("@state title : string = 'Việc'\n"), "@state(title : string = 'Việc')\n");
         assert_eq!(run("@asset logo = 'logo.png'\n"), "@asset(logo = 'logo.png')\n");
         assert_eq!(run("@use __base__ + 'test-demo' as TestDemo\n"), "@use(__base__ + 'test-demo' as TestDemo)\n");
+        assert_eq!(run("@use saolaui::Button\n"), "@use(saolaui::Button)\n");
+        assert_eq!(run("@use saolaui::layout::{Stack, Row} as {S, R}\n<template></template>"), "@use(saolaui::layout::{Stack, Row} as {S, R})\n<template></template>");
+        assert_eq!(run("@use saolaui::layout::{Stack as S, Row}\n"), "@use(saolaui::layout::{Stack as S, Row})\n");
         assert_eq!(run("@import { money } from '@web/lib/format'\n"), "@import({ money } from '@web/lib/format')\n");
     }
 

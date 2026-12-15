@@ -27,7 +27,21 @@ impl std::error::Error for ViewError {}
 
 type R<T> = Result<T, ViewError>;
 
-const VOID_ELEMENTS: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+/// Dòng mới ngay trước `@endImportInclude`/`@endfill` là dòng `imports.rs` chèn khi đổi `<Tag>…</Tag>`, không phải nội dung:
+/// giữ lại thì `<Em>nghiêng</Em>.` ra `<em>nghiêng </em>.` (thừa dấu cách trước dấu chấm).
+/// Áp cho component thư viện và `#slot`; component dự án vẫn giữ như PHP.
+fn drop_closing_break(children: &mut Vec<Node>) {
+    if let Some(Node::Text(t)) = children.last_mut() {
+        if let Some(rest) = t.strip_suffix('\n') {
+            *t = rest.to_string();
+            if t.is_empty() {
+                children.pop();
+            }
+        }
+    }
+}
+
+pub(crate) const VOID_ELEMENTS: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
 
 enum Frame {
     Root(Vec<Node>),
@@ -40,6 +54,8 @@ enum Frame {
     LongSection { name: String, children: Vec<Node>, src: String },
     /// `@importInclude(…) … @endImportInclude`: thẻ component có nội dung
     Include(Include, Vec<Node>),
+    /// `@fill('tên') … @endfill`: nội dung slot có tên, con trực tiếp của `Include`
+    Fill(String, Vec<Node>),
 }
 
 struct P {
@@ -64,6 +80,24 @@ struct P {
 /// `@verbatim … @endverbatim` là văn bản nguyên văn. PHP thay bằng dấu `__VERBATIM_BLOCK_n__` ngay từ đầu rồi đặt lại nội dung vào đầu ra JS;
 /// nó chỉ ra JS hợp lệ khi dấu là TOÀN BỘ một nút chữ (`'__VERBATIM_BLOCK_n__'`). Chỗ khác (lẫn chữ, thụt lề, trong thuộc tính) → bị từ chối.
 pub fn parse_view(template: &str) -> R<View> {
+    let mut view = parse_view_all(template)?;
+    if super::uilib::in_library_view() {
+        // `<em>@children</em>` + dòng mới cuối tệp: `<Em>x</Em>.` ra `x .` trên web
+        drop_closing_break(&mut view.children);
+    }
+    Ok(view)
+}
+
+fn parse_view_all(template: &str) -> R<View> {
+    // `@hasSlot('tên')` trong biểu thức = dữ liệu ngầm của slot đó (rỗng khi nơi dùng không truyền)
+    let has_slot = rx!(r#"(?-u)@hasSlot\s*\(\s*(?:'(\w+)'|"(\w+)")\s*\)"#);
+    let replaced;
+    let template = if has_slot.is_match(template.as_bytes()) {
+        replaced = php::to_string(&has_slot.replace_all(template.as_bytes(), |c: &regex::bytes::Captures| slot_var(&php::to_string(c.get(1).or_else(|| c.get(2)).unwrap().as_bytes())).into_bytes()));
+        replaced.as_str()
+    } else {
+        template
+    };
     let re = rx!(r"(?-u)(?i)@verbatim(?s:.)*?@endverbatim");
     if !re.is_match(template.as_bytes()) {
         return parse_view_inner(template);
@@ -94,7 +128,7 @@ pub fn parse_view(template: &str) -> R<View> {
                 Node::If(b) => b.branches.iter_mut().for_each(|(_, c)| walk(c, blocks, restored)),
                 Node::Foreach(f) => walk(&mut f.children, blocks, restored),
                 Node::Include(i) => walk(&mut i.children, blocks, restored),
-                Node::Block { children, .. } | Node::LongSection { children, .. } => walk(children, blocks, restored),
+                Node::Block { children, .. } | Node::LongSection { children, .. } | Node::Fill { children, .. } => walk(children, blocks, restored),
                 _ => {}
             }
         }
@@ -184,6 +218,7 @@ fn parse_view_inner(template: &str) -> R<View> {
             Some(Frame::Foreach { .. }) => return Err(ViewError::Structure("@foreach chưa có @endforeach".into())),
             Some(Frame::Block { .. }) => return Err(ViewError::Structure("@block chưa có @endblock".into())),
             Some(Frame::Include(..)) => return Err(ViewError::Structure("thẻ component chưa đóng".into())),
+            Some(Frame::Fill(..)) => return Err(ViewError::Structure("#slot chưa đóng".into())),
             Some(Frame::LongSection { .. }) => return Err(ViewError::Structure("@section chưa có @endsection".into())),
             _ => p.pop_frame(),
         }
@@ -208,7 +243,7 @@ impl P {
                     last.1.push(node)
                 }
             }
-            Frame::Foreach { children, .. } | Frame::Block { children, .. } | Frame::LongSection { children, .. } | Frame::Include(_, children) => children.push(node),
+            Frame::Foreach { children, .. } | Frame::Block { children, .. } | Frame::LongSection { children, .. } | Frame::Include(_, children) | Frame::Fill(_, children) => children.push(node),
         }
     }
 
@@ -277,9 +312,17 @@ impl P {
             }
             Some(Frame::If(branches)) => self.push_node(Node::If(IfBlock { switch: None, branches })),
             Some(Frame::Switch(expr, branches)) => self.push_node(Node::If(IfBlock { switch: Some(expr), branches })),
-            Some(Frame::Include(mut inc, children)) => {
+            Some(Frame::Include(mut inc, mut children)) => {
+                // chỉ component thư viện: component dự án giữ đúng đầu ra của compiler PHP (cổng view-render)
+                if matches!(&inc.path, Expr::Str(p) if super::uilib::by_view(p).is_some()) {
+                    drop_closing_break(&mut children);
+                }
                 inc.children = children;
                 self.push_node(Node::Include(inc))
+            }
+            Some(Frame::Fill(name, mut children)) => {
+                drop_closing_break(&mut children);
+                self.push_node(Node::Fill { name, children })
             }
             Some(Frame::Foreach { source, item, key, children, count }) => self.push_node(Node::Foreach(Foreach { source, item, key, children, count })),
             Some(Frame::Block { name, children, src }) => {
@@ -379,7 +422,7 @@ impl P {
             // `@break` chỉ kết thúc nhánh: mỗi nhánh tự `break` ở đầu ra
         } else if rx!(r"(?-u)\A@endswitch\s*\z").is_match(b) {
             while !matches!(self.stack.last(), Some(Frame::Switch(..)) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..) | Frame::Fill(..))) {
                     return Err(ViewError::Structure("@endswitch ngoài @switch".into()));
                 }
                 self.pop_frame();
@@ -391,7 +434,7 @@ impl P {
         } else if rx!(r"(?-u)\A@endif\s*\z").is_match(b) {
             // đóng các phần tử mở dở trong nhánh, rồi chính khối if
             while !matches!(self.stack.last(), Some(Frame::If(_)) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..) | Frame::Fill(..))) {
                     return Err(ViewError::Structure("@endif ngoài @if".into()));
                 }
                 self.pop_frame();
@@ -411,13 +454,38 @@ impl P {
             self.stack.push(Frame::Include(include, Vec::new()));
         } else if rx!(r"(?-u)\A@endImportInclude\b").is_match(b) {
             while !matches!(self.stack.last(), Some(Frame::Include(..)) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. })) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Fill(..))) {
                     return Err(ViewError::Structure("thẻ component đóng không khớp khối đang mở".into()));
                 }
                 self.pop_frame();
             }
             if !matches!(self.stack.last(), Some(Frame::Include(..))) {
                 return Err(ViewError::Structure("@endImportInclude ngoài @importInclude".into()));
+            }
+            self.pop_frame();
+        } else if let Some(c) = rx!(r#"(?-u)\A@fill\s*\(\s*'(\w+)'\s*\)\z"#).captures(b) {
+            // do `view::imports::wrap_slots` sinh ra từ `#slot="tên"`: chỉ hợp lệ ngay trong thẻ component
+            let name = php::to_string(&c[1]);
+            let Some(Frame::Include(inc, _)) = self.stack.last() else {
+                return Err(ViewError::Structure("`#slot` chỉ đặt được trên con trực tiếp của thẻ component".into()));
+            };
+            // component thư viện: tên slot phải có trong spec (không sai im lặng)
+            if let Expr::Str(path) = &inc.path
+                && let Some((_, comp)) = super::uilib::by_view(path)
+                && !comp.slots.contains(&name)
+            {
+                return Err(ViewError::Structure(format!("{}::{} không có slot `{name}` (có: {})", comp.library, comp.path, comp.slots.join(", "))));
+            }
+            self.stack.push(Frame::Fill(name, Vec::new()));
+        } else if rx!(r"(?-u)\A@endfill\b").is_match(b) {
+            while !matches!(self.stack.last(), Some(Frame::Fill(..)) | None) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
+                    return Err(ViewError::Structure("phần tử `#slot` đóng không khớp khối đang mở".into()));
+                }
+                self.pop_frame();
+            }
+            if !matches!(self.stack.last(), Some(Frame::Fill(..))) {
+                return Err(ViewError::Structure("@endfill ngoài #slot".into()));
             }
             self.pop_frame();
         } else if rx!(r"(?-u)\A@foreach\s*\(").is_match(b) {
@@ -433,7 +501,7 @@ impl P {
             self.stack.push(Frame::Foreach { source: Expr::Null, item: var, key: None, children: Vec::new(), count: Some(count) });
         } else if rx!(r"(?-u)\A@endfor\b").is_match(b) {
             while !matches!(self.stack.last(), Some(Frame::Foreach { .. }) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..) | Frame::Fill(..))) {
                     return Err(ViewError::Structure("@endfor không khớp @for".into()));
                 }
                 self.pop_frame();
@@ -445,7 +513,7 @@ impl P {
         } else if rx!(r"(?-u)\A@endforeach\b").is_match(b) {
             // đóng các phần tử mở dở trong thân, rồi chính vòng lặp
             while !matches!(self.stack.last(), Some(Frame::Foreach { .. }) | None) {
-                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
+                if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..) | Frame::Fill(..))) {
                     return Err(ViewError::Structure("@endforeach không khớp @foreach (còn @if mở)".into()));
                 }
                 self.pop_frame();
@@ -558,7 +626,7 @@ impl P {
         let is_target = |f: &Frame| if block { matches!(f, Frame::Block { .. }) } else { matches!(f, Frame::LongSection { .. }) };
         let name = if block { "@endblock" } else { "@endsection" };
         while !self.stack.last().is_some_and(is_target) {
-            if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))) {
+            if self.stack.len() <= 1 || matches!(self.stack.last(), Some(Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..) | Frame::Fill(..))) {
                 return Err(ViewError::Structure(format!("{name} không khớp khối đang mở")));
             }
             self.pop_frame();
@@ -683,7 +751,7 @@ impl P {
     fn close_tag(&mut self, tag: &str, end_of_line: bool, cont: bool) -> bool {
         let found = self.stack.iter().rposition(|f| matches!(f, Frame::Elem { tag: t, .. } if t == tag));
         // không đóng xuyên qua khối @if đang mở
-        let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..))));
+        let blocked = found.is_some_and(|i| self.stack[i..].iter().any(|f| matches!(f, Frame::If(_) | Frame::Switch(..) | Frame::Foreach { .. } | Frame::Block { .. } | Frame::LongSection { .. } | Frame::Include(..) | Frame::Fill(..))));
         if let (Some(i), false) = (found, blocked) {
             while self.stack.len() > i + 1 {
                 self.pop_frame();
@@ -731,6 +799,13 @@ impl P {
                 self.flush(&mut buf);
                 self.add_children()?;
                 pos += m.end();
+                continue;
+            }
+            if let Some(c) = rx!(r#"(?-u)\A@slot\s*\(\s*(?:'(\w+)'|"(\w+)")\s*\)"#).captures(rest.as_bytes()) {
+                self.flush(&mut buf);
+                let name = php::to_string(c.get(1).or_else(|| c.get(2)).expect("tên slot").as_bytes());
+                if name == "default" { self.add_children()?; } else { self.push_node(Node::Slot(name)); }
+                pos += c.get(0).unwrap().end();
                 continue;
             }
             // directive nằm GIỮA dòng (`<div>@include(…)</div>`): PHP tách chúng ra dòng riêng rồi xử lý; ở đây KHÔNG được coi là chữ thường.
@@ -1298,7 +1373,7 @@ fn remove_page_directives(template: &str) -> String {
 }
 
 fn split_inline_directives(template: &str) -> String {
-    let head = rx!(r"(?-u)\A@(?:(?:if|elseif|foreach|key|include|importInclude|useBlock)\s*\(|(?:else|endif|endforeach|endImportInclude)\b)");
+    let head = rx!(r"(?-u)\A@(?:(?:if|elseif|foreach|key|include|importInclude|useBlock|fill)\s*\(|(?:else|endif|endforeach|endImportInclude|endfill)\b)");
     let mut out: Vec<String> = Vec::new();
     for line in template.split('\n') {
         let b = line.as_bytes();
@@ -1670,4 +1745,9 @@ mod inline_directive_tests {
         }
         assert_eq!(split("    @if(a)"), "    @if(a)");
     }
+}
+
+/// Dữ liệu ngầm mang nội dung của slot `name` (`default` là `@children`).
+pub fn slot_var(name: &str) -> String {
+    if name == "default" { "__ONE_CHILDREN_CONTENT__".into() } else { format!("__SLOT_{name}__") }
 }

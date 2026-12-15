@@ -6,7 +6,14 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `--ui-lib=tên=thư_mục` (lặp được, ở bất kỳ vị trí nào): thư viện component cho `@use tên::…`
+    let (libs, args): (Vec<String>, Vec<String>) = std::env::args().skip(1).partition(|a| a.starts_with("--ui-lib="));
+    for l in &libs {
+        if let Err(e) = saola_compiler::view::uilib::register_flag(&l["--ui-lib=".len()..]) {
+            eprintln!("lỗi: {e}");
+            std::process::exit(2);
+        }
+    }
     match args.as_slice() {
         [cmd, gate] if cmd == "gate" => run_gate(gate),
         [cmd, file] if cmd == "expr-census" => expr_census(file),
@@ -1207,6 +1214,7 @@ fn view_meta(file: &str) {
 fn view_file(file: &str, format: saola_compiler::view::ViewFormat, view_path: &str) {
     use saola_compiler::source::SourceSplitter;
     use saola_compiler::view::{compile_file, FileNames, Whitespace};
+    saola_compiler::view::uilib::mark_source(Some(std::path::Path::new(file)), Some(view_path));
     let text = std::fs::read_to_string(file).expect("đọc được tệp");
     let parts = SourceSplitter::default().split(&text).expect("tách được");
     let names = FileNames { view_path, component: "View", factory: "ViewFactory", format };
@@ -1369,6 +1377,7 @@ fn view_swiftui(file: &str, flags: &[String]) {
 fn view_ssr(file: &str) {
     use saola_compiler::source::SourceSplitter;
     use saola_compiler::view::{compile_ssr, Whitespace};
+    saola_compiler::view::uilib::mark_source(Some(std::path::Path::new(file)), None);
     let text = std::fs::read_to_string(file).expect("đọc được tệp");
     let parts = SourceSplitter::default().split(&text).expect("tách được");
     match compile_ssr(&parts, Whitespace::Php) {
@@ -1421,6 +1430,7 @@ fn compile_cmd(file: &str, flags: &[String]) {
     } else {
         std::fs::read_to_string(file).unwrap_or_else(|e| fail(1, &format!("đọc {file}: {e}")))
     };
+    saola_compiler::view::uilib::mark_source((file != "-").then(|| std::path::Path::new(file)), Some(&view_path));
     let parts = SourceSplitter::default().split(&text).unwrap_or_else(|e| fail(1, &format!("{e}")));
     let mut warnings: Vec<String> = Vec::new();
     // luật URL: cảnh báo mặc định (app cũ còn đường dẫn viết cứng), `--strict-urls` thì từ chối biên dịch

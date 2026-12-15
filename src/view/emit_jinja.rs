@@ -127,6 +127,11 @@ fn node(e: &mut Emitter, n: &Node, out: &mut String) -> R<()> {
             out.push_str("{{ __ONE_CHILDREN_CONTENT__ | default('') | safe }}");
             Ok(())
         }
+        Node::Slot(name) => {
+            out.push_str(&format!("{{{{ {} | default('') | safe }}}}", super::parser::slot_var(name)));
+            Ok(())
+        }
+        Node::Fill { .. } => no("`#slot` ngoài thẻ component"),
         // layout: chỗ nhận `@block` của trang con = marker `blockoutlet` bao một `{% block %}` Jinja (xem `render_extends`)
         Node::BlockOutlet(name) => {
             let base = e.ids.next_block_outlet();
@@ -186,14 +191,19 @@ fn include(e: &mut Emitter, i: &Include, out: &mut String) -> R<()> {
     }
     let mut capture = String::new();
     if has {
-        let var = format!("__c_{}", ident(&hash(&base, IdMode::Terse)));
-        capture.push_str(&format!("{{% set {var} %}}"));
-        for ch in &i.children {
-            node(e, ch, &mut capture)?;
+        let (default, named) = i.slots();
+        let group = ident(&hash(&base, IdMode::Terse));
+        let all = (!default.is_empty()).then(|| ("default".to_string(), default)).into_iter().chain(named);
+        for (name, nodes) in all {
+            let var = if name == "default" { format!("__c_{group}") } else { format!("__c_{group}_{name}") };
+            capture.push_str(&format!("{{% set {var} %}}"));
+            for ch in &nodes {
+                node(e, ch, &mut capture)?;
+            }
+            capture.push_str("{% endset %}");
+            pairs.push(format!("{}={var}", super::parser::slot_var(&name)));
         }
-        capture.push_str("{% endset %}");
         e.ids.pop_scope();
-        pairs.push(format!("__ONE_CHILDREN_CONTENT__={var}"));
     }
     // viewId của view con: duy nhất theo vị trí include (và dòng lặp), để id lớp của con không đụng id của cha
     let mut vid = vec!["__VIEW_ID__".to_string(), quote(&format!("-{}", hash(&base, IdMode::Terse)))];
@@ -453,6 +463,9 @@ fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
             node(e, c, out)?;
         }
         e.ids.pop_scope();
+        out.push_str(&format!("</{}>", el.tag));
+    } else if !super::parser::VOID_ELEMENTS.contains(&el.tag.as_str()) {
+        // `<path/>`, `<div/>`: HTML bỏ qua dấu `/`, thiếu thẻ đóng thì phần tử kế tiếp bị lồng vào trong (SVG mất nét)
         out.push_str(&format!("</{}>", el.tag));
     }
     Ok(())

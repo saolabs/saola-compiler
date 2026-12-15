@@ -918,6 +918,10 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
         return one(name, &lower);
     }
     match name {
+        "inset" => match sides(value) {
+            Some([t, r, b, l]) => vec![("top".into(), t), ("right".into(), r), ("bottom".into(), b), ("left".into(), l)],
+            None => one(name, value),
+        },
         "margin" => sh("margin", "", value),
         "padding" => sh("padding", "", value),
         "margin-inline" | "padding-inline" | "margin-block" | "padding-block" => {
@@ -1448,6 +1452,25 @@ impl Math<'_> {
                 return None;
             }
             self.i += 1;
+            // `env(safe-area-inset-*, dự_phòng)`: SwiftUI/Compose đã đặt nội dung trong vùng an toàn nên phần lề này là 0
+            if name == "env" {
+                self.ws();
+                let st = self.i;
+                while self.i < self.s.len() && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'-') {
+                    self.i += 1;
+                }
+                let var = std::str::from_utf8(&self.s[st..self.i]).ok()?.to_string();
+                self.ws();
+                let fallback = if self.s.get(self.i) == Some(&b',') {
+                    self.i += 1;
+                    Some(self.sum()?)
+                } else {
+                    None
+                };
+                self.ws();
+                (self.s.get(self.i) == Some(&b')')).then(|| self.i += 1)?;
+                return if var.starts_with("safe-area-inset-") { Some(Num { n: 0.0, pct: false }) } else { fallback };
+            }
             let mut args = vec![self.sum()?];
             loop {
                 self.ws();

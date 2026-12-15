@@ -236,7 +236,7 @@ impl Gen {
                 return Ok(if count == 0 { call } else { format!("{{ {lets}{call} }}") });
             }
             return match name.as_str() {
-                "href" => Ok(format!("ctx.href(&{}, &{})", self.arg(args, 0)?, self.arg(args, 1)?)),
+                "href" | "route" => Ok(format!("ctx.href(&{}, &{})", self.arg(args, 0)?, self.arg(args, 1)?)),
                 "String" => Ok(format!("json!(js::text(&{}))", self.arg(args, 0)?)),
                 "Number" => Ok(format!("js::number(js::num(&{}))", self.arg(args, 0)?)),
                 "Boolean" => Ok(format!("json!(js::truthy(&{}))", self.arg(args, 0)?)),
@@ -597,6 +597,11 @@ impl Emit<'_> {
                 }
                 Node::Block { children, .. } => out.push_str(&self.nodes(children, row)?),
                 Node::Section { .. } | Node::CaseMark(..) => {}
+                Node::Include(inc) if matches!(&inc.path, Expr::Str(v) if super::uilib::by_view(v).is_some()) => {
+                    let Expr::Str(v) = &inc.path else { unreachable!() };
+                    let (_, c) = super::uilib::by_view(v).unwrap();
+                    return unsupported(format!("<{}> ({}::{}) trên desktop: emitter desktop chưa có @include, và hàm render của {} chưa thống nhất chữ ký", c.name, c.library, c.path, c.rust));
+                }
                 _ => return unsupported("chỉ thị này (@include, @children, @useBlock…) chưa hỗ trợ trên desktop"),
             }
         }

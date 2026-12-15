@@ -35,6 +35,10 @@ pub enum Node {
     BlockOutlet(String),
     /// `@children`: chỗ component nhận nội dung con do nơi dùng truyền vào (tối đa một mỗi view).
     Children,
+    /// `@slot('tên')`: chỗ nhận slot có tên (`@children` = slot `default`). Dữ liệu ngầm `__SLOT_tên__`.
+    Slot(String),
+    /// nội dung của một slot có tên, do `#slot="tên"` trên con trực tiếp của thẻ component sinh ra (`@fill('tên')…@endfill`)
+    Fill { name: String, children: Vec<Node> },
     /// Dấu nội bộ của parser: thẻ kế tiếp mang `#case`/`#default` (`None`). Không bao giờ ra khỏi parser.
     CaseMark(Option<Expr>),
     /// `@block('tên') … @endblock` ở gốc của view có `@extends`: nội dung điền vào vùng của layout. Id hydrate bên trong có tiền tố `s<tên>-`.
@@ -174,5 +178,26 @@ impl Node {
             Node::Section { name, value, .. } if name.starts_with("meta:") => Some((name, value)),
             _ => None,
         }
+    }
+}
+
+impl Include {
+    /// Nội dung con tách theo slot: `(mặc định, [(tên, nội dung)])`. Nhiều con cùng `#slot` gộp theo thứ tự.
+    /// Slot mặc định chỉ có khoảng trắng (thẻ chỉ chứa các `#slot`) coi như không truyền.
+    pub fn slots(&self) -> (Vec<Node>, Vec<(String, Vec<Node>)>) {
+        let (mut default, mut named): (Vec<Node>, Vec<(String, Vec<Node>)>) = (Vec::new(), Vec::new());
+        for n in &self.children {
+            match n {
+                Node::Fill { name, children } => match named.iter_mut().find(|(k, _)| k == name) {
+                    Some((_, c)) => c.extend(children.iter().cloned()),
+                    None => named.push((name.clone(), children.clone())),
+                },
+                other => default.push(other.clone()),
+            }
+        }
+        if !named.is_empty() && default.iter().all(|n| matches!(n, Node::Text(t) if t.trim().is_empty())) {
+            default.clear();
+        }
+        (default, named)
     }
 }

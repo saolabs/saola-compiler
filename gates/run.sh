@@ -5,7 +5,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PARITY="$HERE/../../compiler/tests/Parity"
 cargo build -q --manifest-path "$HERE/../Cargo.toml" --bin rust-saoc || exit 1
-BIN="$HERE/../target/debug/rust-saoc"
+BIN="$HERE/../../.cargo-target/debug/rust-saoc"
 FAILED=0
 
 gate() { # gate <tên> <expected> [input]

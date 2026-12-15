@@ -33,6 +33,23 @@ fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Cặp `x.native.sao` thay `x.sao` khi build native (như `.native.ts`): view/component chỉ chạy được trên web
+/// (DOM, `contenteditable`, thư viện trình duyệt) có bản native cùng tên, cùng props; bản web bỏ qua `*.native.sao`.
+fn prefer_native(files: Vec<PathBuf>) -> Vec<PathBuf> {
+    let paired: std::collections::HashSet<PathBuf> =
+        files.iter().filter_map(|f| f.to_str()?.strip_suffix(".native.sao").map(|b| PathBuf::from(format!("{b}.sao")))).collect();
+    files.into_iter().filter(|f| !paired.contains(f)).collect()
+}
+
+/// Đường dẫn view (`modules/chat/index`) của một tệp, bỏ đuôi `.native` của tệp cặp.
+fn view_rel(views: &Path, f: &Path) -> PathBuf {
+    let rel = f.strip_prefix(views).unwrap_or(f).with_extension("");
+    match rel.to_str().and_then(|r| r.strip_suffix(".native")) {
+        Some(base) => PathBuf::from(base),
+        None => rel,
+    }
+}
+
 pub struct Options<'a> {
     pub views: &'a Path,
     pub out: &'a Path,
@@ -57,7 +74,8 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
     let layout_error = std::cell::RefCell::new(None);
     let load = |n: &str| -> Option<View> {
         let rel = n.trim_start_matches("layouts.").replace('.', "/");
-        let path = layouts_dir.join(format!("{rel}.sao"));
+        let native = layouts_dir.join(format!("{rel}.native.sao"));
+        let path = if native.is_file() { native } else { layouts_dir.join(format!("{rel}.sao")) };
         let result = (|| -> Result<View, String> {
             let text = std::fs::read_to_string(&path).map_err(io)?;
             let parts = SourceSplitter::default().split(&text).map_err(|e| e.to_string())?;
@@ -70,16 +88,27 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
     };
     let mut files = Vec::new();
     walk(o.views, "sao", &mut files).map_err(io)?;
+    let files = prefer_native(files);
     std::fs::create_dir_all(o.out).map_err(io)?;
     let mut report = Report::default();
     let mut keep: Vec<String> = Vec::new();
     // module TS/JS mà view nhập: dịch sang Swift (chỉ đích SwiftUI; Kotlin/desktop chưa có runtime JS)
     let _bridge = if o.compose_package.is_none() && o.desktop.is_none() { JsBridge::prepare(o, &files, &mut report, &mut keep)? } else { None };
     let mut compiled_views: Vec<String> = Vec::new();
+    // bảng `<symbol>` của dự án (sprite SVG nằm ở layout hay view nào đó): `<svg><use href="#id">` tra vào đây
+    if o.compose_package.is_none() && o.desktop.is_none() {
+        let mut layout_files = Vec::new();
+        let _ = walk(&layouts_dir, "sao", &mut layout_files);
+        // sprite cũng hay nằm trong tài liệu HTML chung của mọi trang (`resources/views/_system/*.html`)
+        let mut documents = Vec::new();
+        let _ = walk(Path::new("resources/views/_system"), "html", &mut documents);
+        let texts: Vec<String> = documents.iter().chain(files.iter()).chain(&layout_files).filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+        super::swift::set_icon_symbols(texts.iter().map(String::as_str));
+    }
     // khai báo prop của mọi view, để cha ép đối số về kiểu của con (view nào không đọc được thì bỏ qua: lỗi sẽ báo ở lượt biên dịch chính)
     if o.desktop.is_none() {
         for f in &files {
-            let rel = f.strip_prefix(o.views).unwrap_or(f).with_extension("");
+            let rel = view_rel(o.views, f);
             let name = view_struct_name(&rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "."));
             let registered = std::fs::read_to_string(f).ok().and_then(|t| SourceSplitter::default().split(&t).ok()).and_then(|parts| {
                 let (_, decls, _) = super::swift::native_parts(&parts).ok()?;
@@ -90,7 +119,7 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
         }
     }
     for f in files {
-        let rel = f.strip_prefix(o.views).unwrap_or(&f).with_extension("");
+        let rel = view_rel(o.views, &f);
         let rel_s = rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, ".");
         if rel_s == "layouts" || rel_s.starts_with("layouts.") {
             continue;
@@ -356,6 +385,21 @@ mod tests {
         let home = std::fs::read_to_string(out.join("Home.swift")).unwrap();
         assert!(home.contains("struct Home: View") && home.contains("Color.sao(18, 52, 86)") && home.contains("Text(\"xin chào\")"), "{home}");
         assert!(std::fs::read_to_string(out.join("ComponentsCard.swift")).unwrap().contains("<Children: View>"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn native_pair_replaces_web_only_view() {
+        let d = tmp("pair");
+        let views = d.join("views");
+        let out = d.join("gen");
+        std::fs::create_dir_all(views.join("components")).unwrap();
+        std::fs::write(views.join("components/editor.sao"), "<template>\n<canvas></canvas>\n</template>").unwrap();
+        std::fs::write(views.join("components/editor.native.sao"), "<template>\n<p>bản native</p>\n</template>").unwrap();
+        let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[], runtime: None, compose_package: None, desktop: None }).unwrap();
+        assert!(r.failed.is_empty(), "bản web bị bỏ qua khi có cặp native: {:?}", r.failed);
+        assert_eq!(r.written, vec!["ComponentsEditor.swift"]);
+        assert!(std::fs::read_to_string(out.join("ComponentsEditor.swift")).unwrap().contains("bản native"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

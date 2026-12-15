@@ -5,7 +5,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$HERE/../.."
-BIN="$HERE/../target/debug/rust-saoc"
+BIN="$HERE/../../.cargo-target/debug/rust-saoc"
 ok=0; bad=0; skip=0; real=0; tmp="$(mktemp)"
 check() { # $1 tệp, $2 = fixture|real
   local out rc

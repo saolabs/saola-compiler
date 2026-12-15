@@ -76,10 +76,10 @@ fn find_matching_close(text: &[u8], mut search: usize, open: &[u8], close: &[u8]
     let mut depth = 1;
     while search < text.len() && depth > 0 {
         let next_close = php::find(text, close, search)?;
-        match php::find(text, open, search) {
+        match find_nested_open(text, search, open) {
             Some(next_open) if next_open < next_close => {
                 depth += 1;
-                search = next_open + open.len();
+                search = next_open + open.len() - 1;
             }
             _ => {
                 depth -= 1;
@@ -88,6 +88,19 @@ fn find_matching_close(text: &[u8], mut search: usize, open: &[u8], close: &[u8]
                 }
                 search = next_close + close.len();
             }
+        }
+    }
+    None
+}
+
+/// Thẻ mở lồng bên trong: `<tag>` hoặc `<tag …>` (có thuộc tính, ví dụ `<template #slot="x">`), để `</tag>` của nó không bị tính là thẻ đóng ngoài cùng.
+fn find_nested_open(text: &[u8], mut from: usize, open: &[u8]) -> Option<usize> {
+    let head = &open[..open.len() - 1];
+    while let Some(at) = php::find(text, head, from) {
+        match text.get(at + head.len()) {
+            Some(b'>') => return Some(at),
+            Some(c) if c.is_ascii_whitespace() => return Some(at),
+            _ => from = at + 1,
         }
     }
     None

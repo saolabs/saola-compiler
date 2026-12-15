@@ -100,11 +100,15 @@ pub struct Look {
     pub styled: bool,
     pub grow: bool,
     pub marker: Option<String>,
+    /// `position: fixed`: đối số của `.saolaFixed(…)` (ra khỏi luồng, neo theo mép màn hình)
+    pub fixed: Option<String>,
+    /// `display: grid` với `grid-template-columns` biết được: các `GridItem` của `LazyVGrid`
+    pub grid: Option<Vec<String>>,
 }
 
 impl Look {
     pub fn block() -> Look {
-        Look { hidden: None, flow: Flow::Block, gap: 0.0, cross: Align::Stretch, justify: Justify::Start, text: vec![], boxed: vec![], outer: vec![], margin_top: 0.0, margin_bottom: 0.0, styled: false, grow: false, marker: None }
+        Look { hidden: None, flow: Flow::Block, gap: 0.0, cross: Align::Stretch, justify: Justify::Start, text: vec![], boxed: vec![], outer: vec![], margin_top: 0.0, margin_bottom: 0.0, styled: false, grow: false, marker: None, fixed: None, grid: None }
     }
 
     pub fn row() -> Look {
@@ -301,6 +305,16 @@ impl Styler {
         len_px(&raw, self.em(n))
     }
 
+    /// `display: contents` không điều kiện: phần tử không có hộp, con của nó xếp thẳng trong cha.
+    pub fn is_contents(&self, n: &StyleNode) -> bool {
+        self.word(n, "display").as_deref() == Some("contents")
+    }
+
+    /// `order` không điều kiện của con trong flex/grid (mặc định 0).
+    pub fn order(&self, n: &StyleNode) -> i64 {
+        self.word(n, "order").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0)
+    }
+
     fn word(&self, n: &StyleNode, prop: &str) -> Option<String> {
         let raw = n.comp.base(prop, Scheme::Light)?;
         n.comp.resolve_vars(&raw, Scheme::Light).map(|v| kw(&v))
@@ -349,7 +363,51 @@ impl Styler {
                 }
             }
         }
+        // `transform` đẩy hẳn ra ngoài màn hình (menu trượt, sheet) = đang ẩn; `none` hay giá trị khác = đang hiện
+        let mut off: Option<String> = None;
+        for (conds, raw) in n.comp.layers("transform", Scheme::Light) {
+            let hides = n.comp.resolve_vars(&raw, Scheme::Light).is_some_and(|v| offscreen(&v));
+            off = fold_hidden(off, &conds, hides);
+        }
+        hidden = match (hidden, off.filter(|h| h != "false")) {
+            (h, None) => h,
+            (None, o) => o,
+            (Some(h), Some(o)) if h == "true" || o == "true" => Some("true".into()),
+            (Some(h), Some(o)) => Some(format!("({h} || {o})")),
+        };
         (hidden.filter(|h| h != "false"), shown)
+    }
+
+    /// `stroke-width` của icon (đơn vị viewBox).
+    pub fn stroke_width(&self, n: &StyleNode) -> Option<f64> {
+        self.px(n, "stroke-width")
+    }
+
+    /// `position: fixed` → `.saolaFixed(…)`: bên nào có `top/right/bottom/left` thì neo bên đó, có cả hai bên thì giãn.
+    fn fixed(&self, n: &StyleNode) -> Option<String> {
+        if super::swift::kt() || self.word(n, "position").as_deref() != Some("fixed") {
+            return None;
+        }
+        let side = |p: &str| -> Option<f64> {
+            let raw = n.comp.base(p, Scheme::Light)?;
+            let raw = n.comp.resolve_vars(&raw, Scheme::Light)?;
+            if raw.trim() == "auto" {
+                return None;
+            }
+            Some(len_px(&raw, self.em(n)).unwrap_or_else(|| first_px(&raw)))
+        };
+        let (t, r, b, l) = (side("top"), side("right"), side("bottom"), side("left"));
+        let h = match (l, r) {
+            (Some(_), Some(_)) => ".leading", (None, Some(_)) => ".trailing", _ => ".leading",
+        };
+        let v = match (t, b) {
+            (None, Some(_)) => ".bottom", _ => ".top",
+        };
+        Some(format!(
+            "alignment: Alignment(horizontal: {}, vertical: {}), top: {}, leading: {}, bottom: {}, trailing: {}, fillWidth: {}, fillHeight: {}",
+            h, v, num(t.unwrap_or(0.0)), num(l.unwrap_or(0.0)), num(b.unwrap_or(0.0)), num(r.unwrap_or(0.0)),
+            l.is_some() && r.is_some(), t.is_some() && b.is_some()
+        ))
     }
 
     pub fn look(&self, n: &StyleNode, parent: Parent, prev_margin_bottom: Option<f64>, tag: &str) -> Look {
@@ -361,11 +419,19 @@ impl Styler {
                 _ => Flow::Row,
             }
         } else {
-            if display.contains("grid") {
-                self.warns.add("CSS: display:grid chưa hỗ trợ, dùng khối xếp dọc");
-            }
             Flow::Block
         };
+        let col_gap = self.px(n, "column-gap").unwrap_or(0.0);
+        let grid = if display.contains("grid") && flow == Flow::Block {
+            let cols = if super::swift::kt() { None } else { self.word(n, "grid-template-columns").and_then(|raw| grid_columns(&raw, col_gap)) };
+            if cols.is_none() {
+                self.warns.add("CSS: display:grid cần grid-template-columns dạng repeat(N, …) hoặc danh sách cột, nếu không dùng khối xếp dọc");
+            }
+            cols
+        } else {
+            None
+        };
+        let flow = if grid.is_some() { Flow::Col } else { flow };
         let gap_prop = if flow == Flow::Row { "column-gap" } else { "row-gap" };
         let gap = if flow == Flow::Block { 0.0 } else { self.px(n, gap_prop).unwrap_or(0.0) };
         let cross = match self.word(n, "align-items").as_deref() {
@@ -437,6 +503,11 @@ impl Styler {
         let (h, h_full) = dim("height", extra_h);
         let (min_h, _) = dim("min-height", extra_h);
         let (max_h, _) = dim("max-height", extra_h);
+        // CSS: kích thước dùng = max(min, min(width, max)) — `min-*` luôn thắng `width`/`max-*` (vd width 32 + min-width 48 = 48)
+        let used = |v: Option<f64>, lo: Option<f64>, hi: Option<f64>| v.map(|v| lo.map_or(hi.map_or(v, |m| v.min(m)), |l| hi.map_or(v, |m| v.min(m)).max(l)));
+        let (w, h) = (used(w, min_w, max_w), used(h, min_h, max_h));
+        let max_w = max_w.map(|m| min_w.map_or(m, |l| m.max(l)));
+        let max_h = max_h.map(|m| min_h.map_or(m, |l| m.max(l)));
         let block_level = !matches!(display.as_str(), "inline" | "inline-block" | "inline-flex");
         let fill_x = w_full || max_w_full && w.is_none() || (parent.stretch && block_level && w.is_none() && !(parent.flow == Flow::Row)) || (grow && parent.flow == Flow::Row);
         let fill_y = h_full || (grow && parent.flow == Flow::Col);
@@ -489,6 +560,11 @@ impl Styler {
                 boxed.push(".weight(1f)".into());
             }
         } else {
+        // hộp CSS bề ngang cố định, `overflow: visible`: hàng con tràn ra ngoài thay vì bị ép (SwiftUI sẽ gãy "VI" thành từng chữ)
+        let clips = ["overflow", "overflow-x"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("hidden" | "clip" | "auto" | "scroll")));
+        if w.is_some() && flow == Flow::Row && !clips {
+            boxed.insert(0, ".fixedSize(horizontal: true, vertical: false)".into());
+        }
         let mut frame: Vec<String> = Vec::new();
         match (w, max_w) {
             (Some(w), _) => {
@@ -525,6 +601,11 @@ impl Styler {
         if !frame.is_empty() {
             frame.push(format!("alignment: {align}"));
             boxed.push(format!(".frame({})", frame.join(", ")));
+            // CSS `max-height` chỉ là trần: hộp cao theo nội dung (kể cả `overflow: auto`, chỉ cuộn khi vượt trần).
+            // `.frame(maxHeight:)` của SwiftUI lại giãn hết chỗ được cho, nên giữ chiều cao tự nhiên kẹp trong [min, max]
+            if max_h.is_some() && h.is_none() && !fill_y {
+                boxed.push(".fixedSize(horizontal: false, vertical: true)".into());
+            }
         }
         }
 
@@ -582,7 +663,8 @@ impl Styler {
         }
 
         let marker = self.marker(n);
-        Look { hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker }
+        let fixed = self.fixed(n);
+        Look { hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker, fixed, grid }
     }
 
     fn marker(&self, n: &StyleNode) -> Option<String> {
@@ -775,7 +857,7 @@ impl Styler {
             let size = self.font_size_in(&n.comp, Scheme::Light);
             let conv = |raw: &str, _: Scheme| {
                 Some(
-                    match kw(raw).as_str() {
+                    match weight_kw(raw).as_str() {
                         "normal" | "400" => "FontWeight.Normal",
                         "bold" | "bolder" | "700" => "FontWeight.Bold",
                         "lighter" | "300" => "FontWeight.Light",
@@ -863,7 +945,7 @@ impl Styler {
             let weight = {
                 let conv = |raw: &str, _: Scheme| {
                     Some(
-                        match kw(raw).as_str() {
+                        match weight_kw(raw).as_str() {
                             "normal" | "400" => ".regular",
                             "bold" | "bolder" | "700" => ".bold",
                             "lighter" | "300" => ".light",
@@ -953,6 +1035,10 @@ impl Styler {
         }
         if own("white-space") && matches!(self.word(n, "white-space").as_deref(), Some("nowrap") | Some("pre")) {
             out.push(".lineLimit(1)".into());
+            // CSS chỉ cắt chữ khi có `text-overflow: ellipsis`; không có thì hộp giãn theo chữ, không bao giờ thành "Ch…"
+            if self.word(n, "text-overflow").as_deref() != Some("ellipsis") {
+                out.push(".fixedSize(horizontal: true, vertical: false)".into());
+            }
         }
     }
 
@@ -963,7 +1049,7 @@ impl Styler {
             "text-align", "text-transform", "text-decoration-line", "white-space", "list-style-type", "background-color", "background-image", "box-shadow", "content", "text-overflow",
             "overflow-wrap", "word-break", "color-scheme", "align-self", "accent-color", "outline", "outline-offset", "outline-width", "outline-style", "outline-color", "cursor", "transition",
             "user-select", "pointer-events", "-webkit-tap-highlight-color", "-webkit-font-smoothing", "appearance", "-webkit-appearance", "resize", "text-rendering", "vertical-align", "will-change",
-            "-webkit-text-size-adjust", "text-size-adjust", "scroll-behavior", "tab-size", "caret-color", "touch-action", "isolation", "transition-property", "transition-duration", "transition-timing-function",
+            "-webkit-text-size-adjust", "text-size-adjust", "scroll-behavior", "tab-size", "caret-color", "touch-action", "isolation", "transform", "grid-template-columns", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "fill", "top", "right", "bottom", "left", "inset", "z-index", "transition-property", "transition-duration", "transition-timing-function",
         ];
         for p in props {
             let name = p.as_str();
@@ -973,6 +1059,92 @@ impl Styler {
             self.warns.add(format!("CSS: thuộc tính `{name}` chưa hỗ trợ trên native: bỏ"));
         }
     }
+}
+
+/// `grid-template-columns` → các `GridItem` (`1fr`/`minmax(0, 1fr)`/`auto` co giãn, `Npx` cố định); `None` nếu không đọc được.
+fn grid_columns(raw: &str, gap: f64) -> Option<Vec<String>> {
+    let item = |tok: &str| -> Option<String> {
+        let t = tok.trim();
+        if let Some(px) = t.strip_suffix("px").and_then(|v| v.parse::<f64>().ok()) {
+            return Some(format!("GridItem(.fixed({}), spacing: {})", num(px), num(gap)));
+        }
+        let flexible = t.ends_with("fr") || t == "auto" || t.starts_with("minmax(") || t == "1fr";
+        flexible.then(|| format!("GridItem(.flexible(), spacing: {})", num(gap)))
+    };
+    let mut out = Vec::new();
+    for tok in split_ws(raw) {
+        if let Some(inner) = tok.strip_prefix("repeat(").and_then(|t| t.strip_suffix(')')) {
+            let (count, each) = inner.split_once(',')?;
+            let one = item(each)?;
+            let count: usize = count.trim().parse().ok().filter(|c| (1..=12).contains(c))?;
+            out.extend(std::iter::repeat_n(one, count));
+        } else {
+            out.push(item(&tok)?);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Gộp một lớp cascade (điều kiện, có ẩn không) vào biểu thức ẩn đang có: lớp sau thắng lớp trước.
+fn fold_hidden(hidden: Option<String>, conds: &[String], hides: bool) -> Option<String> {
+    if conds.is_empty() {
+        return hides.then(|| "true".to_string());
+    }
+    let c = conds.join(" && ");
+    Some(match (hides, hidden) {
+        (true, Some(h)) if h == "true" => "true".into(),
+        (true, Some(h)) => format!("({c} || {h})"),
+        (true, None) => c,
+        (false, Some(h)) if h == "true" => format!("(!({c}))"),
+        (false, Some(h)) => format!("(!({c}) && {h})"),
+        (false, None) => "false".into(),
+    })
+}
+
+/// Dịch chuyển ≥ 100% (hoặc ≥ 100vh) theo một trục: phần tử nằm ngoài màn hình.
+fn offscreen(v: &str) -> bool {
+    let v = v.trim().to_ascii_lowercase();
+    if !v.contains("translate") {
+        return false;
+    }
+    let b: Vec<char> = v.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let s = i;
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == '.') {
+                i += 1;
+            }
+            let n: f64 = b[s..i].iter().collect::<String>().parse().unwrap_or(0.0);
+            let unit: String = b[i..].iter().take_while(|c| c.is_ascii_alphabetic() || **c == '%').collect();
+            if n >= 100.0 && matches!(unit.as_str(), "%" | "vh" | "dvh" | "svh" | "lvh" | "vw" | "dvw") {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Số px đầu tiên trong một biểu thức (`max(10px, env(…))` → 10).
+fn first_px(raw: &str) -> f64 {
+    let b: Vec<char> = raw.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            let s = i;
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == '.') {
+                i += 1;
+            }
+            if b[i..].iter().take(2).collect::<String>() == "px" || b.get(i).is_none() {
+                return b[s..i].iter().collect::<String>().parse().unwrap_or(0.0);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    0.0
 }
 
 fn split_commas(s: &str) -> Vec<String> {
@@ -1019,4 +1191,13 @@ fn split_ws(s: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// `font-weight` dạng số bất kỳ (`550`, `650` của font biến thiên) làm tròn về bậc trăm gần nhất mà native có.
+fn weight_kw(raw: &str) -> String {
+    let k = kw(raw);
+    match k.parse::<f64>() {
+        Ok(n) => (((n / 100.0).round().clamp(1.0, 9.0)) as i64 * 100).to_string(),
+        Err(_) => k,
+    }
 }

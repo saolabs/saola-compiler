@@ -5,7 +5,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$HERE/../.."
-BIN="$HERE/../target/debug/rust-saoc"
+BIN="$HERE/../../.cargo-target/debug/rust-saoc"
 # mỗi họ khối: <tên> <directive cho oracle_blocks.php> <biến môi trường oracle> <trần từ chối>
 check() {
   local name="$1" dir="$2" envvar="$3" ceiling="$4" oracle="${!3:-}"

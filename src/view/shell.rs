@@ -777,8 +777,20 @@ pub fn compose(names: &FileNames, decls: &[Decl], meta: &ViewMeta, script: &Scri
     out = out.replace("[USER_DEFINED_PROPERTIES_PLACEHOLDER]", &script.user_defined).replace("[VIEW_SETUP_CONFIG_PLACEHOLDER]", &setup);
     out = if ts { out.replace("[TYPE_IMPORTS]", "import type { ViewConfigThis } from '@saolabs/client';") } else { out.replace("[TYPE_IMPORTS]\n", "").replace("[TYPE_IMPORTS]", "") };
     out = if script.imports.trim().is_empty() { out.replace("[COMPONENT_IMPORTS]\n", "").replace("[COMPONENT_IMPORTS]", "") } else { out.replace("[COMPONENT_IMPORTS]", &script.imports) };
-    out = if script.body.trim().is_empty() { out.replace("[COMPONENT_SCRIPT_CONTENTS]\n", "").replace("[COMPONENT_SCRIPT_CONTENTS]", "") } else { out.replace("[COMPONENT_SCRIPT_CONTENTS]", &script.body) };
+    out = if script.body.trim().is_empty() { out.replace("[COMPONENT_SCRIPT_CONTENTS]\n", "").replace("[COMPONENT_SCRIPT_CONTENTS]", "") } else { out.replace("[COMPONENT_SCRIPT_CONTENTS]", &with_emit(&script.body)) };
     type_markers(&out, ts)
+}
+
+/// `emit('ev', …)` trần trong script = `$view.emit(…)` (kênh con→cha), như trong template. Chỉ thêm khi script gọi nó
+/// mà không tự khai báo, để đầu ra của view khác không đổi.
+fn with_emit(body: &str) -> String {
+    let calls = body.match_indices("emit(").any(|(i, _)| !body[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$' || c == '.'));
+    let declared = ["function emit", "const emit", "let emit", "var emit"].iter().any(|d| body.contains(d));
+    if !calls || declared {
+        return body.to_string();
+    }
+    let indent: String = body.lines().find(|l| !l.trim().is_empty()).map(|l| l.chars().take_while(|c| c.is_whitespace()).collect()).unwrap_or_default();
+    format!("{indent}const emit = (event:[TYPE:string], ...args:[TYPE:any[]]) => $view.emit(event, ...args);\n{body}")
 }
 
 /// `indentNonEmpty`: thêm `prefix` vào dòng không rỗng.
@@ -850,5 +862,16 @@ mod format_tests {
         assert!(!TEMPLATE_DESCRIPTOR.contains("@saolabs/client"));
         assert!(TEMPLATE_DESCRIPTOR.contains("export default {"));
         assert!(TEMPLATE.contains("extends ViewController")); // dạng cũ không đổi
+    }
+
+    #[test]
+    fn emit_tran_trong_script_tro_ve_view() {
+        let body = "        function send() {\n            emit('send', 1);\n        }";
+        let out = with_emit(body);
+        assert!(out.starts_with("        const emit = (event:[TYPE:string], ...args:[TYPE:any[]]) => $view.emit(event, ...args);\n"), "{out}");
+        // không gọi, gọi qua đối tượng, hay tự khai báo: giữ nguyên
+        for same in ["        x();", "        $view.emit('a');", "        bus.emit('a');", "        function emit(a) {}\n        emit(1);"] {
+            assert_eq!(with_emit(same), same);
+        }
     }
 }

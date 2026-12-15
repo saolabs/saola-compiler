@@ -7,7 +7,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$HERE/../.."
-BIN="$HERE/../target/debug/rust-saoc"
+BIN="$HERE/../../.cargo-target/debug/rust-saoc"
 vr_ok=0; vr_skip=0; vr_bad=0
 for f in "$HERE"/fixtures/view/*.sao "$HERE"/fixtures/view-extends/*.sao "$ROOT"/compiler/examples/src/*.sao; do
   out="$("$BIN" view-render "$f" --legacy-access-params)"; rc=$?

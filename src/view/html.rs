@@ -29,7 +29,8 @@ fn nodes(out: &mut String, ns: &[Node], branch: usize) {
             Node::Foreach(f) => nodes(out, &f.children, branch),
             Node::Include(_) => out.push_str("<!--include-->"),
             Node::BlockOutlet(_) => out.push_str("<!--outlet-->"),
-            Node::Children => out.push_str("<!--children-->"),
+            Node::Children | Node::Slot(_) => out.push_str("<!--children-->"),
+            Node::Fill { .. } => {}
             Node::CaseMark(_) => {}
             Node::Block { children, .. } | Node::LongSection { children, .. } => nodes(out, children, branch),
             Node::Section { .. } => {}

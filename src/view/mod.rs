@@ -17,6 +17,12 @@ mod emit_jinja;
 mod handler;
 mod html;
 mod imports;
+pub mod uilib;
+
+/// Số nguyên in không có phần thập phân (`18` thay vì `18.0`) cho literal sinh từ giá trị tĩnh.
+pub(crate) fn uilib_num(n: f64) -> String {
+    if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") }
+}
 mod memo;
 mod jinja;
 pub mod layout;
@@ -268,6 +274,19 @@ fn prerender_function(has_prerender: bool) -> String {
 /// Bỏ các dòng chỉ có `@await` (cờ, không sinh nút nào) và trả cờ. `@await` trong chú thích hay giữa dòng không bị đụng.
 const CHILDREN_VAR: &str = "__ONE_CHILDREN_CONTENT__";
 
+/// Tên các `@slot('tên')`/`@hasSlot('tên')` của view (trừ `default`), theo thứ tự gặp: mỗi tên là một dữ liệu ngầm `__SLOT_tên__`.
+fn slot_names(template: &str) -> Vec<String> {
+    let re = crate::rx!(r#"(?-u)@(?:slot|hasSlot)\s*\(\s*(?:'(\w+)'|"(\w+)")\s*\)"#);
+    let mut out: Vec<String> = Vec::new();
+    for c in re.captures_iter(template.as_bytes()) {
+        let n = String::from_utf8_lossy(c.get(1).or_else(|| c.get(2)).unwrap().as_bytes()).into_owned();
+        if n != "default" && !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
 fn contains_children(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
         Node::Children => true,
@@ -293,10 +312,11 @@ fn strip_await(blade: &str) -> (String, bool) {
 }
 
 /// `@cache(...)` do bộ tách đặt ở đầu blade: bóc ra làm cấu hình (PHP `parseCache`: chỉ nhận `true`, `false`, `{ ttl: <số> }`).
-/// `@viewtype('page')` / `@viewType page`: chỉ là gợi ý cho người và agent (loại view do cách dùng quyết định:
+/// `@viewtype('page')` / `@viewtype 'page'` / `@viewtype PAGE`: chỉ là gợi ý cho người và agent (loại view do cách dùng quyết định:
 /// được `@extends` là layout, handler gọi thẳng là page, `@include`/thẻ là component, mặc định component), nên chỉ kiểm giá trị rồi bỏ dòng.
 fn strip_viewtype(blade: &str) -> Result<String, ViewError> {
     const KINDS: [&str; 5] = ["page", "layout", "component", "view", "template"];
+    const CONST_KINDS: [&str; 5] = ["PAGE", "LAYOUT", "COMPONENT", "VIEW", "TEMPLATE"];
     let mut kept = Vec::new();
     for l in blade.split('\n') {
         let t = l.trim();
@@ -307,9 +327,19 @@ fn strip_viewtype(blade: &str) -> Result<String, ViewError> {
             continue;
         }
         let rest = t[9..].trim(); // an toàn: 9 byte đầu là ASCII "@viewtype"
-        let v = rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or(rest).trim().trim_matches(|c| c == '\'' || c == '"').to_ascii_lowercase();
-        if !KINDS.contains(&v.as_str()) {
-            return Err(ViewError::Structure(format!("@viewtype chỉ nhận page, layout hoặc component (hướng dẫn, không đổi hành vi), nhận được: {rest}")));
+        let inner = rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or(rest).trim();
+        let is_quoted = (inner.starts_with('\'') && inner.ends_with('\'') && inner.len() >= 2)
+            || (inner.starts_with('"') && inner.ends_with('"') && inner.len() >= 2);
+        let ok = if is_quoted {
+            let v = inner[1..inner.len() - 1].trim().to_ascii_lowercase();
+            KINDS.contains(&v.as_str())
+        } else {
+            CONST_KINDS.contains(&inner)
+        };
+        if !ok {
+            return Err(ViewError::Structure(format!(
+                "@viewtype chỉ nhận chuỗi ('page', 'layout', 'component') hoặc hằng in hoa (PAGE, LAYOUT, COMPONENT), nhận được: {rest}"
+            )));
         }
     }
     Ok(kept.join("\n"))
@@ -359,8 +389,9 @@ pub fn compile_file(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, leg
         Ok(crate::expr::print_with_json_keys(&quote_object_keys(crate::expr::lower(&e, &cx))))
     };
     let mut decls = shell::parse_decls(&parts.declarations, &lower_src)?;
-    if c.has_children {
-        let child = VarDecl { name: CHILDREN_VAR.into(), ty: None, default: Some("''".into()) };
+    let implicit = c.has_children.then(|| CHILDREN_VAR.to_string()).into_iter().chain(c.slots.iter().map(|s| parser::slot_var(s)));
+    for name in implicit {
+        let child = VarDecl { name, ty: None, default: Some("''".into()) };
         match decls.iter_mut().rev().find_map(|d| if let Decl::Data(v) = d { Some(v) } else { None }) {
             Some(group) => group.push(child),
             None => decls.push(Decl::Data(vec![child])),
@@ -382,6 +413,8 @@ struct Compiled {
     meta: ViewMeta,
     /// view có `@children`: PHP khai thêm biến dữ liệu ngầm `__ONE_CHILDREN_CONTENT__` (kiểu any, mặc định `''`)
     has_children: bool,
+    /// `@slot('tên')`/`@hasSlot('tên')`: mỗi tên một dữ liệu ngầm `__SLOT_tên__` (mặc định `''`)
+    slots: Vec<String>,
 }
 
 /// `<link rel="stylesheet" href="…">` tĩnh nằm trong `<template>` (kể cả trong `@if`) là tài nguyên của view: đưa lên cấu hình `styles`/`resources`
@@ -485,12 +518,22 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
         return Err(ViewError::Unsupported("<link rel=stylesheet>/<style>/<script> nằm trong <template> (PHP gom vào cấu hình)".into()));
     }
     let mut table = build_table(parts)?;
+    // Setup functions close over the view constructor, including calls in bound component props.
+    for name in &script_data.setup_functions {
+        if table.get(name).is_none() {
+            table.add(name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Func, "<script setup>"));
+        }
+    }
     let (blade, cache) = strip_cache(&strip_viewtype(&parts.blade)?)?;
     let (blade, has_await) = strip_await(&blade);
     let mut view = parse_view(&blade)?;
-    let has_children = contains_children(&view.children);
+    let has_children = contains_children(&view.children) || blade.contains("@hasSlot('default')") || blade.contains("@slot('default')");
     if has_children {
         table.add(CHILDREN_VAR, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Var, "@children"));
+    }
+    let slots = slot_names(&blade);
+    for s in &slots {
+        table.add(&parser::slot_var(s), crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Var, "@slot"));
     }
     if let Whitespace::Html(facts) = &ws {
         condense(&mut view, facts);
@@ -552,7 +595,7 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
         cache,
         sections,
     };
-    Ok(Compiled { table, render, script: script_data, meta, has_children })
+    Ok(Compiled { table, render, script: script_data, meta, has_children, slots })
 }
 
 /// Tên khai báo bởi `@computed(tên[: kiểu] = biểu_thức)`. Phần biểu thức (giá trị được bộ nhớ đệm trong runtime) không đi vào `render()`.
@@ -804,6 +847,62 @@ mod tests {
     }
 
     #[test]
+    fn named_slots_fill_and_render_on_web() {
+        // nơi dùng: `#slot` trên phần tử HTML và trên `<template>`, cùng nội dung mặc định
+        let page = "@use('cards.card' as Card)\n<template>\n<Card>\n<h2 #slot=\"header\">Tiêu đề</h2>\nThân\n<template #slot=\"footer\"><a>1</a><a>2</a></template>\n</Card>\n</template>";
+        let js = compile(page).unwrap();
+        assert!(js.contains("__ONE_CHILDREN_CONTENT__: (parentElement) => [") && js.contains("__SLOT_header__: (parentElement) => [") && js.contains("__SLOT_footer__: (parentElement) => ["), "{js}");
+        let ssr = compile_ssr(&SourceSplitter::default().split(page).unwrap(), Whitespace::Php).unwrap();
+        assert!(ssr.contains("__SLOT_header__=") && ssr.contains("__SLOT_footer__=") && ssr.contains("__ONE_CHILDREN_CONTENT__="), "{ssr}");
+        // component: `@slot` + `@hasSlot`
+        let card = "<template>\n<div>@if(@hasSlot('header'))<header>@slot('header')</header>@endif<main>@children</main><footer>@slot(\"footer\")</footer></div>\n</template>";
+        let js = compile(card).unwrap();
+        assert!(js.contains("if (__SLOT_header__)") && js.contains("this.__children(__SLOT_header__, parentElement)") && js.contains("this.__children(__SLOT_footer__, parentElement)"), "{js}");
+        let ssr = compile_ssr(&SourceSplitter::default().split(card).unwrap(), Whitespace::Php).unwrap();
+        assert!(ssr.contains("{% if truthy(__SLOT_header__) %}") && ssr.contains("{{ __SLOT_footer__ | default('') | safe }}"), "{ssr}");
+        // `#slot` ngoài thẻ component là lỗi, không lặng lẽ bỏ
+        assert!(compile("<template>\n<div><p #slot=\"x\">a</p></div>\n</template>").is_err());
+    }
+
+    #[test]
+    fn library_component_content_has_no_trailing_break() {
+        // `<Em>nghiêng</Em>.`: dòng mới do tiền xử lý chèn trước `@endImportInclude` không được thành dấu cách trong <em>
+        crate::view::uilib::test_library();
+        let page = "@use saolaui::Em\n<template>\n<p>và <Em>nghiêng</Em>.</p>\n</template>";
+        let js = compile(page).unwrap();
+        assert!(js.contains("this.text('nghiêng')\n") && !js.contains("this.text('nghiêng'),"), "{js}");
+        let ssr = compile_ssr(&SourceSplitter::default().split(page).unwrap(), Whitespace::Php).unwrap();
+        assert!(ssr.contains("%}nghiêng{% endset %}"), "{ssr}");
+        // view của thư viện: không thêm dòng mới sau phần tử gốc; view dự án vẫn như PHP
+        let em = "<template><em class=\"sui-em\">@children</em></template>";
+        let split = |t: &str| SourceSplitter::default().split(t).unwrap();
+        crate::view::uilib::mark_source(None, Some("saolaui.foundation.em"));
+        let lib_ssr = compile_ssr(&split(em), Whitespace::Php).unwrap();
+        crate::view::uilib::mark_source(None, Some("web.modules.home"));
+        let app_ssr = compile_ssr(&split(em), Whitespace::Php).unwrap();
+        assert!(lib_ssr.contains("</em><!--") && app_ssr.contains("</em>\n<!--"), "{lib_ssr}\n{app_ssr}");
+    }
+
+    #[test]
+    fn ssr_closes_self_closing_non_void_elements() {
+        // `<path/>` không có `</path>` thì trình duyệt lồng path sau vào path trước, SVG chỉ vẽ nét đầu
+        let view = "<template>\n<svg viewBox=\"0 0 24 24\">@foreach(ds as d)<path :d=\"d\" />@endforeach<circle r=\"1\"/><br/></svg>\n</template>";
+        let ssr = compile_ssr(&SourceSplitter::default().split(view).unwrap(), Whitespace::Php).unwrap();
+        assert!(ssr.contains("{% endif %}></path>") && ssr.contains("></circle>") && !ssr.contains("</br>"), "{ssr}");
+    }
+
+    #[test]
+    fn setup_function_in_component_binding_is_not_a_global_helper() {
+        let out = compile(r#"<script setup lang="ts">
+function aiClient(): unknown { return null; }
+</script>
+<template>
+@include('components.panel', {client: aiClient()})
+</template>"#).unwrap();
+        assert!(out.contains("aiClient()") && !out.contains("Helper.aiClient"), "{out}");
+    }
+
+    #[test]
     fn foreach_item_first_syntax_equals_legacy_as() {
         let new = compile("@states({ a: [] })\n<template>\n@foreach(i in a)\n<p>{{ i }}</p>\n@endforeach\n@foreach(j of a)\n<p>{{ j }}</p>\n@endforeach\n</template>").unwrap();
         let old = compile("@states({ a: [] })\n<template>\n@foreach(a as i)\n<p>{{ i }}</p>\n@endforeach\n@foreach(a as j)\n<p>{{ j }}</p>\n@endforeach\n</template>").unwrap();
@@ -949,7 +1048,9 @@ mod cache_tests {
 
     #[test]
     fn cache_values_follow_php() {
-        assert_eq!(super::strip_viewtype("@viewtype('page')\n@viewType component\n<p/>").unwrap(), "<p/>");
+        assert_eq!(super::strip_viewtype("@viewtype('page')\n@viewtype \"layout\"\n@viewType COMPONENT\n<p/>").unwrap(), "<p/>");
+        assert!(super::strip_viewtype("@viewtype page\n<p/>").is_err());
+        assert!(super::strip_viewtype("@viewtype(page)\n<p/>").is_err());
         assert!(super::strip_viewtype("@viewtype(banana)\n<p/>").is_err());
         assert_eq!(super::strip_viewtype("Đây là chữ\n<p/>").unwrap(), "Đây là chữ\n<p/>");
         assert_eq!(super::strip_viewtype("@viewtypes\n<p/>").unwrap(), "@viewtypes\n<p/>");

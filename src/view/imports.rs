@@ -2,6 +2,9 @@
 //! và `<tên …>nội dung</tên>` thành `@importInclude(đường_dẫn, {…})` … `@endImportInclude`.
 //! Port của `Template/ImportParser`, `Template/ImportTagResolver`, `Preprocessor/ImportAliases` (PHP); chạy ở mức văn bản trước bộ phân tích view.
 
+use std::sync::Arc;
+
+use super::uilib::{self, Component, PropTy};
 use super::ViewError;
 use crate::support::{extract_parens_at, split_top_level_loose};
 
@@ -28,8 +31,9 @@ pub fn js_import_decl(d: &str) -> Option<(String, bool)> {
 }
 
 /// Bảng thẻ → biểu thức đường dẫn (nguyên văn), theo thứ tự khai báo; khai báo sau đè khai báo trước.
+/// Phần thứ hai: thẻ đến từ thư viện component (`@use saolaui::…`), để kiểm prop theo spec.
 #[derive(Default, Clone, Debug)]
-pub struct Imports(pub Vec<(String, String)>);
+pub struct Imports(pub Vec<(String, String)>, pub Vec<(String, Arc<Component>)>);
 
 impl Imports {
     fn set(&mut self, tag: String, path: String) {
@@ -61,6 +65,9 @@ impl Imports {
     fn parse(&mut self, inner: &str) -> R<()> {
         // import JS/TS (`… from 'x'`) không phải khai báo thẻ: `with_imports` đã tách trước khi tới đây
         debug_assert!(js_import(inner).is_none());
+        if is_library_use(inner) {
+            return self.parse_library(inner);
+        }
         if (inner.starts_with('{') && inner.ends_with('}')) || (inner.starts_with('[') && inner.ends_with(']')) {
             for entry in split_top_level_loose(&inner[1..inner.len() - 1], ",") {
                 let entry = entry.trim();
@@ -90,8 +97,86 @@ impl Imports {
         Ok(())
     }
 
+    /// `lib::a::b::Tên [as X]`, `lib::a::{A, B} [as {X, Y}]`, `lib::a::{A as X, B}` (kế hoạch saola-ui §3).
+    fn parse_library(&mut self, inner: &str) -> R<()> {
+        let bad = |m: String| Err(ViewError::Structure(format!("@use {inner}: {m}")));
+        let inner = inner.trim();
+        // `as …` cuối cùng nằm ngoài ngoặc nhọn
+        let (path_part, alias) = match top_level_as(inner) {
+            Some(at) => (inner[..at].trim(), Some(inner[at + 4..].trim())),
+            None => (inner, None),
+        };
+        let (prefix, items, braced): (&str, Vec<&str>, bool) = if let Some(open) = path_part.find('{') {
+            if !path_part.ends_with('}') {
+                return bad("thiếu `}`".into());
+            }
+            let Some(prefix) = path_part[..open].trim_end().strip_suffix("::") else { return bad("`{…}` phải đứng sau `::`".into()) };
+            (prefix, path_part[open + 1..path_part.len() - 1].split(',').map(str::trim).filter(|x| !x.is_empty()).collect(), true)
+        } else {
+            match path_part.rsplit_once("::") {
+                Some((prefix, name)) => (prefix, vec![name.trim()], false),
+                None => return bad("thiếu `::`".into()),
+            }
+        };
+        if items.is_empty() {
+            return bad("`{}` rỗng".into());
+        }
+        let segs: Vec<&str> = prefix.split("::").map(str::trim).collect();
+        if segs.iter().any(|x| !is_ident(x)) {
+            return bad(format!("`{prefix}` không phải đường thư viện (định danh nối bằng `::`)"));
+        }
+        let (lib, group) = (segs[0], segs[1..].join("::"));
+        // tên gốc và tên dùng trong template
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for it in &items {
+            match it.split_once(" as ") {
+                Some((n, a)) => pairs.push((n.trim().into(), a.trim().into())),
+                None => pairs.push((it.to_string(), it.to_string())),
+            }
+        }
+        let inner_as = items.iter().any(|x| x.contains(" as "));
+        if let Some(a) = alias {
+            if inner_as {
+                return bad("đã có `as` trong `{…}` thì không thêm `as` phía sau".into());
+            }
+            let names: Vec<&str> = match a.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
+                Some(list) => list.split(',').map(str::trim).filter(|x| !x.is_empty()).collect(),
+                None if !braced || pairs.len() == 1 => vec![a],
+                None => return bad("nhiều component thì đổi tên bằng `as {…}`".into()),
+            };
+            if names.len() != pairs.len() {
+                return bad(format!("{} component nhưng {} tên sau `as`", pairs.len(), names.len()));
+            }
+            for (p, n) in pairs.iter_mut().zip(names) {
+                p.1 = n.to_string();
+            }
+        }
+        for (name, tag) in pairs {
+            if !is_ident(&name) || !is_ident(&tag) {
+                return bad(format!("`{name}`/`{tag}` không phải tên hợp lệ"));
+            }
+            if !tag.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return bad(format!("tên thẻ `{tag}` phải viết PascalCase để khác thẻ HTML"));
+            }
+            if self.0.iter().any(|(t, _)| *t == tag) {
+                return bad(format!("tên `{tag}` đã dùng cho một @use khác trong view"));
+            }
+            let path = if group.is_empty() { name.clone() } else { format!("{group}::{name}") };
+            let comp = uilib::resolve(lib, &path).map_err(ViewError::Structure)?;
+            self.0.push((tag.clone(), format!("'{}'", comp.view)));
+            self.1.push((tag, comp));
+        }
+        Ok(())
+    }
+
+    fn lib_of(&self, tag: &str) -> Option<&Arc<Component>> {
+        self.1.iter().find(|(t, _)| t == tag).map(|(_, c)| c)
+    }
+
     /// Thẻ component trong `template` thành include. Không có import ⇒ giữ nguyên.
     pub fn resolve(&self, template: &str) -> R<String> {
+        let wrapped = wrap_slots(template)?;
+        let template = wrapped.as_str();
         if self.0.is_empty() {
             return Ok(template.to_string());
         }
@@ -115,7 +200,7 @@ impl Imports {
     fn resolve_segment(&self, template: &str) -> R<String> {
         let mut code = self.resolve_self_closing(template)?;
         for (tag, path) in &self.0 {
-            code = resolve_paired(&code, tag, path)?;
+            code = resolve_paired(&code, tag, path, self.lib_of(tag).map(|c| &**c))?;
         }
         Ok(code)
     }
@@ -124,10 +209,14 @@ impl Imports {
         let (mut out, mut i) = (String::with_capacity(code.len()), 0);
         while i < code.len() {
             let rest = &code[i..];
-            let hit = if rest.starts_with('<') { self.0.iter().find_map(|(t, p)| open_tag(code, i, t).filter(|o| o.self_close).map(|o| (o, p))) } else { None };
+            let hit = if rest.starts_with('<') { self.0.iter().find_map(|(t, p)| open_tag(code, i, t).filter(|o| o.self_close).map(|o| (o, p, t))) } else { None };
             match hit {
-                Some((o, path)) => {
-                    out.push_str(&build_include(path, &parse_attributes(o.attrs)?, None)?);
+                Some((o, path, tag)) => {
+                    let mut attrs = parse_attributes(o.attrs)?;
+                    if let Some(c) = self.lib_of(tag) {
+                        attrs = library_attrs(c, tag, attrs, false)?;
+                    }
+                    out.push_str(&build_include(path, &attrs, None)?);
                     i = o.end;
                 }
                 None => {
@@ -139,6 +228,34 @@ impl Imports {
         }
         Ok(out)
     }
+}
+
+/// `<X #slot="tên" …>…</X>` → `@fill('tên')` + phần tử (bỏ `#slot`) + `@endfill`; `<template #slot="tên">…</template>` chỉ giữ nội dung.
+/// Chạy trước khi giải thẻ component, nên đặt được trên cả phần tử HTML lẫn thẻ component. Parser kiểm nó nằm ngay trong thẻ component.
+pub fn wrap_slots(template: &str) -> R<String> {
+    let attr = crate::rx!(r#"(?-u)\s#slot\s*=\s*(?:"(\w+)"|'(\w+)')"#);
+    let mut code = template.to_string();
+    for _ in 0..1000 {
+        let Some(c) = attr.captures(code.as_bytes()) else { return Ok(code) };
+        let m = c.get(0).unwrap();
+        let name = String::from_utf8_lossy(c.get(1).or_else(|| c.get(2)).unwrap().as_bytes()).into_owned();
+        let Some(at) = code[..m.start()].rfind('<') else { break };
+        let tag: String = code[at + 1..].chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_').collect();
+        let Some(open) = open_tag(&code, at, &tag).filter(|o| o.end > m.end()) else {
+            return Err(ViewError::Structure(format!("`#slot=\"{name}\"` không nằm trong thẻ mở")));
+        };
+        let (open_end, self_close) = (open.end, open.self_close);
+        let (inner_end, end) = if self_close { (open_end, open_end) } else {
+            find_close(&code, &tag, open_end).ok_or_else(|| ViewError::Structure(format!("<{tag} #slot=\"{name}\"> thiếu thẻ đóng")))?
+        };
+        let element = if tag == "template" {
+            code[open_end..inner_end].to_string()
+        } else {
+            format!("{}{}{}", &code[at..m.start()], &code[m.end()..open_end], &code[open_end..end])
+        };
+        code = format!("{}\n@fill('{name}')\n{}\n@endfill\n{}", &code[..at], element.trim(), &code[end..]);
+    }
+    Err(ViewError::Structure("quá nhiều `#slot` lồng nhau".into()))
 }
 
 struct OpenTag<'a> {
@@ -185,13 +302,16 @@ fn open_tag<'a>(code: &'a str, at: usize, tag: &str) -> Option<OpenTag<'a>> {
     None
 }
 
-fn resolve_paired(code: &str, tag: &str, path: &str) -> R<String> {
+fn resolve_paired(code: &str, tag: &str, path: &str, lib: Option<&Component>) -> R<String> {
     let mut code = code.to_string();
     for _ in 0..100 {
         let Some((start, open)) = find_open(&code, tag, 0, false) else { break };
         let Some((close, close_end)) = find_close(&code, tag, open.end) else { break };
         let children = code[open.end..close].trim().to_string();
-        let attrs = parse_attributes(open.attrs)?;
+        let mut attrs = parse_attributes(open.attrs)?;
+        if let Some(c) = lib {
+            attrs = library_attrs(c, tag, attrs, !children.is_empty())?;
+        }
         let include = build_include(path, &attrs, (!children.is_empty()).then_some(children.as_str()))?;
         code = format!("{}{}{}", &code[..start], include, &code[close_end..]);
     }
@@ -396,6 +516,170 @@ fn build_include(path: &str, all: &[Attr], children: Option<&str>) -> R<String> 
     })
 }
 
+/// `saolaui::x::Y`: định danh nối `::`, không nháy, không `+` (đường dẫn view dự án luôn là biểu thức chuỗi).
+fn is_library_use(inner: &str) -> bool {
+    let t = inner.trim_start();
+    !t.contains(['\'', '"', '+']) && t.split_once("::").is_some_and(|(lib, _)| is_ident(lib.trim()))
+}
+
+fn is_ident(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
+}
+
+/// Vị trí ` as ` cuối cùng ở ngoài `{…}`.
+fn top_level_as(s: &str) -> Option<usize> {
+    let (b, mut depth, mut found) = (s.as_bytes(), 0i32, None);
+    for i in 0..b.len() {
+        match b[i] {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ if depth == 0 && s[i..].starts_with(" as ") => found = Some(i),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Kiểm và chuyển thuộc tính trên thẻ component thư viện theo spec: prop lạ, sự kiện lạ, giá trị enum sai, thiếu prop bắt buộc là lỗi
+/// (trên mọi đích, vì bước này chạy chung). Prop bố cục ngoài (§6.3) giữ nguyên cho native và được tính sẵn thành `suiLayoutStyle`
+/// cho bản web; `class`/`style` thành `suiClass`/`suiStyle` (chỉ có tác dụng trên web).
+fn library_attrs(c: &Component, tag: &str, attrs: Vec<Attr>, has_children: bool) -> R<Vec<Attr>> {
+    let err = |m: String| Err(ViewError::Structure(format!("<{tag}> ({}::{}): {m}", c.library, c.path)));
+    if has_children && c.slots.is_empty() {
+        return err("không nhận nội dung con".into());
+    }
+    let lib = uilib::library(&c.library);
+    let layout_names: Vec<String> = match (&lib, c.layout_props) {
+        (Some(l), true) => l.layout_props.clone(),
+        _ => Vec::new(),
+    };
+    let (mut out, mut css, mut seen) = (Vec::new(), Vec::<String>::new(), Vec::<String>::new());
+    for a in attrs {
+        if a.name.starts_with('#') {
+            out.push(a);
+            continue;
+        }
+        if a.event {
+            let name = if a.name == "on" { a.value.as_deref().and_then(|v| v.trim_start_matches(['\'', '"']).split(['\'', '"']).next()).unwrap_or("").to_string() } else { a.name.clone() };
+            if c.event(&name).is_none() {
+                let have: Vec<_> = c.events.iter().map(|(n, _)| format!("@{n}")).collect();
+                return err(format!("không có sự kiện `@{name}`{}", if have.is_empty() { String::new() } else { format!(" (có: {})", have.join(", ")) }));
+            }
+            out.push(a);
+            continue;
+        }
+        let is_static = !a.binding && a.value.is_some();
+        match a.name.as_str() {
+            "class" | "style" => {
+                let name = if a.name == "class" { "suiClass" } else { "suiStyle" };
+                out.push(Attr { name: name.into(), ..a });
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(p) = c.prop(&a.name) {
+            if is_static && !p.values.is_empty() {
+                let v = a.value.as_deref().unwrap();
+                if !p.values.iter().any(|x| x == v) {
+                    return err(format!("`{}=\"{v}\"` không hợp lệ (nhận: {})", a.name, p.values.join(", ")));
+                }
+            }
+            if is_static && p.ty == PropTy::Num && a.value.as_deref().unwrap().trim().parse::<f64>().is_err() {
+                return err(format!("`{}` là số: viết `:{}=\"…\"` hoặc một số", a.name, a.name));
+            }
+            if a.value.is_none() && p.ty != PropTy::Bool {
+                return err(format!("`{}` cần giá trị", a.name));
+            }
+            seen.push(a.name.clone());
+            out.push(a);
+            continue;
+        }
+        if layout_names.contains(&a.name) {
+            let lib = lib.as_ref().unwrap();
+            if a.name == "hidden" {
+                // ẩn theo dữ liệu chạy được trên web: chuyển thẳng thành `suiHidden`
+                match (&a.value, a.binding) {
+                    (None, _) => out.push(Attr { name: "suiHidden".into(), value: None, binding: false, event: false }),
+                    (Some(v), true) => out.push(Attr { name: "suiHidden".into(), value: Some(v.clone()), binding: true, event: false }),
+                    (Some(v), false) if v == "true" => out.push(Attr { name: "suiHidden".into(), value: None, binding: false, event: false }),
+                    _ => {}
+                }
+                out.push(a);
+                continue;
+            }
+            if a.binding {
+                return err(format!("prop bố cục `:{}` theo dữ liệu chưa hỗ trợ trên web; dùng giá trị tĩnh", a.name));
+            }
+            match layout_css(lib, &a.name, a.value.as_deref()) {
+                Ok(Some(x)) => css.push(x),
+                Ok(None) => {}
+                Err(m) => return err(m),
+            }
+            out.push(a);
+            continue;
+        }
+        let mut have: Vec<&str> = c.props.iter().map(|p| p.name.as_str()).collect();
+        if !layout_names.is_empty() {
+            have.push("prop bố cục §6.3");
+        }
+        return err(format!("không có prop `{}` (có: {})", a.name, have.join(", ")));
+    }
+    if let Some(p) = c.props.iter().find(|p| p.required && !seen.contains(&p.name)) {
+        return err(format!("thiếu prop bắt buộc `{}`", p.name));
+    }
+    if !css.is_empty() {
+        out.push(Attr { name: "suiLayoutStyle".into(), value: Some(format!(" {}", css.join(" "))), binding: false, event: false });
+    }
+    Ok(out)
+}
+
+/// CSS của một prop bố cục ngoài có giá trị tĩnh (khớp `saola_ui::desktop::LayoutProps::apply`).
+fn layout_css(lib: &uilib::Library, name: &str, value: Option<&str>) -> Result<Option<String>, String> {
+    let v = value.unwrap_or("true").trim();
+    let space = |x: &str| uilib::space_px(lib, x).map(|n| format!("{}px", trim_num(n))).ok_or_else(|| format!("`{name}=\"{x}\"`: không phải số px hay token khoảng cách ({})", lib.space.keys().cloned().collect::<Vec<_>>().join(", ")));
+    let dim = |x: &str| -> Result<String, String> {
+        Ok(match x {
+            "fill" | "full" => "100%".into(),
+            "hug" | "auto" => "auto".into(),
+            _ if x.ends_with('%') => x.into(),
+            _ => space(x)?,
+        })
+    };
+    let num = |x: &str| x.parse::<f64>().map(trim_num).map_err(|_| format!("`{name}` phải là số, không phải `{x}`"));
+    Ok(Some(match name {
+        "margin" => format!("margin: {};", v.split_whitespace().map(space).collect::<Result<Vec<_>, _>>()?.join(" ")),
+        "marginX" => format!("margin-inline: {};", space(v)?),
+        "marginY" => format!("margin-block: {};", space(v)?),
+        "marginTop" => format!("margin-top: {};", space(v)?),
+        "marginBottom" => format!("margin-bottom: {};", space(v)?),
+        "marginStart" => format!("margin-inline-start: {};", space(v)?),
+        "marginEnd" => format!("margin-inline-end: {};", space(v)?),
+        "width" | "height" => format!("{name}: {};", dim(v)?),
+        "minWidth" => format!("min-width: {};", dim(v)?),
+        "maxWidth" => format!("max-width: {};", dim(v)?),
+        "minHeight" => format!("min-height: {};", dim(v)?),
+        "maxHeight" => format!("max-height: {};", dim(v)?),
+        "fill" if v == "false" => return Ok(None),
+        "fill" => "width: 100%; flex-grow: 1;".into(),
+        "grow" => format!("flex-grow: {};", num(v)?),
+        "shrink" => format!("flex-shrink: {};", num(v)?),
+        "alignSelf" => match v {
+            "start" => "align-self: flex-start;".into(),
+            "end" => "align-self: flex-end;".into(),
+            "center" | "stretch" => format!("align-self: {v};"),
+            _ => return Err(format!("`alignSelf=\"{v}\"` không hợp lệ (nhận: start, center, end, stretch)")),
+        },
+        "span" => format!("grid-column: span {};", num(v)?),
+        "order" => format!("order: {};", num(v)?),
+        other => return Err(format!("prop bố cục `{other}` chưa hỗ trợ (cần `Layer`, kế hoạch §6.2)")),
+    }))
+}
+
+fn trim_num(n: f64) -> String {
+    if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") }
+}
+
 /// Tên thẻ suy từ biểu thức đường dẫn: literal cuối → đoạn sau dấu chấm cuối; `$__x__` → `x`; còn lại bỏ ký tự lạ.
 fn derive_name(path: &str) -> Option<String> {
     let path = path.trim();
@@ -466,4 +750,53 @@ mod tests {
         assert_eq!(js_import_decl("@import(__module__ + 'roster.item' as RosterItem)"), None);
         assert_eq!(js_import_decl("@use({ a } from 'x')"), None);
     }
+
+    fn lib(decls: &[&str]) -> Result<Imports, String> {
+        super::uilib::test_library();
+        Imports::collect(&decls.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map(|x| x.0).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn library_use_every_form() {
+        let tags = |i: Imports| i.0.iter().map(|(t, p)| format!("{t}={p}")).collect::<Vec<_>>();
+        assert_eq!(tags(lib(&["@use(saolaui::Button)"]).unwrap()), ["Button='saolaui.actions.button'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::actions::Button as Btn)"]).unwrap()), ["Btn='saolaui.actions.button'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack, Row})"]).unwrap()), ["Stack='saolaui.layout.stack'", "Row='saolaui.layout.row'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack, Row} as {S, R})"]).unwrap()), ["S='saolaui.layout.stack'", "R='saolaui.layout.row'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack as S, Row})"]).unwrap()), ["S='saolaui.layout.stack'", "Row='saolaui.layout.row'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack} as S)"]).unwrap()), ["S='saolaui.layout.stack'"]);
+        // dự án vẫn dùng đường dẫn chuỗi như cũ
+        assert_eq!(tags(lib(&["@use(__c__ + 'card' as Card)"]).unwrap()), ["Card=__c__ + 'card'"]);
+    }
+
+    #[test]
+    fn library_use_errors() {
+        let e = |d: &str| lib(&[d]).unwrap_err();
+        assert!(e("@use(saolaui::layout::{Stack, Row} as {S})").contains("2 component nhưng 1"));
+        assert!(e("@use(saolaui::layout::{Stack as S, Row} as {A, B})").contains("đã có `as`"));
+        assert!(e("@use(saolaui::layout::{Stack, Row} as S)").contains("as {…}"));
+        assert!(e("@use(saolaui::Button as btn)").contains("PascalCase"));
+        assert!(e("@use(saolaui::layout::Stak)").contains("Stack"));
+        assert!(e("@use(nolib::Button)").contains("--ui-lib"));
+        assert!(lib(&["@use(saolaui::Button)", "@use(saolaui::Link as Button)"]).unwrap_err().contains("đã dùng"));
+    }
+
+    #[test]
+    fn library_tags_check_props_and_compute_web_layout() {
+        let i = lib(&["@use(saolaui::Button)", "@use(saolaui::Icon)"]).unwrap();
+        let out = i.resolve(r#"<Button variant="tonal" marginTop="md" width="fill" :hidden="busy" class="x" @click(save())>Lưu</Button>"#).unwrap();
+        assert!(out.starts_with("@importInclude('saolaui.actions.button', {"), "{out}");
+        for want in ["'\u{3}variant': \"tonal\"", "'suiHidden': busy", "'\u{3}suiClass': \"x\"", "'on$click': save()", "'\u{3}suiLayoutStyle': \" margin-top: 16px; width: 100%;\"", "'\u{3}marginTop': \"md\""] {
+            assert!(out.contains(want), "thiếu {want}: {out}");
+        }
+        let e = |t: &str| i.resolve(t).unwrap_err().to_string();
+        assert!(e(r#"<Button variant="big">x</Button>"#).contains("filled, tonal"));
+        assert!(e(r#"<Button colour="red">x</Button>"#).contains("không có prop `colour`"));
+        assert!(e(r#"<Button @hover(x())>x</Button>"#).contains("@click"));
+        assert!(e(r#"<Icon />"#).contains("thiếu prop bắt buộc `name`"));
+        assert!(e(r#"<Icon name="x">a</Icon>"#).contains("không nhận nội dung con"));
+        assert!(e(r#"<Button :margin="m">x</Button>"#).contains("chưa hỗ trợ trên web"));
+        assert!(e(r#"<Button margin="huge">x</Button>"#).contains("token khoảng cách"));
+    }
+
 }

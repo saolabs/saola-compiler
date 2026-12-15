@@ -195,6 +195,8 @@ impl<'a> Emitter<'a> {
             Node::Foreach(f) => self.foreach_block(f, indent),
             Node::Include(i) => self.include(i, indent),
             Node::Children => Ok(format!("{indent}...this.__children(__ONE_CHILDREN_CONTENT__, parentElement)")),
+            Node::Slot(name) => Ok(format!("{indent}...this.__children({}, parentElement)", super::parser::slot_var(name))),
+            Node::Fill { .. } => Err(ViewError::Structure("`#slot` ngoài thẻ component".into())),
             Node::CaseMark(_) => Err(ViewError::Structure("`#case`/`#default` ngoài thẻ `#switch`".into())),
             Node::BlockOutlet(name) => {
                 let base = self.ids.next_block_outlet();
@@ -260,7 +262,8 @@ impl<'a> Emitter<'a> {
                     i.data.iter().for_each(|(_, v)| self.state_vars(v, out));
                     self.collect_state(&i.children, out);
                 }
-                Node::BlockOutlet(_) | Node::Children | Node::CaseMark(_) => {}
+                Node::BlockOutlet(_) | Node::Children | Node::Slot(_) | Node::CaseMark(_) => {}
+                Node::Fill { children, .. } => self.collect_state(children, out),
                 Node::Element(e) => self.collect_state(&e.children, out),
                 Node::Block { children, .. } | Node::LongSection { children, .. } => self.collect_state(children, out),
                 Node::Section { value, .. } => self.state_vars(value, out),
@@ -326,8 +329,16 @@ impl<'a> Emitter<'a> {
         }
         // thẻ component có nội dung: mỗi mục một dòng, nội dung là `__ONE_CHILDREN_CONTENT__` (PHP `genImportInclude`)
         let mut parts: Vec<String> = i.data.iter().map(|(k, v)| format!("{}: {}", json_key(k), self.include_value(i, k, v))).collect();
-        let list = self.children_list(&i.children, &format!("{indent}        "))?;
-        parts.push(format!("__ONE_CHILDREN_CONTENT__: {} [\n{list}\n{indent}    ]", self.arrow_parent()));
+        let (default, named) = i.slots();
+        if !default.is_empty() {
+            let list = self.children_list(&default, &format!("{indent}        "))?;
+            parts.push(format!("__ONE_CHILDREN_CONTENT__: {} [\n{list}\n{indent}    ]", self.arrow_parent()));
+        }
+        // slot có tên: mỗi slot một factory riêng, dựng trong phạm vi của nơi dùng như `@children`
+        for (name, nodes) in &named {
+            let list = self.children_list(nodes, &format!("{indent}        "))?;
+            parts.push(format!("{}: {} [\n{list}\n{indent}    ]", super::parser::slot_var(name), self.arrow_parent()));
+        }
         self.ids.pop_scope();
         let inner = parts.iter().map(|p| format!("{indent}        {p}")).collect::<Vec<_>>().join(",\n");
         Ok(format!("{indent}this.include({id}, {path}, parentElement, {}, {} ({{\n{inner}\n{indent}    }}){listeners})", Self::json_list(&keys), self.arrow_parent()))

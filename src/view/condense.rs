@@ -103,7 +103,8 @@ pub struct CondenseReport {
 
 fn has_include(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
-        Node::Include(_) | Node::BlockOutlet(_) | Node::Children => true,
+        Node::Include(_) | Node::BlockOutlet(_) | Node::Children | Node::Slot(_) => true,
+        Node::Fill { children, .. } => has_include(children),
         Node::Element(e) => has_include(&e.children),
         Node::If(b) => b.branches.iter().any(|(_, c)| has_include(c)),
         Node::Foreach(f) => has_include(&f.children),
@@ -120,7 +121,8 @@ fn count_text(nodes: &[Node]) -> usize {
             Node::Element(e) => count_text(&e.children),
             Node::If(b) => b.branches.iter().map(|(_, c)| count_text(c)).sum(),
             Node::Foreach(f) => count_text(&f.children),
-            Node::Block { children, .. } | Node::LongSection { children, .. } => count_text(children),
+            Node::Block { children, .. } | Node::LongSection { children, .. } | Node::Fill { children, .. } => count_text(children),
+            Node::Slot(_) => 0,
             Node::Echo { .. } | Node::Include(_) | Node::BlockOutlet(_) | Node::Children | Node::Section { .. } | Node::CaseMark(_) => 0,
         })
         .sum()

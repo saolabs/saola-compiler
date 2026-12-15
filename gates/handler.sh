@@ -5,7 +5,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$HERE/../.."
-BIN="$HERE/../target/debug/rust-saoc"
+BIN="$HERE/../../.cargo-target/debug/rust-saoc"
 oracle="${HANDLER_ORACLE:-}"
 if [ -z "$oracle" ] || [ ! -s "$oracle" ]; then
   corpus="$(mktemp)"; oracle="${HANDLER_ORACLE:-$(mktemp)}"
