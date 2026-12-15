@@ -146,7 +146,11 @@ fn stack_head_kt(l: &Look, modifier: &str) -> String {
     match l.flow {
         Flow::Block => format!("Column({m}horizontalAlignment = Alignment.Start)"),
         Flow::Col => format!("Column({m}verticalArrangement = Arrangement.spacedBy({}), horizontalAlignment = {})", dp(&kn(l.gap)), kt_halign(l.cross)),
-        Flow::Row => format!("Row({m}horizontalArrangement = Arrangement.spacedBy({}), verticalAlignment = {})", dp(&kn(l.gap)), kt_valign(l.cross)),
+        // hàng flex của CSS: con co theo tỉ lệ và không nhỏ hơn min-content khi thiếu chỗ (Row ép con có weight về 0)
+        Flow::Row => {
+            let wrap = l.wrap.map(|g| format!(", wrap = true, rowGap = {}", dp(&kn(g)))).unwrap_or_default();
+            format!("SaolaFlexRow({m}gap = {}, verticalAlignment = {}{wrap})", dp(&kn(l.gap)), kt_valign(l.cross))
+        }
     }
 }
 
@@ -852,6 +856,17 @@ mod tests {
 
     fn kotlin(src: &str, css: &[&str]) -> R<SwiftOutput> {
         compile_compose_css(&SourceSplitter::default().split(src).unwrap(), "Demo", "demo.sao", "app.gen", None, css)
+    }
+
+    #[test]
+    fn css_flex_row_shrinks_like_css() {
+        // hàng có con flex-grow: Row + weight ép con đó về 0 khi các nút chiếm hết chỗ (màn Thiết bị ở 320dp)
+        let src = "<template>\n<header class=\"bar\"><div class=\"meta\"><h1>Thiết bị</h1></div><button type=\"button\">A</button><span class=\"push\">x</span></header>\n</template>";
+        let css = ".bar { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px 12px; justify-content: space-between; } .meta { display: flex; flex-direction: column; flex-grow: 1; } .push { flex-grow: 2; }";
+        let c = kotlin(src, &[css]).unwrap().code;
+        assert!(c.contains("SaolaFlexRow(modifier = Modifier.fillMaxWidth(), gap = 12.0.dp, verticalAlignment = Alignment.CenterVertically, wrap = true, rowGap = 8.0.dp)"), "{c}");
+        assert!(c.contains(".saolaFlex(1.0f)") && c.contains(".saolaFlex(2.0f)") && c.contains("Spacer(Modifier.saolaFlex(1f))"), "{c}");
+        assert!(!c.contains(".weight(") && !c.contains(" Row("), "không còn RowScope.weight trong SaolaFlexRow: {c}");
     }
 
     #[test]

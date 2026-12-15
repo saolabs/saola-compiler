@@ -104,11 +104,13 @@ pub struct Look {
     pub fixed: Option<String>,
     /// `display: grid` với `grid-template-columns` biết được: các `GridItem` của `LazyVGrid`
     pub grid: Option<Vec<String>>,
+    /// `flex-wrap: wrap` của hàng: khoảng cách giữa các dòng (`row-gap`); chỉ Compose (`SaolaFlexRow`) xuống dòng được
+    pub wrap: Option<f64>,
 }
 
 impl Look {
     pub fn block() -> Look {
-        Look { hidden: None, flow: Flow::Block, gap: 0.0, cross: Align::Stretch, justify: Justify::Start, text: vec![], boxed: vec![], outer: vec![], margin_top: 0.0, margin_bottom: 0.0, styled: false, grow: false, marker: None, fixed: None, grid: None }
+        Look { hidden: None, flow: Flow::Block, gap: 0.0, cross: Align::Stretch, justify: Justify::Start, text: vec![], boxed: vec![], outer: vec![], margin_top: 0.0, margin_bottom: 0.0, styled: false, grow: false, marker: None, fixed: None, grid: None, wrap: None }
     }
 
     pub fn row() -> Look {
@@ -117,7 +119,7 @@ impl Look {
 
     /// Chỉ phần bố cục (không modifier): để dựng ngăn xếp con trong một hộp đã mang modifier.
     pub fn clone_layout(&self) -> Look {
-        Look { flow: self.flow, gap: self.gap, cross: self.cross, justify: self.justify, marker: self.marker.clone(), ..Look::block() }
+        Look { flow: self.flow, gap: self.gap, cross: self.cross, justify: self.justify, marker: self.marker.clone(), wrap: self.wrap, ..Look::block() }
     }
 }
 
@@ -448,11 +450,17 @@ impl Styler {
             Some("space-around") | Some("space-evenly") => Justify::Around,
             _ => Justify::Start,
         };
-        if self.word(n, "flex-wrap").is_some_and(|w| w == "wrap") {
-            self.warns.add("CSS: flex-wrap: wrap chưa hỗ trợ (dòng không xuống hàng)");
-        }
+        let wrap = if flow == Flow::Row && self.word(n, "flex-wrap").is_some_and(|w| w == "wrap") {
+            if !super::swift::kt() {
+                self.warns.add("CSS: flex-wrap: wrap chưa hỗ trợ trên SwiftUI (dòng không xuống hàng)");
+            }
+            Some(self.px(n, "row-gap").unwrap_or(0.0))
+        } else {
+            None
+        };
 
-        let grow = self.word(n, "flex-grow").and_then(|g| g.parse::<f64>().ok()).is_some_and(|g| g > 0.0);
+        let grow_by = self.word(n, "flex-grow").and_then(|g| g.parse::<f64>().ok()).filter(|g| *g > 0.0).unwrap_or(0.0);
+        let grow = grow_by > 0.0;
         let own_decls: Vec<&String> = n.comp.own.keys().collect();
         self.warn_unsupported(&own_decls);
 
@@ -553,7 +561,7 @@ impl Styler {
             // `flex: 1` trong hàng: chia phần còn lại (fillMaxWidth sẽ nuốt hết chiều ngang của anh em)
             if grow && parent.flow == Flow::Row {
                 boxed.retain(|m| m != ".fillMaxWidth()");
-                boxed.push(".weight(1f)".into());
+                boxed.push(format!(".saolaFlex({}f)", kn(grow_by)));
             }
             if grow && parent.flow == Flow::Col {
                 boxed.retain(|m| m != ".fillMaxHeight()");
@@ -664,7 +672,7 @@ impl Styler {
 
         let marker = self.marker(n);
         let fixed = self.fixed(n);
-        Look { hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker, fixed, grid }
+        Look { hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker, fixed, grid, wrap }
     }
 
     fn marker(&self, n: &StyleNode) -> Option<String> {

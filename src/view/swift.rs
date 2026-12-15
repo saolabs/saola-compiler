@@ -1906,7 +1906,9 @@ fn stack_head(l: &Look) -> String {
 
 /// `justify-content` thành các `Spacer` xen giữa các nhóm con.
 fn justify(l: &Look, groups: Vec<Vec<String>>, ind: usize) -> Vec<String> {
-    let sp = || vec![format!("{}{}", pad(ind), if kt() { "Spacer(Modifier.weight(1f))" } else { "Spacer(minLength: 0)" })];
+    // trong SaolaFlexRow (Kotlin) không có RowScope.weight: khoảng giãn là con flex-grow
+    let grow = if l.flow == Flow::Row { "Spacer(Modifier.saolaFlex(1f))" } else { "Spacer(Modifier.weight(1f))" };
+    let sp = || vec![format!("{}{}", pad(ind), if kt() { grow } else { "Spacer(minLength: 0)" })];
     if l.flow == Flow::Block || groups.is_empty() || l.grid.is_some() {
         return groups.concat();
     }
