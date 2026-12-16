@@ -36,7 +36,7 @@ pub struct Component {
     /// `actions::Button`
     pub path: String,
     pub name: String,
-    /// Tên view `.sao` của bản web (`saolaui.actions.button`), cũng là đường dẫn trong `@include`.
+    /// Tên view `.sao` của bản web (`saolaui.actions.Button`), cũng là đường dẫn trong `@include`.
     pub view: String,
     pub swift: String,
     pub kotlin: String,
@@ -211,7 +211,7 @@ thread_local! {
     static LIBRARY_VIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Báo view sắp dịch là view `.sao` của một thư viện: theo khoá view (`saolaui.foundation.em`) hoặc theo tệp nằm trong
+/// Báo view sắp dịch là view `.sao` của một thư viện: theo khoá view (`saolaui.foundation.Em`) hoặc theo tệp nằm trong
 /// gốc thư viện. View thư viện được chuẩn hoá khoảng trắng chặt hơn (component inline không kéo theo dấu cách), view dự án
 /// giữ đúng đầu ra của compiler PHP.
 pub fn mark_source(file: Option<&Path>, view_path: Option<&str>) {
@@ -226,7 +226,7 @@ pub(crate) fn in_library_view() -> bool {
     LIBRARY_VIEW.with(|c| c.get())
 }
 
-/// Component theo tên view web (`saolaui.actions.button`): cầu nối từ `@include` về component thư viện ở emitter native.
+/// Component theo tên view web (`saolaui.actions.Button`): cầu nối từ `@include` về component thư viện ở emitter native.
 pub fn by_view(view: &str) -> Option<(Arc<Library>, Arc<Component>)> {
     env_loaded();
     let lib_name = view.split('.').next()?;
@@ -273,7 +273,7 @@ mod tests {
         test_library();
         let b = resolve("saolaui", "Button").unwrap();
         assert_eq!(b.path, "actions::Button");
-        assert_eq!(b.view, "saolaui.actions.button");
+        assert_eq!(b.view, "saolaui.actions.Button");
         assert_eq!(b.swift, "SUIButton");
         assert_eq!(b.props[0].name, "variant");
         assert!(b.event("click").is_some());
@@ -281,6 +281,6 @@ mod tests {
         let e = resolve("saolaui", "actions::Buton").unwrap_err();
         assert!(e.contains("Button") && e.contains("Link"), "{e}");
         assert!(resolve("nope", "X").unwrap_err().contains("--ui-lib"));
-        assert_eq!(by_view("saolaui.layout.stack").unwrap().1.name, "Stack");
+        assert_eq!(by_view("saolaui.layout.Stack").unwrap().1.name, "Stack");
     }
 }

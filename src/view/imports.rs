@@ -759,12 +759,12 @@ mod tests {
     #[test]
     fn library_use_every_form() {
         let tags = |i: Imports| i.0.iter().map(|(t, p)| format!("{t}={p}")).collect::<Vec<_>>();
-        assert_eq!(tags(lib(&["@use(saolaui::Button)"]).unwrap()), ["Button='saolaui.actions.button'"]);
-        assert_eq!(tags(lib(&["@use(saolaui::actions::Button as Btn)"]).unwrap()), ["Btn='saolaui.actions.button'"]);
-        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack, Row})"]).unwrap()), ["Stack='saolaui.layout.stack'", "Row='saolaui.layout.row'"]);
-        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack, Row} as {S, R})"]).unwrap()), ["S='saolaui.layout.stack'", "R='saolaui.layout.row'"]);
-        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack as S, Row})"]).unwrap()), ["S='saolaui.layout.stack'", "Row='saolaui.layout.row'"]);
-        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack} as S)"]).unwrap()), ["S='saolaui.layout.stack'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::Button)"]).unwrap()), ["Button='saolaui.actions.Button'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::actions::Button as Btn)"]).unwrap()), ["Btn='saolaui.actions.Button'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack, Row})"]).unwrap()), ["Stack='saolaui.layout.Stack'", "Row='saolaui.layout.Row'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack, Row} as {S, R})"]).unwrap()), ["S='saolaui.layout.Stack'", "R='saolaui.layout.Row'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack as S, Row})"]).unwrap()), ["S='saolaui.layout.Stack'", "Row='saolaui.layout.Row'"]);
+        assert_eq!(tags(lib(&["@use(saolaui::layout::{Stack} as S)"]).unwrap()), ["S='saolaui.layout.Stack'"]);
         // dự án vẫn dùng đường dẫn chuỗi như cũ
         assert_eq!(tags(lib(&["@use(__c__ + 'card' as Card)"]).unwrap()), ["Card=__c__ + 'card'"]);
     }
@@ -785,7 +785,7 @@ mod tests {
     fn library_tags_check_props_and_compute_web_layout() {
         let i = lib(&["@use(saolaui::Button)", "@use(saolaui::Icon)"]).unwrap();
         let out = i.resolve(r#"<Button variant="tonal" marginTop="md" width="fill" :hidden="busy" class="x" @click(save())>Lưu</Button>"#).unwrap();
-        assert!(out.starts_with("@importInclude('saolaui.actions.button', {"), "{out}");
+        assert!(out.starts_with("@importInclude('saolaui.actions.Button', {"), "{out}");
         for want in ["'\u{3}variant': \"tonal\"", "'suiHidden': busy", "'\u{3}suiClass': \"x\"", "'on$click': save()", "'\u{3}suiLayoutStyle': \" margin-top: 16px; width: 100%;\"", "'\u{3}marginTop': \"md\""] {
             assert!(out.contains(want), "thiếu {want}: {out}");
         }

@@ -895,7 +895,7 @@ mod tests {
         // view của thư viện: không thêm dòng mới sau phần tử gốc; view dự án vẫn như PHP
         let em = "<template><em class=\"sui-em\">@children</em></template>";
         let split = |t: &str| SourceSplitter::default().split(t).unwrap();
-        crate::view::uilib::mark_source(None, Some("saolaui.foundation.em"));
+        crate::view::uilib::mark_source(None, Some("saolaui.foundation.Em"));
         let lib_ssr = compile_ssr(&split(em), Whitespace::Php).unwrap();
         crate::view::uilib::mark_source(None, Some("web.modules.home"));
         let app_ssr = compile_ssr(&split(em), Whitespace::Php).unwrap();
