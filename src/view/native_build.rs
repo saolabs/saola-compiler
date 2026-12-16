@@ -58,7 +58,7 @@ pub struct Options<'a> {
     pub runtime: Option<(&'a str, &'a str)>,
     /// `Some(package)` = đích Jetpack Compose (`*.kt`, N4); `None` = SwiftUI (`*.swift`)
     pub compose_package: Option<&'a str>,
-    /// `Some((app_id, tiêu đề))` = đích Rust desktop (`*.rs` gọi `saolakit`)
+    /// `Some((app_id, tiêu đề))` = đích Rust desktop (`*.rs` gọi `saolanative`)
     pub desktop: Option<(&'a str, &'a str)>,
 }
 

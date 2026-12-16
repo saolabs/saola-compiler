@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cổng "dịch TS → Swift": dịch tests/jsmod/*.ts, chạy bản Swift trên runtime SaolaKit và so với chính Node.
+# Cổng "dịch TS → Swift": dịch tests/jsmod/*.ts, chạy bản Swift trên runtime SaolaNative và so với chính Node.
 # Kết quả hai bên phải khớp từng ký tự (JSON.stringify). Cần: node ≥ 22, swift, rust-saoc đã build.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,12 +12,12 @@ cat > "$work/Package.swift" <<P
 import PackageDescription
 let package = Package(name: "Run", platforms: [.macOS(.v14)],
   dependencies: [.package(path: "$eco/saola-native/swift")],
-  targets: [.executableTarget(name: "Run", dependencies: [.product(name: "SaolaKit", package: "swift")], path: "Sources/Run")])
+  targets: [.executableTarget(name: "Run", dependencies: [.product(name: "SaolaNative", package: "swift")], path: "Sources/Run")])
 P
 "$saoc" ts-swift "$here/tests/jsmod" "$here/tests/jsmod/core.ts" --out "$work/Sources/Run"
 cat > "$work/Sources/Run/main.swift" <<'M'
 import Foundation
-import SaolaKit
+import SaolaNative
 @MainActor func show(_ v: JSVal) throws { print(try JS2.str(try JS2.callMethod(try JS2.global("JSON"), "stringify", [v]))) }
 @MainActor func main() async throws {
     try JSM_core.load()

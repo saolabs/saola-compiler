@@ -3,7 +3,7 @@
 //! Phạm vi N1: phần tử HTML thông dụng (bảng thẻ ở `element`), `{{ }}`, `#if/#else`, `#foreach` (+ `#key`), `@click`, `@submit`,
 //! `@bind`, `@disabled`, khai báo `@vars/@state`. Hàm trong `<script setup>` KHÔNG được dịch: template gọi chúng như method của
 //! view, bản cài đặt là `extension` viết tay (`*.native.swift`). Mọi thứ ngoài phạm vi là `ViewError::Unsupported` có tên cụ thể,
-//! không bao giờ dịch sai trong im lặng. Runtime phía Swift là `SaolaKit` (`native/swift/`).
+//! không bao giờ dịch sai trong im lặng. Runtime phía Swift là `SaolaNative` (`native/swift/`).
 use super::emit_js::decode_entities;
 use super::layout;
 use super::shell::{self, Decl, StateDecl};
@@ -206,7 +206,7 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
     }
     let uses_live = !script_mode && script.setup_content.iter().any(|c| c.contains(".listen("));
     let mut out = String::new();
-    out.push_str(&format!("// Sinh bởi rust-saoc view-swiftui từ {source}. Đừng sửa: sửa view .sao.\nimport SwiftUI\nimport SaolaKit\n\n"));
+    out.push_str(&format!("// Sinh bởi rust-saoc view-swiftui từ {source}. Đừng sửa: sửa view .sao.\nimport SwiftUI\nimport SaolaNative\n\n"));
     let has_children = uses_children(&nodes);
     out.push_str(&format!("struct {name}{}: View {{\n", if has_children { "<Children: View>" } else { "" }));
     if has_children {
@@ -440,7 +440,7 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
         ""
     };
     out = out.replacen(reactive_marker, observed_line, 1);
-    let out = splice_lib_imports(out, "import SaolaKit\n");
+    let out = splice_lib_imports(out, "import SaolaNative\n");
     Ok(SwiftOutput { code: out, warnings })
 }
 
@@ -473,7 +473,7 @@ pub fn routes_swift(json: &str, context: &str, source: &str) -> Result<String, S
     }
     let primary = ctx["href"]["primary"].as_str().unwrap_or("");
     let q = |s: &str| swift_str(s);
-    let mut out = format!("// Sinh bởi rust-saoc native-routes từ {source} (context {context}). Đừng sửa.\nimport SwiftUI\nimport SaolaKit\n\nenum SaolaGenerated {{\n");
+    let mut out = format!("// Sinh bởi rust-saoc native-routes từ {source} (context {context}). Đừng sửa.\nimport SwiftUI\nimport SaolaNative\n\nenum SaolaGenerated {{\n");
     match initial_route(routes) {
         Some(first) => out.push_str(&format!("    static let initial = {}\n\n", q(first))),
         None => return Err(format!("context `{context}` chưa có route trang nào")),
@@ -1442,7 +1442,7 @@ impl Cx {
                                 let _ = self.args(args, &[])?;
                                 Ok(("SaolaApp.storage.isEmpty()".into(), Bool, false))
                             }
-                            // Tính năng thiết bị (thông báo, ghi âm, tệp…): một lối gọi chung, tên nào có là việc của SaolaKit
+                            // Tính năng thiết bị (thông báo, ghi âm, tệp…): một lối gọi chung, tên nào có là việc của SaolaNative
                             ("Native", _) => Ok((format!("SaolaNative.call({}, {})", swift_str(name), self.val_list(args)?), Val, true)),
                             ("Logger", "debug" | "info" | "log" | "warn" | "error") => {
                                 let list = self.val_list(args)?;
@@ -3313,7 +3313,7 @@ mod tests {
             assert!(kt.code.contains(want), "Kotlin thiếu `{want}`:\n{}", kt.code);
         }
         assert!(!sw.code.contains("SaolaUiActionsButton") && !sw.code.contains("suiLayoutStyle"), "{}", sw.code);
-        assert!(sw.code.contains("import SaolaKit\nimport SaolaUI\n") && kt.code.contains("import dev.saola.ui.*"), "{}\n{}", sw.code, kt.code);
+        assert!(sw.code.contains("import SaolaNative\nimport SaolaUI\n") && kt.code.contains("import dev.saola.ui.*"), "{}\n{}", sw.code, kt.code);
     }
 
     #[test]

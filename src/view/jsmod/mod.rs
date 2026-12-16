@@ -1,4 +1,4 @@
-//! Dịch một module TypeScript/JavaScript của app sang Swift chạy trên runtime JS của SaolaKit (`JSRuntime.swift`).
+//! Dịch một module TypeScript/JavaScript của app sang Swift chạy trên runtime JS của SaolaNative (`JSRuntime.swift`).
 //!
 //! Khác `ts.rs` (tập con "portable" cho `<script setup>`): ở đây nhận TS thông thường — hàm, class, closure, async/await,
 //! destructuring, spread, template, optional chaining, try/catch/finally, switch, for/while… Mọi giá trị là `JSVal`; phép toán đi qua
@@ -274,7 +274,7 @@ pub fn translate_scoped(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&st
 
     // 2) thân `load()`
     let mut header = String::new();
-    header.push_str(&format!("// Sinh bởi rust-saoc (dịch TS → Swift) từ {file}. Đừng sửa: sửa tệp TS nguồn.\nimport Foundation\nimport SaolaKit\n\n"));
+    header.push_str(&format!("// Sinh bởi rust-saoc (dịch TS → Swift) từ {file}. Đừng sửa: sửa tệp TS nguồn.\nimport Foundation\nimport SaolaNative\n\n"));
     let order: Vec<&js::Statement> = ret.program.body.iter().filter(|s| Em::is_hoisted(s)).chain(ret.program.body.iter().filter(|s| !Em::is_hoisted(s))).collect();
     for st in order {
         match st {

@@ -1,6 +1,6 @@
 //! Emitter Jetpack Compose (N4): cùng đường biên dịch với `swift.rs` (parse `.sao`, `Cx` biểu thức/script, `Styler` CSS) nhưng đích là Kotlin.
 //! Một view thành một `@Composable fun Tên(...)` cộng một `class TênModel` giữ `@state`/computed/hàm của `<script setup>`
-//! (`mutableStateOf` + `suspend fun`); runtime là `dev.saola.kit` (`saola-native/kotlin`).
+//! (`mutableStateOf` + `suspend fun`); runtime là `dev.saola.saolanative` (`saola-native/kotlin`).
 //!
 //! Khác SwiftUI: modifier Compose áp NGOÀI→TRONG theo thứ tự gọi (ngược SwiftUI), nên mọi chuỗi modifier do `swift_style` sinh theo thứ tự
 //! trong→ngoài được đảo lại ở đây; chữ không kế thừa qua modifier mà qua `ProvideTextStyle`/`LocalContentColor` (container) hoặc tham số của `Text` (lá).
@@ -27,7 +27,7 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
-import dev.saola.kit.*
+import dev.saola.saolanative.*
 import kotlinx.coroutines.launch
 ";
 
@@ -377,7 +377,7 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
         out.push('\n');
     }
     out.push_str("    }\n}\n");
-    let out = super::splice_lib_imports(out, "import dev.saola.kit.*\n");
+    let out = super::splice_lib_imports(out, "import dev.saola.saolanative.*\n");
     Ok(SwiftOutput { code: out, warnings })
 }
 
@@ -406,7 +406,7 @@ pub fn routes_kotlin(json: &str, context: &str, source: &str, package: &str) -> 
     let _guard = KtGuard;
     let q = |s: &str| swift_str(s);
     let first = super::initial_route(routes).ok_or_else(|| format!("context `{context}` chưa có route trang nào"))?;
-    let mut out = format!("// Sinh bởi rust-saoc native-routes từ {source} (context {context}). Đừng sửa.\npackage {package}\n\nimport androidx.compose.material3.Text\nimport androidx.compose.runtime.Composable\nimport dev.saola.kit.*\n\nobject SaolaGenerated {{\n    val initial = {}\n\n", q(first));
+    let mut out = format!("// Sinh bởi rust-saoc native-routes từ {source} (context {context}). Đừng sửa.\npackage {package}\n\nimport androidx.compose.material3.Text\nimport androidx.compose.runtime.Composable\nimport dev.saola.saolanative.*\n\nobject SaolaGenerated {{\n    val initial = {}\n\n", q(first));
     out.push_str(&format!("    /** `apiURL`: gốc của route context `api` (mặc định là địa chỉ chính trong cấu hình dist). */\n    fun boot(apiURL: String = {}) {{\n        SaolaRoutes.apiURL = apiURL\n        SaolaRoutes.register(mapOf(\n", q(primary)));
     for (name, c, path) in &table {
         out.push_str(&format!("            {} to ({} to {}),\n", q(name), q(c), q(path)));

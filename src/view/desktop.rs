@@ -1,5 +1,5 @@
-//! `native-build --emit=rust`: `.sao` + CSS → mã Rust gọi `saolakit` (app desktop Linux/Windows, widget thật).
-//! Mọi giá trị của script là `serde_json::Value` (ngữ nghĩa JS ở `saolakit::js`) nên không phải suy kiểu như đích Swift/Kotlin.
+//! `native-build --emit=rust`: `.sao` + CSS → mã Rust gọi `saolanative` (app desktop Linux/Windows, widget thật).
+//! Mọi giá trị của script là `serde_json::Value` (ngữ nghĩa JS ở `saola_native::js`) nên không phải suy kiểu như đích Swift/Kotlin.
 //! Bộ cascade CSS dùng chung với các đích native khác; điều kiện theo dữ liệu (`[aria-selected]`, `:disabled`, `+`) thành `if`.
 //! Thứ chưa hỗ trợ trả lỗi, không bỏ im lặng làm đổi hành vi.
 
@@ -317,7 +317,7 @@ impl Gen {
         match e {
             Some(Expr::Ident(name)) if self.fns.contains_key(name) => {
                 let data = if self.fns[name].is_empty() { "" } else { ", data" };
-                Ok(format!("|ctx, data| saolakit::report(f_{name}(ctx{data}))"))
+                Ok(format!("|ctx, data| saola_native::report(f_{name}(ctx{data}))"))
             }
             _ => unsupported("listen cần tên một hàm của script"),
         }
@@ -686,7 +686,7 @@ impl Emit<'_> {
             self.gen_.fallible = outer;
             let captured: String = self.gen_.locals.iter().map(|l| format!("let v_{l} = v_{l}.clone();\n")).collect();
             let handler = format!(
-                "Some({{\n{captured}std::sync::Arc::new(move |ctx: &Ctx| saolakit::report((|| -> Result<Value, Value> {{\n{body}Ok(Value::Null)\n}})()))\n}})"
+                "Some({{\n{captured}std::sync::Arc::new(move |ctx: &Ctx| saola_native::report((|| -> Result<Value, Value> {{\n{body}Ok(Value::Null)\n}})()))\n}})"
             );
             if form {
                 self.submit = Some(handler);
@@ -893,13 +893,13 @@ pub fn compile_desktop(parts: &SourceParts, source: &str, load: Option<&dyn Fn(&
         _ => String::new(),
     };
     let hook = |names: [&str; 2]| match funcs.iter().find(|f| names.contains(&f.name.as_str()) && f.params.is_empty() && f.body.is_some()) {
-        Some(f) => format!("Some(|ctx| saolakit::report(f_{}(ctx)))", f.name),
+        Some(f) => format!("Some(|ctx| saola_native::report(f_{}(ctx)))", f.name),
         None => "None".into(),
     };
     let code = format!(
         "// Sinh bởi rust-saoc từ {source}. Không sửa tay.\n\
          #![allow(unused, non_snake_case, clippy::all)]\n\
-         use saolakit::{{Ctx, Node, Screen, Value, js, json}};\n\n\
+         use saola_native::{{Ctx, Node, Screen, Value, js, json}};\n\n\
          pub fn screen() -> Screen {{\nScreen {{ title: {title}, init, render, mounted: {mounted}, unmounted: {unmounted} }}\n}}\n\n\
          fn init(ctx: &Ctx) {{\n{init}}}\n\n\
          {derived}\n{methods}\n\
@@ -944,8 +944,8 @@ pub fn app_module(runtime: Option<(&str, &str)>, views: &[String], id: &str, tit
     let initial = initial.map(|(_, n)| n).ok_or("không route nào của context trỏ tới view biên dịch được (cần --runtime và --context)")?;
     Ok(indent(&format!(
         "// Sinh bởi rust-saoc từ dist-runtime.json. Không sửa tay.\n{mods}\n\
-         pub const APP: saolakit::App = saolakit::App {{\nid: {},\ntitle: {},\napi_url: {},\nroutes: &[\n{routes}],\ninitial: {},\nscreen,\n}};\n\n\
-         fn screen(name: &str) -> Option<saolakit::Screen> {{\nmatch name {{\n{arms}_ => None,\n}}\n}}\n",
+         pub const APP: saola_native::App = saola_native::App {{\nid: {},\ntitle: {},\napi_url: {},\nroutes: &[\n{routes}],\ninitial: {},\nscreen,\n}};\n\n\
+         fn screen(name: &str) -> Option<saola_native::Screen> {{\nmatch name {{\n{arms}_ => None,\n}}\n}}\n",
         lit(id),
         lit(title),
         lit(&api),
