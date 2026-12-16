@@ -411,7 +411,14 @@ pub fn routes_kotlin(json: &str, context: &str, source: &str, package: &str) -> 
     for (name, c, path) in &table {
         out.push_str(&format!("            {} to ({} to {}),\n", q(name), q(c), q(path)));
     }
-    out.push_str("        ))\n        SaolaRouter.setInitial(initial)\n    }\n\n    @Composable\n    fun Screen(route: SaolaRoute) {\n        when (route.name) {\n");
+    // Bảng ngôn ngữ nhúng lúc build (`dist.locales`), như `routes_swift`: app native không có gì khác để nạp `text()` và locale.
+    let i18n = ctx["i18n"].as_object().filter(|c| c.get("catalogs").and_then(|c| c.as_object()).is_some_and(|c| !c.is_empty()));
+    let boot_i18n = if i18n.is_some() { "        runCatching { SaolaApp.i18n.applyLanguageConfig(SaolaValue.parse(i18nJSON)) }\n" } else { "" };
+    out.push_str(&format!("        ))\n        SaolaRouter.setInitial(initial)\n{boot_i18n}    }}\n\n"));
+    if let Some(config) = i18n {
+        out.push_str(&format!("    private val i18nJSON = {}\n\n", q(&serde_json::Value::Object(config.clone()).to_string())));
+    }
+    out.push_str("    @Composable\n    fun Screen(route: SaolaRoute) {\n        when (route.name) {\n");
     let prefix = format!("{context}.");
     for r in routes {
         let (Some(name), Some(component)) = (r["name"].as_str(), r["component"].as_str()) else { continue };
@@ -963,6 +970,16 @@ mod tests {
         for want in ["package app.gen", "val initial = \"web.todos\"", "SaolaRoutes.apiURL = apiURL", "\"api.todos.index\" to (\"api\" to \"/api/todos\")", "\"web.todos\" -> Todo()", "fun Screen(route: SaolaRoute)"] {
             assert!(k.contains(want), "thiếu `{want}`:\n{k}");
         }
+        assert!(!k.contains("i18nJSON"), "không có bảng ngôn ngữ thì không nạp:\n{k}");
+    }
+
+    #[test]
+    fn routes_kotlin_boots_the_embedded_language_table() {
+        let json = r#"{"m":{"routes":[{"name":"m.home","path":"/","component":"m.home"}],"href":{"primary":"http://x"},"i18n":{"locale":"vi","fallbackLocale":"en","catalogs":{"vi":{"revision":0,"messages":{"json":{"Giá":"$5"}}}}}}}"#;
+        let k = routes_kotlin(json, "m", "dist-runtime.json", "app.gen").unwrap();
+        assert!(k.contains("SaolaApp.i18n.applyLanguageConfig(SaolaValue.parse(i18nJSON))"), "{k}");
+        assert!(k.contains("private val i18nJSON = \"") && k.contains("\\\"locale\\\":\\\"vi\\\""), "{k}");
+        assert!(k.contains("\\$5") && !k.contains(":\\\"$5"), "`$` trong chuỗi Kotlin phải escape:\n{k}");
     }
 
     #[test]
