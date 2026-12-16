@@ -233,6 +233,14 @@ fn concat_path(e: &Expr) -> Expr {
     }
 }
 
+/// Hàm toàn cục trong môi trường Jinja (minijinja + laravel-rust + saola-kit). Prop/biến vắng mặt trùng tên sẽ đọc ra hàm.
+/// ponytail: danh sách tay; hàm app tự thêm qua `template.minijinja` chưa có ở đây.
+const JINJA_GLOBALS: &[&str] = &[
+    "range", "dict", "debug", "namespace", "error", "old", "session", "csrf_token", "csrf_field", "text", "trans", "__",
+    "truthy", "empty", "index_of", "count", "sprintf", "json_encode", "auth_user", "site_locale", "href", "route",
+    "site_url", "site_app_url", "site_asset", "site_languages",
+];
+
 /// Dòng khai báo đầu template: `@vars/@props` nhận từ dữ liệu (mặc định chỉ khi vắng), state/`let`/`const`/computed theo thứ tự nguồn
 /// (state KHÔNG nhận từ dữ liệu: JS khởi tạo nó bằng literal đã khai, `commitConstructorData` → `update$n(0)`; cổng hydrate đã bắt lỗi này).
 pub fn prelude(decls: &[super::shell::Decl], lower: &dyn Fn(&str) -> R<String>) -> R<String> {
@@ -242,8 +250,17 @@ pub fn prelude(decls: &[super::shell::Decl], lower: &dyn Fn(&str) -> R<String>) 
         match d {
             Decl::Data(vars) => {
                 for v in vars {
-                    if let Some(def) = &v.default {
-                        out.push_str(&format!("{{% set {0} = {0} | default({1}) %}}", v.name, lower(def)?));
+                    let def = v.default.as_deref().map(lower).transpose()?;
+                    if JINJA_GLOBALS.contains(&v.name.as_str()) {
+                        // Tên trùng hàm toàn cục: vắng thì Jinja trả chính hàm đó (`default` không thay). Dữ liệu vào
+                        // luôn là JSON nên chỉ nhận none/boolean/number/thứ lặp được; hàm thì coi như vắng.
+                        let n = &v.name;
+                        out.push_str(&format!(
+                            "{{% set {n} = {n} if {n} is defined and ({n} is none or {n} is boolean or {n} is number or {n} is iterable) else {} %}}",
+                            def.as_deref().unwrap_or("none")
+                        ));
+                    } else if let Some(def) = def {
+                        out.push_str(&format!("{{% set {0} = {0} | default({1}) %}}", v.name, def));
                     }
                 }
             }

@@ -1900,7 +1900,11 @@ fn stack_head(l: &Look) -> String {
     match l.flow {
         Flow::Block => "VStack(alignment: .leading, spacing: 0)".into(),
         Flow::Col => format!("VStack(alignment: {}, spacing: {})", halign(l.cross), trim_f(l.gap)),
-        Flow::Row => format!("HStack(alignment: {}, spacing: {})", valign(l.cross), trim_f(l.gap)),
+        Flow::Row => match l.wrap {
+            // flex-wrap: wrap → Layout của saola-native, xuống dòng khi hết chỗ
+            Some(row_gap) => format!("SaolaWrapRow(spacing: {}, rowSpacing: {}, alignment: {})", trim_f(l.gap), trim_f(row_gap), valign(l.cross)),
+            None => format!("HStack(alignment: {}, spacing: {})", valign(l.cross), trim_f(l.gap)),
+        },
     }
 }
 
@@ -3828,6 +3832,17 @@ mod tests {
         assert!(out.contains("LazyVGrid(columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)], alignment: .center, spacing: 2)"), "{out}");
         let out = styled(page, ".g { display: grid; grid-template-columns: 80px 1fr }").code;
         assert!(out.contains("GridItem(.fixed(80)") && out.contains("GridItem(.flexible()"), "{out}");
+    }
+
+    #[test]
+    fn css_flex_wrap_becomes_wrap_row() {
+        // hàng tiêu đề màn Thiết bị: HStack không xuống dòng nên bị bóp ở màn hẹp
+        let page = "<template>\n<div class=\"bar\"><h1>Thiết bị</h1><button type=\"button\">A</button></div>\n</template>";
+        let out = styled(page, ".bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px }");
+        assert!(out.code.contains("SaolaWrapRow(spacing: 12, rowSpacing: 8, alignment: .center)"), "{}", out.code);
+        assert!(!out.warnings.join("|").contains("flex-wrap"), "{:?}", out.warnings);
+        let plain = styled(page, ".bar { display: flex; gap: 12px }").code;
+        assert!(plain.contains("HStack(") && !plain.contains("SaolaWrapRow"), "{plain}");
     }
 
     #[test]

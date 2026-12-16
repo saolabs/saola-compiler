@@ -847,6 +847,25 @@ mod tests {
     }
 
     #[test]
+    fn prop_named_like_jinja_global_falls_back_when_absent() {
+        // laravel-rust có hàm toàn cục `error()`: prop `error` vắng mặt từng in ra chính hàm đó
+        let view = "@props(error: string = '', count: number = 2, old: any)\n<template>\n<p>[{{ error }}|{{ count }}|{{ old }}]</p>\n</template>";
+        let ssr = compile_ssr(&SourceSplitter::default().split(view).unwrap(), Whitespace::Php).unwrap();
+        let mut env = minijinja::Environment::new();
+        env.add_function("error", |_: &str| String::from("lỗi"));
+        env.add_function("count", |_: minijinja::Value| 0);
+        env.add_function("old", |_: &str| String::from("cũ"));
+        env.add_function("truthy", |v: minijinja::Value| v.is_true());
+        env.add_template("v", &ssr).unwrap();
+        let t = env.get_template("v").unwrap();
+        let strip = |s: String| s.split("<!--").map(|p| p.split_once("-->").map_or(p, |(_, r)| r)).collect::<String>();
+        let out = strip(t.render(minijinja::context! { __VIEW_ID__ => "v" }).unwrap());
+        assert!(out.contains("[|2|]"), "{out}");
+        let out = strip(t.render(minijinja::context! { __VIEW_ID__ => "v", error => "Sai", count => 5, old => vec![1] }).unwrap());
+        assert!(out.contains("[Sai|5|[1]]"), "{out}");
+    }
+
+    #[test]
     fn named_slots_fill_and_render_on_web() {
         // nơi dùng: `#slot` trên phần tử HTML và trên `<template>`, cùng nội dung mặc định
         let page = "@use('cards.card' as Card)\n<template>\n<Card>\n<h2 #slot=\"header\">Tiêu đề</h2>\nThân\n<template #slot=\"footer\"><a>1</a><a>2</a></template>\n</Card>\n</template>";

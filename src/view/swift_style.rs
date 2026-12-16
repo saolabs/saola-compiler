@@ -451,9 +451,6 @@ impl Styler {
             _ => Justify::Start,
         };
         let wrap = if flow == Flow::Row && self.word(n, "flex-wrap").is_some_and(|w| w == "wrap") {
-            if !super::swift::kt() {
-                self.warns.add("CSS: flex-wrap: wrap chưa hỗ trợ trên SwiftUI (dòng không xuống hàng)");
-            }
             Some(self.px(n, "row-gap").unwrap_or(0.0))
         } else {
             None
