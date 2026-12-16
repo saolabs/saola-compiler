@@ -10,6 +10,7 @@
 //! khi SSR chuyển sang sidecar Node cần cân nhắc lại chính sách này (§16).
 
 mod ast;
+mod computed_reads;
 mod condense;
 mod css;
 mod emit_js;
@@ -512,7 +513,12 @@ fn build_table(parts: &SourceParts) -> Result<SymbolTable, ViewError> {
 fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<Compiled, ViewError> {
     let parts = &*hoist_stylesheet_links(with_imports(with_auth(parts)?)?);
     check_scope(parts)?;
-    let script_data = parse_scripts(&parts.cleaned_content)?;
+    let mut script_data = parse_scripts(&parts.cleaned_content)?;
+    // hàm script đọc trần `@computed` → `get$tên()` (runtime không có tên trần)
+    let computed = computed_names(&parts.declarations)?;
+    for c in &mut script_data.setup_content {
+        *c = computed_reads::rewrite(c, &computed)?;
+    }
     // `<link rel=stylesheet>`/`<style>`/`<script>` nằm TRONG `<template>`: PHP gom vào cấu hình rồi bỏ khỏi `render()`; chưa làm
     if rx_asset_in_template().is_match(&blade_comment::blank(parts.blade.as_bytes())) {
         return Err(ViewError::Unsupported("<link rel=stylesheet>/<style>/<script> nằm trong <template> (PHP gom vào cấu hình)".into()));
@@ -994,6 +1000,18 @@ function aiClient(): unknown { return null; }
         assert!(out.contains("(event) => changeV(v + 1)"), "{out}");
         assert!(out.contains("[\"v\"]"));
         assert!(unsupported("@const([a, b, c] = useState(0))\n<template><p>x</p></template>").contains("hai tên"));
+    }
+
+    #[test]
+    fn script_reads_of_computed_call_the_getter() {
+        // trước đây thân hàm giữ `shown` trần, trong khi runtime chỉ có `get$shown` → ReferenceError lúc chạy
+        let head = "@state rows: any[] = []\n@computed shown: any[] = rows.filter(r => r.x)\n<template><p @click(total())>x</p></template>\n<script setup>\nfunction total() { return shown.length }\nfunction other(shown: number) { return shown * 2 }\n</script>";
+        let inside = "<template><p @click(total())>x</p></template>\n<script setup>\n@state(rows: any[] = [])\n@computed(shown: any[] = rows.filter(r => r.x))\nfunction total() { return shown.length }\nfunction other(shown: number) { return shown * 2 }\n</script>";
+        for src in [head, inside] {
+            let out = compile_view(&SourceSplitter::default().split(src).unwrap(), "assets/", Whitespace::Php, false).unwrap();
+            assert!(out.script.body.contains("function total() { return get$shown().length }"), "{}", out.script.body);
+            assert!(out.script.body.contains("function other(shown: number) { return shown * 2 }"), "{}", out.script.body);
+        }
     }
 
     #[test]

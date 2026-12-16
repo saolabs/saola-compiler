@@ -26,6 +26,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 oxc_parser = "0.162.0"
 oxc_allocator = "0.162.0"
 oxc_ast = "0.162.0"
+oxc_ast_visit = "0.162.0"
 oxc_span = "0.162.0"
 oxc_syntax = "0.162.0"
 
