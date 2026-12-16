@@ -15,6 +15,8 @@ fn main() {
         }
     }
     match args.as_slice() {
+        // saola-kit in tên/phiên bản compiler đang dùng, để bản cũ trên PATH không lọt qua im lặng
+        [flag] if flag == "--version" || flag == "-V" => println!("rust-saoc {}", env!("CARGO_PKG_VERSION")),
         [cmd, gate] if cmd == "gate" => run_gate(gate),
         [cmd, file] if cmd == "expr-census" => expr_census(file),
         [cmd, file, rest @ ..] if cmd == "view-render" => view_render(file, rest, false),

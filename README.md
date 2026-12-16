@@ -4,11 +4,14 @@ Compiler for Saola `.sao` views, written in Rust. One parse, several targets:
 
 - **JS** — the client view class (`rust-saoc view-file X.sao`), hydration ids shared with the server output.
 - **Jinja (SSR)** — a MiniJinja template that emits the hydration markers the Saola client claims (`rust-saoc view-ssr X.sao`).
+- **Blade** — the same SSR markers for Laravel PHP apps.
+- **Native** — SwiftUI, Jetpack Compose or native desktop Rust for a whole app context (`rust-saoc native-build`), driven by `saola:build` in saola-kit.
 
 ```bash
 cargo install saola-compiler      # installs the `rust-saoc` binary
 rust-saoc view-file page.sao > page.js
 rust-saoc view-ssr  page.sao > page.html
+rust-saoc --version               # saola:build prints the compiler it uses
 ```
 
 `rust-saoc compile <file|-> --json [--view-path= --emit=js|blade|both --view-format= --fn= --factory= --asset-prefix= --strict-urls]`
