@@ -344,7 +344,10 @@ impl P {
         if n == 0 {
             return;
         }
-        self.add_text("\n");
+        // Ends mid-line (`<b #if>…</b><i #else>…</i>.`): no line break to carry, or a space shows before the next inline text.
+        if end_of_line {
+            self.add_text("\n");
+        }
         self.newline_done = end_of_line;
         for k in 0..n {
             if chainable && cont && k == n - 1 {

@@ -853,6 +853,19 @@ mod tests {
     }
 
     #[test]
+    fn hash_if_chain_ending_mid_line_adds_no_space() {
+        let view = "@props(k: string = 'b')\n<template>\n<p>A <b #if=\"k === 'b'\">x</b><i #else>y</i>.</p>\n</template>";
+        let ssr = compile_ssr(&SourceSplitter::default().split(view).unwrap(), Whitespace::Php).unwrap();
+        let mut env = minijinja::Environment::new();
+        env.add_template("v", &ssr).unwrap();
+        let html = env.get_template("v").unwrap().render(minijinja::context! { __VIEW_ID__ => "v" }).unwrap();
+        // as a browser shows it: tags out, whitespace runs collapsed
+        let text = regex::Regex::new(r"<[^>]*>").unwrap().replace_all(&html, "");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(text, "A x.", "{html}");
+    }
+
+    #[test]
     fn prop_named_like_jinja_global_falls_back_when_absent() {
         // laravel-rust có hàm toàn cục `error()`: prop `error` vắng mặt từng in ra chính hàm đó
         let view = "@props(error: string = '', count: number = 2, old: any)\n<template>\n<p>[{{ error }}|{{ count }}|{{ old }}]</p>\n</template>";
@@ -1101,6 +1114,12 @@ mod cache_tests {
 
 /// HTML Jinja (đích SSR) của view: thân template, chưa có vỏ trang. Cùng IR, cùng id với `compile_render`.
 pub fn compile_ssr(parts: &SourceParts, ws: Whitespace) -> Result<String, ViewError> {
+    compile_ssr_for(parts, ws, None)
+}
+
+/// HTML Jinja (đích SSR) kèm đường dẫn / tên view (`web.layouts.site`, `layouts/site.sao`, `web.modules.home.index`)
+/// để tự bọc layout gốc và trang không `@extends` vào shell hệ thống `__system__ ~ 'app'` mà không cần viết `@pageStart`/`@pageEnd`.
+pub fn compile_ssr_for(parts: &SourceParts, ws: Whitespace, view_path: Option<&str>) -> Result<String, ViewError> {
     let parts = &*hoist_stylesheet_links(with_imports(with_auth(parts)?)?);
     check_scope(parts)?;
     let script_data = parse_scripts(&parts.cleaned_content)?;
@@ -1123,19 +1142,43 @@ pub fn compile_ssr(parts: &SourceParts, ws: Whitespace) -> Result<String, ViewEr
     let decls = shell::parse_decls(&parts.declarations, &lower)?;
     let head = emit_jinja::prelude(&decls, &lower)?;
     let body = emit_jinja::render(&view, &table, &script_data.scope_class)?;
-    // `@pageStart … @pageEnd` = phần thân nằm TRONG tài liệu của hệ thống (Blade: include `_system.page.begin/end`). Ở Jinja, view hệ thống là
-    // template CHA: layout kế thừa nó (`{% extends __system__ ~ 'app' %}`) và đặt thân vào `{% block page %}` — bọc ở mức văn bản nên id/marker
-    // của thân không đổi so với JS (JS bỏ hai directive này).
-    let extends_system = has_page_wrapper(&parts.blade);
-    let assets = if extends_system || body.contains("{% extends") { head_asset_block(&parts.cleaned_content) } else { String::new() };
+    // Layout gốc (`layouts/*`) và trang không kế thừa layout (`modules/**` không có `@extends`) tự bọc vào view hệ thống
+    // (`{% extends __system__ ~ 'app' %}{% block page %}…{% endblock %}`), vẫn giữ nhận diện `@pageStart … @pageEnd` cũ để tương thích.
+    let has_extends = body.contains("{% extends");
+    let extends_system = !has_extends && (has_page_wrapper(&parts.blade) || is_root_shell_view(view_path));
+    let assets = if extends_system || has_extends { head_asset_block(&parts.cleaned_content) } else { String::new() };
     let head_blocks = emit_jinja::head_sections(&view)?;
     if extends_system {
         return Ok(format!("{head}{{% extends (__system__ ~ 'app') %}}{{% block page %}}{body}{{% endblock %}}{head_blocks}{assets}"));
     }
     if !head_blocks.is_empty() {
-        return Err(ViewError::Unsupported("@section('meta:…') chỉ có nghĩa ở trang (@pageStart … @pageEnd) hoặc view có @extends".into()));
+        return Err(ViewError::Unsupported("@section('meta:…') chỉ có nghĩa ở layout/trang gốc hoặc view có @extends".into()));
     }
     Ok(format!("{head}{body}{assets}"))
+}
+
+/// View là layout gốc (`layouts/*`) hoặc trang gốc (`modules/**`): mọi view trong `components/` / `partials/` hay thư viện UI là mảnh HTML trần.
+fn is_root_shell_view(view_path: Option<&str>) -> bool {
+    if uilib::in_library_view() {
+        return false;
+    }
+    let Some(raw) = view_path else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    let no_ext = trimmed.strip_suffix(".sao").or_else(|| trimmed.strip_suffix(".SAO")).unwrap_or(trimmed);
+    let segments: Vec<String> = no_ext
+        .split(|c| c == '/' || c == '\\' || c == '.')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    if segments.len() < 2 {
+        return false;
+    }
+    let parents = &segments[..segments.len() - 1];
+    let is_root_dir = parents.iter().any(|s| s == "layouts" || s == "modules");
+    let is_fragment_dir = parents.iter().any(|s| s == "components" || s == "partials");
+    is_root_dir && !is_fragment_dir
 }
 
 /// `<link rel="stylesheet" href="…">` tĩnh của view (đứng ngoài `<template>`, hoặc đã được đưa ra ngoài) là tài nguyên `<head>`: bản PHP đăng ký
@@ -1186,4 +1229,53 @@ fn imported_names(imports: &str) -> std::collections::HashSet<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod ssr_shell_tests {
+    use super::{compile_ssr_for, Whitespace};
+    use crate::source::SourceSplitter;
+
+    fn render_ssr(src: &str, view_path: Option<&str>) -> String {
+        let parts = SourceSplitter::default().split(src).unwrap();
+        compile_ssr_for(&parts, Whitespace::Php, view_path).unwrap()
+    }
+
+    #[test]
+    fn root_layouts_and_standalone_pages_wrap_in_system_shell_automatically() {
+        let shell_prefix = "{% extends (__system__ ~ 'app') %}{% block page %}";
+
+        let layout_src = "<template><div>@useBlock('content')</div></template>";
+        assert!(render_ssr(layout_src, Some("web.layouts.site")).starts_with(shell_prefix));
+        assert!(render_ssr(layout_src, Some("layouts/site.sao")).starts_with(shell_prefix));
+
+        let standalone_page = "<template><main>Hello</main></template>";
+        assert!(render_ssr(standalone_page, Some("web.modules.home.index")).starts_with(shell_prefix));
+        assert!(render_ssr(standalone_page, Some("modules/home/index.sao")).starts_with(shell_prefix));
+
+        let child_page = "<template>@extends(__layout__ + 'site')\n@block('content')<p>Hi</p>@endblock</template>";
+        let child_out = render_ssr(child_page, Some("web.modules.home.index"));
+        assert!(!child_out.contains("__system__ ~ 'app'"));
+        assert!(child_out.contains("{% extends"));
+
+        let component_src = "<template><div>Card</div></template>";
+        assert!(!render_ssr(component_src, Some("web.components.card")).contains("__system__"));
+        assert!(!render_ssr(component_src, Some("web.modules.todos.components.item")).contains("__system__"));
+
+        let legacy_src = "<template>\n@pageStart\n<div>Legacy</div>\n@pageEnd\n</template>";
+        assert!(render_ssr(legacy_src, None).starts_with(shell_prefix));
+    }
+
+    #[test]
+    fn nested_foreach_uses_distinct_loop_identity_params() {
+        use super::{compile_file, FileNames, ViewFormat};
+        let src = "@props { lines: any[] = [] }\n<template><div #foreach=\"lines as line\"><span #foreach=\"line as tk\">{{ tk.x }}</span></div></template>";
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let names = FileNames { view_path: "components.code-block", component: "View", factory: "Factory", format: ViewFormat::Class };
+        let out = compile_file(&parts, "/assets/", Whitespace::Php, false, &names).unwrap();
+        assert!(out.contains("__loopIdentity: any)"), "{out}");
+        assert!(out.contains("__loopIdentity2: any)"), "{out}");
+        assert!(out.contains("${__loopIdentity}-${__loopIdentity2}"), "{out}");
+        assert!(!out.contains("${__loopIdentity}-${__loopIdentity}"), "{out}");
+    }
 }

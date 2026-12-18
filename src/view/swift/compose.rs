@@ -81,6 +81,9 @@ impl TextKv {
         if let Some(m) = self.get("maxLines") {
             v.push(format!("maxLines = {m}"));
         }
+        if let Some(w) = self.get("softWrap") {
+            v.push(format!("softWrap = {w}"));
+        }
         v
     }
 
@@ -154,6 +157,19 @@ fn stack_head_kt(l: &Look, modifier: &str) -> String {
     }
 }
 
+fn rich_text_call(spans: Vec<String>, kv: &TextKv, mods: &[String], ind: usize) -> Vec<String> {
+    let p = pad(ind);
+    let mut args = kv.text_args();
+    let m = chain(mods);
+    if !m.is_empty() {
+        args.push(format!("modifier = {m}"));
+    }
+    let mut v = vec![format!("{p}Text(text = buildAnnotatedString {{")];
+    v.extend(spans);
+    v.push(format!("{p}}}{}{})", if args.is_empty() { "" } else { ", " }, args.join(", ")));
+    v
+}
+
 fn text_call(text: &str, kv: &TextKv, mods: &[String], p: &str) -> String {
     let mut args = vec![format!("text = {}", kv.caps(text))];
     args.extend(kv.text_args());
@@ -176,9 +192,17 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
     let (blade, _await) = strip_await(&blade);
     let view = parse_view(&blade)?;
     let mut warnings = Vec::new();
-    let (nodes, title) = page(view, name, load, &mut warnings)?;
+    let (nodes, title, layout_vars, _layout_scripts, layout_states) = page_with_vars(view, name, load, &mut warnings)?;
+    // như SwiftUI: state của layout thành state của trang (trùng tên với trang: dùng của trang), @props của layout giữ mặc định/giá trị @extends
+    let mut names_only = names_only;
+    let own: Vec<String> = names_only.iter().flat_map(|d| match d { Decl::State(v) => v.iter().map(|s| s.name.clone()).collect(), _ => Vec::new() }).collect();
+    let extra: Vec<StateDecl> = layout_states.into_iter().filter(|s| !own.contains(&s.name)).collect();
+    if !extra.is_empty() {
+        names_only.insert(0, Decl::State(extra));
+    }
 
     let mut cx = Cx::new();
+    cx.layout_vars = layout_vars.into_iter().map(|(n, t, e)| (n, (t, e))).collect();
     if uses_auth {
         cx.reactive_global.set(true);
     }
@@ -194,6 +218,7 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
     let mut ctor = Vec::new();
     let mut ctor_args = Vec::new();
     let mut params = Vec::new();
+    let mut page_args = Vec::new();
     let mut binds = Vec::new();
     for d in &names_only {
         match d {
@@ -207,6 +232,8 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
                     ctor.push(format!("var {}: {}", ident(&v.name), swift_name(ty)));
                     ctor_args.push(ident(&v.name));
                     params.push(format!("{}: {} = {default}", ident(&v.name), swift_name(ty)));
+                    // dữ liệu trang của server: khoá vắng giữ mặc định của prop (như `static func page` của SwiftUI)
+                    page_args.push(format!("{0} = d[{1}].let {{ if (it is SaolaValue.Null) {default} else {2} }}", ident(&v.name), swift_str(&v.name), coerce("it", Ty::Val, ty)?));
                     binds.push(format!("    m.{0} = {0}", ident(&v.name)));
                 }
             }
@@ -377,6 +404,9 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
         out.push('\n');
     }
     out.push_str("    }\n}\n");
+    if !has_children {
+        out.push_str(&format!("\n/** Màn của route dựng từ dữ liệu trang server gửi (`@props` của handler). */\n@Composable\nfun {name}Page(d: SaolaValue) {{\n    {name}({})\n}}\n", page_args.join(", ")));
+    }
     let out = super::splice_lib_imports(out, "import dev.saola.saolanative.*\n");
     Ok(SwiftOutput { code: out, warnings })
 }
@@ -423,7 +453,7 @@ pub fn routes_kotlin(json: &str, context: &str, source: &str, package: &str) -> 
     for r in routes {
         let (Some(name), Some(component)) = (r["name"].as_str(), r["component"].as_str()) else { continue };
         let view = view_struct_name(component.strip_prefix(&prefix).unwrap_or(component));
-        out.push_str(&format!("            {} -> {view}()\n", q(name)));
+        out.push_str(&format!("            {} -> SaolaPageData(route) {{ d -> {view}Page(d) }}\n", q(name)));
     }
     out.push_str("            else -> Text(\"Route chưa có màn hình: ${route.name}\")\n        }\n    }\n}\n");
     Ok(out)
@@ -437,7 +467,12 @@ impl Emit<'_> {
                 let text = collapse(&decode_entities(t)?);
                 Ok(if text.is_empty() { vec![] } else { vec![format!("{p}Text(text = {})", swift_str(&text))] })
             }
-            Node::Echo { expr, .. } => Ok(vec![format!("{p}Text(text = saolaText({}))", self.cx.expr(expr)?)]),
+            Node::Echo { expr, escaped } => {
+                if !escaped {
+                    self.cx.notes.borrow_mut().push(super::RAW_ECHO_NOTE.into());
+                }
+                Ok(vec![format!("{p}Text(text = saolaText({}))", self.cx.expr(expr)?)])
+            }
             Node::If(block) => self.if_kt(block, ind),
             Node::Foreach(f) => self.foreach_kt(f, ind),
             Node::Element(e) => self.element(e, ind),
@@ -530,8 +565,21 @@ impl Emit<'_> {
             return unsupported(format!("{name} (callback con→cha của @include, N5)"));
         }
         let mut args = Vec::new();
+        // như SwiftUI: đối số theo kiểu prop khai báo của con (`current: string` nhận `page.slug` → chuỗi), prop không khai báo bỏ qua
+        let known = crate::view::swift::COMPONENT_PROPS.with(|m| m.borrow().get(&view_struct_name(path)).cloned());
         for (k, e) in &i.data {
-            args.push(format!("{} = {}", ident(k), self.cx.expr(e)?));
+            let v = match known.as_ref().map(|props| props.iter().find(|(n, _)| n == k).map(|(_, t)| *t)) {
+                Some(Some(want)) => {
+                    let (c, ct) = self.cx.tx(e)?;
+                    coerce(&c, ct, want)?
+                }
+                Some(None) => {
+                    self.cx.notes.borrow_mut().push(format!("<{}> không khai báo prop `{k}`: bị bỏ qua", view_struct_name(path)));
+                    continue;
+                }
+                None => self.cx.expr(e)?,
+            };
+            args.push(format!("{} = {v}", ident(k)));
         }
         if let Some(st) = self.sty {
             if st.has_user_css {
@@ -579,6 +627,81 @@ impl Emit<'_> {
         v.extend(inner);
         v.push(format!("{}}}", pad(ind)));
         Ok(wrap_text_at(&TextKv::parse(&look.text), v, ind))
+    }
+
+    /// Thân `buildAnnotatedString` cho đoạn chữ có thẻ inline; `None` khi có thứ `AnnotatedString` không vẽ được
+    /// (liên kết, `#if`/`@foreach`, thẻ có sự kiện hay đã đổi thành khối) để gọi đường dựng khối.
+    fn rich_kt(&mut self, parent: Option<&StyleNode>, children: &[Node], ind: usize) -> R<Option<Vec<String>>> {
+        let p = pad(ind);
+        let mut out = Vec::new();
+        let saved = self.stack.len();
+        if let Some(n) = parent {
+            self.stack.push(StyleNode { info: n.info.clone(), comp: n.comp.clone() });
+        }
+        let mut complete = true;
+        for c in children {
+            match c {
+                Node::Text(t) => {
+                    let mut flat = decode_entities(t)?.split(char::is_whitespace).collect::<Vec<_>>().join(" ");
+                    while flat.contains("  ") {
+                        flat = flat.replace("  ", " ");
+                    }
+                    if !(flat.is_empty() || (flat.trim().is_empty() && t.contains('\n'))) {
+                        out.push(format!("{p}append({})", super::swift_str(&flat)));
+                    }
+                }
+                Node::Echo { .. } => {
+                    if let Some(t) = self.text_of(std::slice::from_ref(c))? {
+                        out.push(format!("{p}append({t})"));
+                    }
+                }
+                Node::Element(e) if e.tag == "br" => out.push(format!("{p}append(\"\\n\")")),
+                Node::Element(e) if e.tag != "a" && e.events.is_empty() => {
+                    let mut kv = TextKv::default();
+                    let mut node = None;
+                    if let Some(st) = self.sty {
+                        let n = st.node(&self.stack, self.elem_info(e)?);
+                        if !st.is_inline(&n) {
+                            complete = false;
+                            break;
+                        }
+                        kv = TextKv::parse(&st.look(&n, self.parent, None, &e.tag).text);
+                        node = Some(n);
+                    }
+                    let tag_default = match e.tag.as_str() {
+                        "strong" | "b" => Some(("fontWeight", "FontWeight.Bold")),
+                        "em" | "i" => Some(("fontStyle", "FontStyle.Italic")),
+                        "code" | "kbd" | "samp" => Some(("fontFamily", "FontFamily.Monospace")),
+                        _ => None,
+                    };
+                    if let Some((k, v)) = tag_default.filter(|(k, _)| kv.get(k).is_none()) {
+                        kv.0.push((k.into(), v.into()));
+                    }
+                    let mut args = kv.style_args();
+                    args.retain(|a| !a.starts_with("lineHeight") && !a.starts_with("textAlign"));
+                    if let Some(color) = kv.get("color") {
+                        args.push(format!("color = {color}"));
+                    }
+                    let Some(inner) = self.rich_kt(node.as_ref(), &e.children, ind + 1)? else {
+                        complete = false;
+                        break;
+                    };
+                    if args.is_empty() {
+                        out.extend(inner);
+                    } else {
+                        out.push(format!("{p}withStyle(SpanStyle({})) {{", args.join(", ")));
+                        out.extend(inner);
+                        out.push(format!("{p}}}"));
+                    }
+                }
+                _ => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        self.stack.truncate(saved);
+        Ok(complete.then_some(out))
     }
 
     pub(super) fn element_kt(&mut self, e: &Element, ind: usize) -> R<Vec<String>> {
@@ -766,17 +889,55 @@ impl Emit<'_> {
                 self.form_submit = saved;
                 r?
             }
-            _ if matches!(tag, "main" | "div" | "section" | "header" | "footer" | "nav" | "article" | "aside" | "ul" | "ol" | "fieldset" | "li")
-                || (matches!(tag, "span" | "p") && self.text_of(&e.children)?.is_none()) => {
+            _ if matches!(tag, "main" | "div" | "section" | "header" | "footer" | "nav" | "article" | "aside" | "ul" | "ol" | "fieldset" | "li" | "dl" | "details" | "figure" | "blockquote" | "hgroup" | "table" | "thead" | "tbody" | "tfoot" | "tr")
+                || (matches!(tag, "span" | "p" | "td" | "th" | "dd" | "dt" | "figcaption") && self.text_of(&e.children)?.is_none()) => {
                 if e.events.iter().any(|x| x.name == "click") {
                     return unsupported(format!("@click trên <{tag}> (dùng <button>)"));
                 }
                 let mut mods = style_mods.clone();
                 mods.extend(behaviour.iter().cloned());
+                // `<table>` thẳng cột: các ô là con phẳng của `SaolaTable`, `tr` chỉ đánh dấu đầu hàng
+                let table = match tag {
+                    "table" => Some("SaolaTable"),
+                    "tr" => Some("SaolaTableRow"),
+                    "thead" | "tbody" | "tfoot" => Some("SaolaTableGroup"),
+                    _ => None,
+                };
+                if let Some(call) = table.filter(|_| look.as_ref().is_none_or(|l| super::table_flow(tag, l))) {
+                    let inner = match &look {
+                        Some(l) => self.children_of(e, node.as_ref(), Some(l), ind + 1)?,
+                        None => self.nodes(&e.children, ind + 1)?,
+                    };
+                    let m = chain(&mods);
+                    let args = if call == "SaolaTable" && !m.is_empty() { format!("(modifier = {m})") } else { String::new() };
+                    let mut v = vec![format!("{p}{call}{args} {{")];
+                    v.extend(inner);
+                    v.push(format!("{p}}}"));
+                    match &look {
+                        Some(l) => wrap_text_at(&TextKv::parse(&l.text), v, ind),
+                        None => v,
+                    }
+                } else {
                 match &look {
                     Some(l) => match self.text_of(&e.children)?.filter(|_| !has_pseudo) {
                         Some(t) => vec![text_call(&t, &own_kv, &mods, &p)],
-                        None => self.stack_kt(e, node.as_ref(), l, &mods, ind)?,
+                        None => {
+                            // một thẻ con đơn độc (chip mã, `nowrap`) vẫn dựng thành view để giữ hộp và luật xuống dòng của nó
+                            let mixed = e.children.iter().filter(|c| !matches!(c, Node::Text(t) if t.trim().is_empty())).nth(1).is_some();
+                            let paragraph = mixed && l.flow == Flow::Block && !has_pseudo && Self::inline_only(&e.children);
+                            if let Some(spans) = paragraph.then(|| self.rich_kt(node.as_ref(), &e.children, ind + 2)).transpose()?.flatten() {
+                                rich_text_call(spans, &own_kv, &mods, ind)
+                            } else {
+                            let mut v = self.stack_kt(e, node.as_ref(), l, &mods, ind)?;
+                            if l.scroll_x && super::scrolls_x(&v, "softWrap = false") {
+                                // cuộn là lớp trong cùng: nằm trong padding/khung
+                                let mut inner = vec![".saolaScrollX()".to_string()];
+                                inner.extend(mods.iter().cloned());
+                                v = self.stack_kt(e, node.as_ref(), l, &inner, ind)?;
+                            }
+                            v
+                            }
+                        }
                     },
                     None => {
                         let row = matches!(tag, "li" | "span" | "p") || e.classes.iter().any(|c| c == "row");
@@ -792,10 +953,17 @@ impl Emit<'_> {
                         v
                     }
                 }
+                }
             }
-            "p" | "span" | "code" | "label" | "legend" | "small" | "strong" | "b" | "em" | "i" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            "p" | "span" | "code" | "label" | "legend" | "small" | "strong" | "b" | "em" | "i" | "pre" | "td" | "th" | "caption" | "time" | "kbd" | "mark" | "abbr" | "cite" | "dt" | "dd" | "summary" | "figcaption" | "sub" | "sup" | "u" | "s" | "del" | "ins" | "q" | "samp" | "var" | "address" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 let Some(text) = self.text_of(&e.children)? else {
-                    return unsupported(format!("<{tag}> chứa phần tử con (chữ trộn thẻ inline, N5)"));
+                    let spans = if Self::inline_only(&e.children) { self.rich_kt(node.as_ref(), &e.children, ind + 2)? } else { None };
+                    let Some(spans) = spans else {
+                        return unsupported(format!("<{tag}> chứa phần tử con (chữ trộn thẻ inline, N5)"));
+                    };
+                    let mut mods = style_mods.clone();
+                    mods.extend(behaviour.iter().cloned());
+                    return Ok(wrap_hidden(rich_text_call(spans, &own_kv, &mods, ind), &hidden, ind));
                 };
                 let mut kv = own_kv.clone();
                 if look.is_none() {
@@ -825,6 +993,7 @@ impl Emit<'_> {
                 mods.extend(behaviour.iter().cloned());
                 vec![text_call(&text, &kv, &mods, &p)]
             }
+            "hr" => vec![format!("{p}HorizontalDivider()")],
             "img" => {
                 let Some(src) = self.attr(e, "src")? else { return unsupported("<img> cần src") };
                 let mut all = style_mods.clone();
@@ -863,6 +1032,39 @@ mod tests {
 
     fn kotlin(src: &str, css: &[&str]) -> R<SwiftOutput> {
         compile_compose_css(&SourceSplitter::default().split(src).unwrap(), "Demo", "demo.sao", "app.gen", None, css)
+    }
+
+    #[test]
+    fn layout_state_and_props_become_page_fields_when_the_layout_is_flattened() {
+        // layout dùng chung cho mọi trang: @state của nó (ngăn kéo mở/đóng) và @props (`drawer`) phải dịch được như SwiftUI
+        let layout = SourceSplitter::default().split("@props drawer: boolean = false\n@state open: boolean = false\n<template>\n<nav><button #if=\"drawer\" @click(setOpen(true))>m</button></nav>\n<footer>\n@useBlock('content')\n</footer>\n</template>").unwrap();
+        let (lparts, decls, _) = native_parts(&layout).unwrap();
+        super::super::register_layout_vars("layouts.kshell", &decls);
+        let lview = parse_view(&lparts.blade).unwrap();
+        let load = |n: &str| (n == "layouts.kshell").then(|| lview.clone());
+        let page = "<template>\n@extends('layouts.kshell', { drawer: true })\n@block('content')\n<p>x</p>\n@endblock\n</template>";
+        let out = compile_compose_css(&SourceSplitter::default().split(page).unwrap(), "P", "p.sao", "app.gen", Some(&load), &[]).unwrap();
+        assert!(out.code.contains("var open by mutableStateOf"), "{}", out.code);
+        assert!(out.code.contains("open = true"), "{}", out.code);
+    }
+
+    #[test]
+    fn include_args_follow_the_child_prop_types() {
+        // `current: string` của con nhận `page.slug` (SaolaValue): Kotlin không tự đổi kiểu như JS, nên cha phải ép
+        let child = SourceSplitter::default().split("@props { nav: any[] = [], current: string = '' }\n<template>\n<p>{{ current }}</p>\n</template>").unwrap();
+        let (_, decls, _) = native_parts(&child).unwrap();
+        crate::view::swift::register_component_props("ComponentsKnav", &decls);
+        let c = kotlin("@props page: Record<string, any> = {}\n<template>\n@include('components.knav', { nav: [], current: page.slug, extra: 1 })\n</template>", &[]).unwrap();
+        assert!(c.code.contains("ComponentsKnav(nav = ") && c.code.contains("current = saolaText(page[\"slug\"])"), "{}", c.code);
+        assert!(!c.code.contains("extra ="), "{}", c.code);
+    }
+
+    #[test]
+    fn a_route_screen_is_built_from_the_page_data() {
+        // như `static func page` của SwiftUI: khoá có trong dữ liệu server thì dùng (ép kiểu prop), vắng thì giữ mặc định
+        let c = kotlin("@props { title: string = 'x', seo: Record<string, any> = {} }\n<template>\n<p>{{ title }}</p>\n</template>", &[]).unwrap().code;
+        assert!(c.contains("fun DemoPage(d: SaolaValue) {"), "{c}");
+        assert!(c.contains("title = d[\"title\"].let { if (it is SaolaValue.Null) \"x\" else saolaText(it) }"), "{c}");
     }
 
     #[test]
@@ -959,15 +1161,15 @@ mod tests {
 
     #[test]
     fn unsupported_constructs_are_named_for_compose_too() {
-        let e = kotlin("<template>\n<table></table>\n</template>", &[]).unwrap_err().to_string();
-        assert!(e.contains("<table>") && e.contains("Compose"), "{e}");
+        let e = kotlin("<template>\n<canvas></canvas>\n</template>", &[]).unwrap_err().to_string();
+        assert!(e.contains("<canvas>") && e.contains("Compose"), "{e}");
     }
 
     #[test]
     fn routes_table_is_kotlin() {
         let json = r#"{"web":{"routes":[{"name":"web.todos","path":"/","component":"web.todo"}],"href":{"links":{"api.todos.index":["api","/api/todos"]},"primary":"http://x"}}}"#;
         let k = routes_kotlin(json, "web", "dist-runtime.json", "app.gen").unwrap();
-        for want in ["package app.gen", "val initial = \"web.todos\"", "SaolaRoutes.apiURL = apiURL", "\"api.todos.index\" to (\"api\" to \"/api/todos\")", "\"web.todos\" -> Todo()", "fun Screen(route: SaolaRoute)"] {
+        for want in ["package app.gen", "val initial = \"web.todos\"", "SaolaRoutes.apiURL = apiURL", "\"api.todos.index\" to (\"api\" to \"/api/todos\")", "\"web.todos\" -> SaolaPageData(route) { d -> TodoPage(d) }", "fun Screen(route: SaolaRoute)"] {
             assert!(k.contains(want), "thiếu `{want}`:\n{k}");
         }
         assert!(!k.contains("i18nJSON"), "không có bảng ngôn ngữ thì không nạp:\n{k}");

@@ -82,6 +82,8 @@ pub struct Parent {
 }
 
 pub struct Look {
+    /// `overflow(-x): auto|scroll`: nội dung không xuống dòng được thì cuộn ngang
+    pub scroll_x: bool,
     /// biểu thức Swift Bool: ẩn phần tử (`display: none`)
     pub hidden: Option<String>,
     pub flow: Flow,
@@ -100,7 +102,7 @@ pub struct Look {
     pub styled: bool,
     pub grow: bool,
     pub marker: Option<String>,
-    /// `position: fixed`: đối số của `.saolaFixed(…)` (ra khỏi luồng, neo theo mép màn hình)
+    /// lời gọi theo `position`: `saolaFixed(…)` (ra khỏi luồng, neo theo mép màn hình) hoặc `saolaSticky(…)`
     pub fixed: Option<String>,
     /// `display: grid` với `grid-template-columns` biết được: các `GridItem` của `LazyVGrid`
     pub grid: Option<Vec<String>>,
@@ -110,7 +112,7 @@ pub struct Look {
 
 impl Look {
     pub fn block() -> Look {
-        Look { hidden: None, flow: Flow::Block, gap: 0.0, cross: Align::Stretch, justify: Justify::Start, text: vec![], boxed: vec![], outer: vec![], margin_top: 0.0, margin_bottom: 0.0, styled: false, grow: false, marker: None, fixed: None, grid: None, wrap: None }
+        Look { scroll_x: false, hidden: None, flow: Flow::Block, gap: 0.0, cross: Align::Stretch, justify: Justify::Start, text: vec![], boxed: vec![], outer: vec![], margin_top: 0.0, margin_bottom: 0.0, styled: false, grow: false, marker: None, fixed: None, grid: None, wrap: None }
     }
 
     pub fn row() -> Look {
@@ -333,6 +335,12 @@ impl Styler {
 
     // ───── bố cục ─────
 
+    /// `display` còn là inline: được gộp vào đoạn chữ của cha.
+    pub(super) fn is_inline(&self, n: &StyleNode) -> bool {
+        let (hidden, shown) = self.display(n);
+        hidden.is_none() && shown.starts_with("inline")
+    }
+
     fn display(&self, n: &StyleNode) -> (Option<String>, String) {
         // (điều kiện ẩn, giá trị hiển thị khi hiện)
         let mut hidden: Option<String> = None;
@@ -387,7 +395,9 @@ impl Styler {
 
     /// `position: fixed` → `.saolaFixed(…)`: bên nào có `top/right/bottom/left` thì neo bên đó, có cả hai bên thì giãn.
     fn fixed(&self, n: &StyleNode) -> Option<String> {
-        if super::swift::kt() || self.word(n, "position").as_deref() != Some("fixed") {
+        let position = self.word(n, "position");
+        let sticky = position.as_deref() == Some("sticky");
+        if !sticky && (super::swift::kt() || position.as_deref() != Some("fixed")) {
             return None;
         }
         let side = |p: &str| -> Option<f64> {
@@ -399,6 +409,16 @@ impl Styler {
             Some(len_px(&raw, self.em(n)).unwrap_or_else(|| first_px(&raw)))
         };
         let (t, r, b, l) = (side("top"), side("right"), side("bottom"), side("left"));
+        if sticky {
+            if super::swift::kt() {
+                self.warns.add("CSS: position:sticky chưa có trên Android, phần tử cuộn theo trang");
+                return None;
+            }
+            if t.is_none() {
+                self.warns.add("CSS: position:sticky trên native chỉ neo theo `top`, phần tử cuộn theo trang");
+            }
+            return t.map(|t| format!("saolaSticky(top: {})", num(t)));
+        }
         let h = match (l, r) {
             (Some(_), Some(_)) => ".leading", (None, Some(_)) => ".trailing", _ => ".leading",
         };
@@ -406,7 +426,7 @@ impl Styler {
             (None, Some(_)) => ".bottom", _ => ".top",
         };
         Some(format!(
-            "alignment: Alignment(horizontal: {}, vertical: {}), top: {}, leading: {}, bottom: {}, trailing: {}, fillWidth: {}, fillHeight: {}",
+            "saolaFixed(alignment: Alignment(horizontal: {}, vertical: {}), top: {}, leading: {}, bottom: {}, trailing: {}, fillWidth: {}, fillHeight: {})",
             h, v, num(t.unwrap_or(0.0)), num(l.unwrap_or(0.0)), num(b.unwrap_or(0.0)), num(r.unwrap_or(0.0)),
             l.is_some() && r.is_some(), t.is_some() && b.is_some()
         ))
@@ -420,6 +440,9 @@ impl Styler {
                 Some("column") | Some("column-reverse") => Flow::Col,
                 _ => Flow::Row,
             }
+        } else if tag == "tr" && self.word(n, "display").is_none() {
+            // a table row's cells sit side by side (`display: table-row`)
+            Flow::Row
         } else {
             Flow::Block
         };
@@ -433,7 +456,8 @@ impl Styler {
         } else {
             None
         };
-        let flow = if grid.is_some() { Flow::Col } else { flow };
+        // Compose chưa có lưới nhiều cột (xếp dọc), nhưng vẫn phải giữ `gap` giữa các ô
+        let flow = if grid.is_some() || (super::swift::kt() && display.contains("grid") && flow == Flow::Block) { Flow::Col } else { flow };
         let gap_prop = if flow == Flow::Row { "column-gap" } else { "row-gap" };
         let gap = if flow == Flow::Block { 0.0 } else { self.px(n, gap_prop).unwrap_or(0.0) };
         let cross = match self.word(n, "align-items").as_deref() {
@@ -514,14 +538,19 @@ impl Styler {
         let max_w = max_w.map(|m| min_w.map_or(m, |l| m.max(l)));
         let max_h = max_h.map(|m| min_h.map_or(m, |l| m.max(l)));
         let block_level = !matches!(display.as_str(), "inline" | "inline-block" | "inline-flex");
-        let fill_x = w_full || max_w_full && w.is_none() || (parent.stretch && block_level && w.is_none() && !(parent.flow == Flow::Row)) || (grow && parent.flow == Flow::Row);
-        let fill_y = h_full || (grow && parent.flow == Flow::Col);
+        // ô bảng lấp đầy cột (viền, nền liền mạch như `border-collapse`)
+        let cell = matches!(tag, "td" | "th");
+        let fill_x = cell || w_full || max_w_full && w.is_none() || (parent.stretch && block_level && w.is_none() && !(parent.flow == Flow::Row)) || (grow && parent.flow == Flow::Row);
+        let fill_y = cell || h_full || (grow && parent.flow == Flow::Col);
         let align = match self.word(n, "text-align").as_deref() {
             Some("center") => ".center",
             Some("right") | Some("end") => ".trailing",
             // cột flex: khung phải căn nội dung theo `align-items`, nếu không cả ngăn xếp nằm sát trái
             _ if flow == Flow::Col && cross == Align::Center => ".center",
             _ if flow == Flow::Col && cross == Align::End => ".trailing",
+            // hàng flex: khung phải căn nội dung theo `justify-content` (vd badge số `.step-num`)
+            _ if flow == Flow::Row && justify == Justify::Center => ".center",
+            _ if flow == Flow::Row && justify == Justify::End => ".trailing",
             _ => ".leading",
         };
         let _ = align;
@@ -556,9 +585,15 @@ impl Styler {
                 }
             }
             // `flex: 1` trong hàng: chia phần còn lại (fillMaxWidth sẽ nuốt hết chiều ngang của anh em)
-            if grow && parent.flow == Flow::Row {
-                boxed.retain(|m| m != ".fillMaxWidth()");
-                boxed.push(format!(".saolaFlex({}f)", kn(grow_by)));
+            // `min-width: 0` / vùng cuộn-cắt: CSS cho co dưới min-content (dòng code dài không được nới cả trang)
+            let shrinks = min_w == Some(0.0) || ["overflow", "overflow-x"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("hidden" | "clip" | "auto" | "scroll")));
+            let rigid = self.word(n, "flex-shrink").as_deref() == Some("0");
+            if parent.flow == Flow::Row && (grow || shrinks || rigid) {
+                if grow {
+                    boxed.retain(|m| m != ".fillMaxWidth()");
+                }
+                let shrinks = if rigid { ", rigid = true" } else if shrinks { ", shrinks = true" } else { "" };
+                boxed.push(format!(".saolaFlex({}f{shrinks})", kn(if grow { grow_by } else { 0.0 })));
             }
             if grow && parent.flow == Flow::Col {
                 boxed.retain(|m| m != ".fillMaxHeight()");
@@ -570,6 +605,12 @@ impl Styler {
         if w.is_some() && flow == Flow::Row && !clips {
             boxed.insert(0, ".fixedSize(horizontal: true, vertical: false)".into());
         }
+        // chữ trong ô xuống dòng như web: `SaolaTable` đo chiều cao theo bề ngang cột sẽ cắt thành "…"
+        // đoạn văn và tiêu đề không bao giờ bị cắt "…" như web, trừ khi CSS khai chiều cao
+        let prose = matches!(tag, "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") && h.is_none() && max_h.is_none() && !flex;
+        if cell || prose && !kt() {
+            boxed.insert(0, ".fixedSize(horizontal: false, vertical: true)".into());
+        }
         let mut frame: Vec<String> = Vec::new();
         match (w, max_w) {
             (Some(w), _) => {
@@ -579,6 +620,9 @@ impl Styler {
             (None, mw) => {
                 if let Some(v) = min_w {
                     frame.push(format!("minWidth: {}", tf(v)));
+                } else if clips && (mw.is_some() || fill_x) {
+                    // Hộp cuộn/cắt: CSS cho co dưới min-content, không để một dòng `pre` nới cả trang
+                    frame.push("minWidth: 0".into());
                 }
                 match (mw, fill_x) {
                     (Some(v), _) => frame.push(format!("maxWidth: {}", tf(v))),
@@ -604,7 +648,14 @@ impl Styler {
             }
         }
         if !frame.is_empty() {
-            frame.push(format!("alignment: {align}"));
+            let col_top = matches!(flow, Flow::Block | Flow::Col)
+                && !matches!(self.word(n, "justify-content").as_deref(), Some("center" | "flex-end" | "end"));
+            let frame_align = if (max_h.is_some() || fill_y || col_top) && align == ".leading" {
+                ".topLeading"
+            } else {
+                align
+            };
+            frame.push(format!("alignment: {frame_align}"));
             boxed.push(format!(".frame({})", frame.join(", ")));
             // CSS `max-height` chỉ là trần: hộp cao theo nội dung (kể cả `overflow: auto`, chỉ cuộn khi vượt trần).
             // `.frame(maxHeight:)` của SwiftUI lại giãn hết chỗ được cho, nên giữ chiều cao tự nhiên kẹp trong [min, max]
@@ -669,7 +720,8 @@ impl Styler {
 
         let marker = self.marker(n);
         let fixed = self.fixed(n);
-        Look { hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker, fixed, grid, wrap }
+        let scroll_x = ["overflow", "overflow-x"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("auto" | "scroll")));
+        Look { scroll_x, hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker, fixed, grid, wrap }
     }
 
     fn marker(&self, n: &StyleNode) -> Option<String> {
@@ -881,12 +933,11 @@ impl Styler {
             if let Some(w) = self.chain(n, "font-weight", Scheme::Light, &conv, Some("FontWeight.Normal")) {
                 out.push(format!("fontWeight={w}"));
             }
-            match self.word(n, "font-family").as_deref().map(|f| f.split(',').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').to_string()) {
-                Some(f) if matches!(f.as_str(), "monospace" | "ui-monospace" | "menlo" | "monaco" | "courier" | "courier new" | "consolas") => out.push("fontFamily=FontFamily.Monospace".into()),
-                Some(f) if matches!(f.as_str(), "serif" | "ui-serif" | "georgia" | "times" | "times new roman") => out.push("fontFamily=FontFamily.Serif".into()),
-                Some(f) if matches!(f.as_str(), "" | "system-ui" | "-apple-system" | "sans-serif" | "ui-sans-serif" | "inherit" | "blinkmacsystemfont" | "segoe ui" | "helvetica" | "helvetica neue" | "arial" | "ui-rounded") => {}
-                Some(f) => self.warns.add(format!("CSS: font-family `{f}` chưa nạp được, dùng font hệ thống")),
-                None => {}
+            match self.word(n, "font-family").as_deref().map(font_family) {
+                Some(Ok(Family::Mono)) => out.push("fontFamily=FontFamily.Monospace".into()),
+                Some(Ok(Family::Serif)) => out.push("fontFamily=FontFamily.Serif".into()),
+                Some(Ok(_)) | None => {}
+                Some(Err(f)) => self.warns.add(format!("CSS: font-family `{f}` chưa nạp được, dùng font hệ thống")),
             }
             if let Some(lh) = self.word(n, "line-height") {
                 let px = if let Ok(m) = lh.parse::<f64>() { Some(m * size) } else { len_px(&lh, size) };
@@ -936,6 +987,10 @@ impl Styler {
         }
         if own("white-space") && matches!(self.word(n, "white-space").as_deref(), Some("nowrap") | Some("pre")) {
             out.push("maxLines=1".into());
+            // không xuống dòng: thiếu chỗ thì Compose không được bẻ từ (token `.tok` mất chữ), như `fixedSize` bên SwiftUI
+            if self.word(n, "text-overflow").as_deref() != Some("ellipsis") {
+                out.push("softWrap=false".into());
+            }
         }
     }
 
@@ -967,16 +1022,15 @@ impl Styler {
                 };
                 self.chain(n, "font-weight", Scheme::Light, &conv, Some(".regular"))
             };
-            let design = match self.word(n, "font-family").as_deref().map(|f| f.split(',').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').to_string()) {
-                Some(f) if matches!(f.as_str(), "monospace" | "ui-monospace" | "menlo" | "monaco" | "courier" | "courier new" | "consolas") => Some(".monospaced"),
-                Some(f) if matches!(f.as_str(), "serif" | "ui-serif" | "georgia" | "times" | "times new roman") => Some(".serif"),
-                Some(f) if f == "ui-rounded" => Some(".rounded"),
-                Some(f) if matches!(f.as_str(), "" | "system-ui" | "-apple-system" | "sans-serif" | "ui-sans-serif" | "inherit" | "blinkmacsystemfont" | "segoe ui" | "helvetica" | "helvetica neue" | "arial") => None,
-                Some(f) => {
+            let design = match self.word(n, "font-family").as_deref().map(font_family) {
+                Some(Ok(Family::Mono)) => Some(".monospaced"),
+                Some(Ok(Family::Serif)) => Some(".serif"),
+                Some(Ok(Family::Rounded)) => Some(".rounded"),
+                Some(Ok(Family::Sans)) | None => None,
+                Some(Err(f)) => {
                     self.warns.add(format!("CSS: font-family `{f}` chưa nạp được, dùng font hệ thống"));
                     None
                 }
-                None => None,
             };
             let mut args = vec![format!("size: {}", trim_f(size))];
             if let Some(w) = weight {
@@ -1071,10 +1125,11 @@ fn grid_columns(raw: &str, gap: f64) -> Option<Vec<String>> {
     let item = |tok: &str| -> Option<String> {
         let t = tok.trim();
         if let Some(px) = t.strip_suffix("px").and_then(|v| v.parse::<f64>().ok()) {
-            return Some(format!("GridItem(.fixed({}), spacing: {})", num(px), num(gap)));
+            return Some(format!("GridItem(.fixed({}), spacing: {}, alignment: .top)", num(px), num(gap)));
         }
         let flexible = t.ends_with("fr") || t == "auto" || t.starts_with("minmax(") || t == "1fr";
-        flexible.then(|| format!("GridItem(.flexible(), spacing: {})", num(gap)))
+        // ô lưới CSS mặc định `align-items: stretch`: nội dung ô thấp hơn hàng nằm trên đỉnh, không căn giữa như GridItem
+        flexible.then(|| format!("GridItem(.flexible(), spacing: {}, alignment: .top)", num(gap)))
     };
     let mut out = Vec::new();
     for tok in split_ws(raw) {
@@ -1204,5 +1259,42 @@ fn weight_kw(raw: &str) -> String {
     match k.parse::<f64>() {
         Ok(n) => (((n / 100.0).round().clamp(1.0, 9.0)) as i64 * 100).to_string(),
         Err(_) => k,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Family {
+    Mono,
+    Serif,
+    Rounded,
+    Sans,
+}
+
+/// The first family of a `font-family` list native draws, as CSS falls back along the list
+/// (`"SF Mono", Menlo, monospace` is monospaced). `Err(first)` when none is known.
+fn font_family(list: &str) -> Result<Family, String> {
+    let names: Vec<String> = list.split(',').map(|f| f.trim().trim_matches(|c| c == '"' || c == '\'').to_lowercase()).collect();
+    for f in &names {
+        match f.as_str() {
+            "monospace" | "ui-monospace" | "menlo" | "monaco" | "courier" | "courier new" | "consolas" => return Ok(Family::Mono),
+            "serif" | "ui-serif" | "georgia" | "times" | "times new roman" => return Ok(Family::Serif),
+            "ui-rounded" => return Ok(Family::Rounded),
+            "" | "system-ui" | "-apple-system" | "sans-serif" | "ui-sans-serif" | "inherit" | "blinkmacsystemfont" | "segoe ui" | "helvetica" | "helvetica neue" | "arial" => return Ok(Family::Sans),
+            _ => {}
+        }
+    }
+    Err(names.into_iter().next().unwrap_or_default())
+}
+
+#[cfg(test)]
+mod font_family_tests {
+    use super::{font_family, Family};
+
+    #[test]
+    fn falls_back_along_the_list_like_css() {
+        assert_eq!(font_family("\"SF Mono\", \"JetBrains Mono\", Menlo, monospace"), Ok(Family::Mono));
+        assert_eq!(font_family("\"Avenir Next\", \"Segoe UI\", system-ui, sans-serif"), Ok(Family::Sans));
+        assert_eq!(font_family("Georgia"), Ok(Family::Serif));
+        assert_eq!(font_family("\"Brand Font\""), Err("brand font".into()));
     }
 }

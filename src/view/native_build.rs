@@ -1,4 +1,4 @@
-//! `native-build`: biên dịch cả thư mục view của một context sang mã nguồn Swift (`platforms/ios/generated`, N3 §3.2).
+//! `native-build`: biên dịch cả thư mục view của một context sang mã nguồn Swift (`platforms/apple/generated`, N3 §3.2).
 //! Mỗi `.sao` (trừ `layouts/`) thành một struct đặt tên theo đường dẫn (`swift::view_struct_name`); layout `layouts.x` được giải qua
 //! `layout::resolve` nếu có `layouts/x.sao`; CSS của dự án áp cho mọi view; `SaolaGenerated.swift` từ `dist-runtime.json` nếu có.
 //! Tệp sinh ra mở đầu bằng `// Sinh bởi rust-saoc`: lần sau tệp không còn view tương ứng bị xoá, tệp viết tay (`*.native.swift`) không bao giờ bị đụng.

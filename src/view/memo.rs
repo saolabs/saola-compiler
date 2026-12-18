@@ -143,8 +143,14 @@ fn scan(children: &str, item_var: &str, has_key_var: bool, own_keys: &BTreeSet<S
         if after.first() == Some(&b':') && (prev == b'{' || prev == b',') {
             continue;
         }
-        // hằng config tĩnh đã hoist: __scN / __frN
+        // hằng config tĩnh đã hoist: __scN / __frN và biến định danh vòng lặp lồng nhau (__loopIdentity2…)
         if (name.starts_with("__sc") || name.starts_with("__fr")) && name[4..].chars().all(|c| c.is_ascii_digit()) && name.len() > 4 {
+            continue;
+        }
+        if let Some(rest) = name.strip_prefix("__loopIdentity")
+            && !rest.is_empty()
+            && rest.chars().all(|c| c.is_ascii_digit())
+        {
             continue;
         }
         if matches!(name.as_str(), "__loop" | "__loopKey" | "__loopIndex") {

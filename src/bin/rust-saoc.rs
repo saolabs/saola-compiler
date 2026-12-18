@@ -1229,7 +1229,7 @@ fn view_file(file: &str, format: saola_compiler::view::ViewFormat, view_path: &s
     }
 }
 
-/// `native-build <thư mục view> --out=<platforms/ios/generated> [--runtime=<dist-runtime.json>] [--context=web] [--css=<tệp>]… [--css-dir=<thư mục>]`
+/// `native-build <thư mục view> --out=<platforms/apple/generated> [--runtime=<dist-runtime.json>] [--context=web] [--css=<tệp>]… [--css-dir=<thư mục>]`
 fn native_build(dir: &str, flags: &[String]) {
     use saola_compiler::view::native_build::{build_swiftui, css_in, Options};
     use std::path::{Path, PathBuf};
@@ -1378,11 +1378,11 @@ fn view_swiftui(file: &str, flags: &[String]) {
 
 fn view_ssr(file: &str) {
     use saola_compiler::source::SourceSplitter;
-    use saola_compiler::view::{compile_ssr, Whitespace};
+    use saola_compiler::view::{compile_ssr_for, Whitespace};
     saola_compiler::view::uilib::mark_source(Some(std::path::Path::new(file)), None);
     let text = std::fs::read_to_string(file).expect("đọc được tệp");
     let parts = SourceSplitter::default().split(&text).expect("tách được");
-    match compile_ssr(&parts, Whitespace::Php) {
+    match compile_ssr_for(&parts, Whitespace::Php, Some(file)) {
         Ok(j) => print!("{j}"),
         Err(e) => {
             println!("UNSUPPORTED: {e}");
@@ -1401,7 +1401,7 @@ fn view_ssr(file: &str) {
 /// `--client-helpers`. Cờ làm đổi nghĩa mà chưa hỗ trợ nên bị từ chối (thoát 2): `--sandbox`, `--directives`.
 fn compile_cmd(file: &str, flags: &[String]) {
     use saola_compiler::source::SourceSplitter;
-    use saola_compiler::view::{compile_file, compile_ssr, is_typescript, FileNames, ViewFormat, Whitespace};
+    use saola_compiler::view::{compile_file, compile_ssr_for, is_typescript, FileNames, ViewFormat, Whitespace};
     let (mut view_path, mut component, mut factory) = ("parity.view".to_string(), "View".to_string(), "ViewFactory".to_string());
     let (mut format, mut asset_prefix, mut emit) = (ViewFormat::Class, "static/saola/web/assets/".to_string(), "both".to_string());
     let mut strict_urls = false;
@@ -1455,7 +1455,14 @@ fn compile_cmd(file: &str, flags: &[String]) {
     let blade = if emit == "js" {
         String::new()
     } else {
-        match compile_ssr(&parts, Whitespace::Php) {
+        let ssr_path = if view_path != "parity.view" {
+            Some(view_path.as_str())
+        } else if file != "-" {
+            Some(file)
+        } else {
+            None
+        };
+        match compile_ssr_for(&parts, Whitespace::Php, ssr_path) {
             Ok(j) => j,
             Err(e) if emit == "both" => {
                 warnings.push(format!("ssr: {e}"));

@@ -411,11 +411,17 @@ impl<'a> Emitter<'a> {
         let mut keys = BTreeSet::new();
         self.state_vars(&f.source, &mut keys);
         let key_js = f.key.as_ref().map(|k| self.js_expr(k, false));
-        self.loop_scopes.push(key_js.clone().unwrap_or_else(|| "__loopIdentity".to_string()));
-        let params = if self.ts {
-            format!("({}: any, __loopKey: any, __loopIndex: any, __loop: any, __loopIdentity: any)", f.item)
+        let depth = self.loop_scopes.len();
+        let id_var = if depth == 0 {
+            "__loopIdentity".to_string()
         } else {
-            format!("({}, __loopKey, __loopIndex, __loop, __loopIdentity)", f.item)
+            format!("__loopIdentity{}", depth + 1)
+        };
+        self.loop_scopes.push(key_js.clone().unwrap_or_else(|| id_var.clone()));
+        let params = if self.ts {
+            format!("({}: any, __loopKey: any, __loopIndex: any, __loop: any, {id_var}: any)", f.item)
+        } else {
+            format!("({}, __loopKey, __loopIndex, __loop, {id_var})", f.item)
         };
         let children = self.children_list(&f.children, &format!("{indent}        "))?;
         let memo = foreach_memo_mode(&children, &f.item, false, &keys, &self.state_names());

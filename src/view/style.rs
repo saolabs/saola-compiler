@@ -306,6 +306,13 @@ fn media_of(query: &str, width: f64, breaks: &mut BTreeSet<u32>, warns: &Warns) 
     None
 }
 
+/// `@import '@saolaui/saola-ui.css'`: CSS web của một thư viện component. Native gọi thẳng component của thư viện
+/// (vẽ theo token của nó), nên bỏ qua tệp này là đúng, không phải thiếu sót cần báo.
+fn imports_ui_library(rule: &str) -> bool {
+    let target = rule.trim_start_matches("@import").trim().trim_start_matches("url(").trim_matches(|c| c == '"' || c == '\'' || c == ')' || c == ' ');
+    target.strip_prefix('@').and_then(|t| t.split('/').next()).is_some_and(|name| super::uilib::library(name).is_some())
+}
+
 impl Sheet {
     pub fn parse(css: &str, warns: &Warns) -> Sheet {
         Sheet::parse_at(css, VIEW_W, warns)
@@ -324,7 +331,7 @@ impl Sheet {
             let Some(open) = find_top_brace(rest) else {
                 // at-rule không có khối (`@import …;`, `@charset`)
                 if let Some(semi) = rest.find(';') {
-                    if rest.starts_with("@import") {
+                    if rest.starts_with("@import") && !imports_ui_library(&rest[..semi]) {
                         warns.add("@import trong CSS không được nạp: gộp tệp vào danh sách CSS của dự án");
                     }
                     rest = rest[semi + 1..].trim_start();
@@ -1540,6 +1547,16 @@ mod tests {
     fn decls_for(css: &str, chain: &[ElemInfo], node: &ElemInfo) -> Decls {
         let chain: Vec<Rc<ElemInfo>> = chain.iter().cloned().map(Rc::new).collect();
         collect(&sheet(css), &chain, node, None)
+    }
+
+    #[test]
+    fn importing_a_ui_library_css_is_not_a_missing_file() {
+        crate::view::uilib::test_library();
+        let w = Warns::default();
+        Sheet::parse("@import '@saolaui/saola-ui.css';\n.a { color: red; }", &w);
+        assert!(w.take().is_empty());
+        Sheet::parse("@import './other.css';", &w);
+        assert_eq!(w.take().len(), 1, "a project file is still reported");
     }
 
     #[test]
