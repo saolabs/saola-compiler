@@ -90,8 +90,8 @@ pub(super) fn native_parts<'a>(parts: &'a SourceParts) -> R<(std::borrow::Cow<'a
             if type_only {
                 continue;
             }
-            // module TS của app được dịch sang Swift chạy trên runtime JS (`jsmod`); chưa cài cầu nối (đích Kotlin/desktop) thì từ chối như trước
-            if !kt() && super::jsmod::bridge::active() {
+            // module TS của app được dịch sang Swift/Kotlin chạy trên runtime JS (`jsmod`); chưa cài cầu nối (desktop) thì từ chối như trước
+            if super::jsmod::bridge::active() {
                 super::jsmod::bridge::record(&line).map_err(|e| ViewError::Unsupported(format!("native: {e}: {line}")))?;
                 continue;
             }
@@ -148,6 +148,31 @@ pub fn compile_swiftui_css(parts: &SourceParts, name: &str, source: &str, load: 
     }
 }
 
+/// `<script setup>` dịch qua jsmod: hàm của layout chạy cùng script của trang (một hàm `__setup`); trùng tên là lỗi, không để cái này đè cái kia.
+fn script_setup_text(page_script: &str, layout_scripts: &[String]) -> R<String> {
+    let mut text = page_script.to_string();
+    if !layout_scripts.is_empty() {
+        let mut seen: Vec<String> = super::jsmod::script_shape(page_script).map(|s| s.names.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
+        let mut parts = Vec::new();
+        for t in layout_scripts {
+            let shape = super::jsmod::script_shape(t).map_err(|e| ViewError::Unsupported(format!("<script setup> của layout: {e}")))?;
+            for (n, _) in &shape.names {
+                if seen.contains(n) {
+                    return unsupported(format!("`{n}` khai báo cả ở layout lẫn ở trang (hai script chạy chung một hàm)"));
+                }
+                seen.push(n.clone());
+            }
+            parts.push(t.clone());
+        }
+        parts.push(page_script.to_string());
+        text = parts.join("\n\n");
+    }
+    if text.trim().is_empty() {
+        return unsupported("không có <script setup> để dịch qua jsmod");
+    }
+    Ok(text)
+}
+
 fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Option<&dyn Fn(&str) -> Option<View>>, css: &[&str], script_mode: bool) -> R<SwiftOutput> {
     let (parts, names_only, uses_auth) = native_parts(parts)?;
     check_scope(&parts)?;
@@ -157,6 +182,7 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
     let (blade, _cache) = strip_cache(&parts.blade)?;
     let (blade, _await) = strip_await(&blade);
     let view = parse_view(&blade)?;
+    let layout_css = layout_styles(view.clone(), name, load);
     let mut warnings = Vec::new();
     let (nodes, title, layout_vars, layout_scripts, layout_states) = page_with_vars(view, name, load, &mut warnings)?;
     let mut names_only = names_only;
@@ -166,27 +192,7 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
     if !extra.is_empty() {
         names_only.insert(0, Decl::State(extra));
     }
-    let mut setup_text = page_script.clone();
-    if script_mode && !layout_scripts.is_empty() {
-        // hàm của layout chạy cùng script của trang (một hàm `__setup`); trùng tên với trang là lỗi, không để cái này đè cái kia
-        let mut seen: Vec<String> = super::jsmod::script_shape(&page_script).map(|s| s.names.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
-        let mut parts_text = Vec::new();
-        for t in &layout_scripts {
-            let shape = super::jsmod::script_shape(t).map_err(|e| ViewError::Unsupported(format!("<script setup> của layout: {e}")))?;
-            for (n, _) in &shape.names {
-                if seen.contains(n) {
-                    return unsupported(format!("`{n}` khai báo cả ở layout lẫn ở trang (hai script chạy chung một hàm)"));
-                }
-                seen.push(n.clone());
-            }
-            parts_text.push(t.clone());
-        }
-        parts_text.push(page_script.clone());
-        setup_text = parts_text.join("\n\n");
-    }
-    if script_mode && setup_text.trim().is_empty() {
-        return unsupported("không có <script setup> để dịch qua jsmod");
-    }
+    let setup_text = if script_mode { script_setup_text(&page_script, &layout_scripts)? } else { page_script.clone() };
 
     let mut cx = Cx::new();
     cx.layout_vars = layout_vars.into_iter().map(|(n, t, e)| (n, (t, e))).collect();
@@ -321,6 +327,7 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
         None => "title: \"\"".to_string(),
     };
     let mut all_css: Vec<&str> = css.to_vec();
+    all_css.extend(layout_css.iter().map(String::as_str));
     if !parts.style.trim().is_empty() {
         all_css.push(&parts.style);
     }
@@ -375,6 +382,8 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
         }
     }
     warnings.extend(cx.notes.take());
+    let declared = funcs.iter().map(|f| f.name.as_str()).chain(script_info.iter().flat_map(|i| i.names.iter().map(|(n, _)| n.as_str())));
+    warnings.extend(dead_hooks(declared, &["mounted", "onMounted"]));
     warnings.sort();
     warnings.dedup();
     out.push_str(&format!("        NativeShell({title_arg}{shell_args}{}) {{\n", full_screen_arg()));
@@ -518,7 +527,7 @@ pub fn routes_swift(json: &str, context: &str, source: &str) -> Result<String, S
         let view = view_struct_name(component.strip_prefix(&prefix).unwrap_or(component));
         out.push_str(&format!("        case {}: return AnyView(SaolaPageData(route: route) {{ d in {view}.page(d) }})\n", q(name)));
     }
-    out.push_str("        default: return AnyView(Text(\"Route chưa có màn hình: \\(route.name)\"))\n        }\n    }\n}\n");
+    out.push_str("        default: return AnyView(SaolaMissingScreen(route: route))\n        }\n    }\n}\n");
     Ok(out)
 }
 
@@ -556,6 +565,8 @@ thread_local! {
     static LAYOUT_VARS: RefCell<HashMap<String, Vec<LayoutDecl>>> = RefCell::new(HashMap::new());
     /// `<script setup>` của layout: hàm của nó (vd `closeNav`) được nút layout gọi sau khi trải phẳng, nên đi cùng script của trang.
     static LAYOUT_SCRIPTS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// `<style>` của layout: trải phẳng vào trang thì quy tắc của nó phải đi theo, như CSS toàn trang trên web.
+    static LAYOUT_STYLES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
     /// `@state` của layout: sau khi trải phẳng, nút của layout đọc/ghi chúng nên chúng là state của trang.
     static LAYOUT_STATES: RefCell<HashMap<String, Vec<StateDecl>>> = RefCell::new(HashMap::new());
 }
@@ -668,6 +679,21 @@ pub(super) fn register_component_props(struct_name: &str, decls: &[Decl]) {
 pub(super) fn register_layout_script(layout: &str, parts: &SourceParts) {
     let text = parse_scripts(&parts.cleaned_content).map(|s| s.setup_content.join("\n\n")).unwrap_or_default();
     LAYOUT_SCRIPTS.with(|m| m.borrow_mut().insert(layout.to_string(), text));
+    LAYOUT_STYLES.with(|m| m.borrow_mut().insert(layout.to_string(), parts.style.clone()));
+}
+
+/// `<style>` của chuỗi layout mà trang `@extends`, layout ngoài cùng trước (quy tắc trong hơn và của trang thắng).
+fn layout_styles(view: View, name: &str, load: Option<&dyn Fn(&str) -> Option<View>>) -> Vec<String> {
+    let Some(load) = load else { return Vec::new() };
+    let used: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let record = |n: &str| {
+        used.borrow_mut().push(n.to_string());
+        load(n)
+    };
+    // lỗi layout được lượt dịch chính báo
+    let _ = page(view, name, Some(&record), &mut Vec::new());
+    let used = used.into_inner();
+    LAYOUT_STYLES.with(|m| used.iter().rev().filter_map(|n| m.borrow().get(n).filter(|s| !s.trim().is_empty()).cloned()).collect())
 }
 
 pub(super) fn register_layout_vars(layout: &str, decls: &[Decl]) {
@@ -750,6 +776,7 @@ fn swift_name(ty: Ty) -> &'static str {
             Ty::Str => "String",
             Ty::Bool => "Boolean",
             Ty::Num => "Double",
+            Ty::Int => "Long",
             Ty::Val => "SaolaValue",
             Ty::Http => "SaolaHttpService",
             Ty::Void => "Unit",
@@ -759,6 +786,7 @@ fn swift_name(ty: Ty) -> &'static str {
         Ty::Str => "String",
         Ty::Bool => "Bool",
         Ty::Num => "Double",
+        Ty::Int => "Int",
         Ty::Val => "SaolaValue",
         Ty::Http => "SaolaHttpService",
         Ty::Void => "Void",
@@ -770,7 +798,7 @@ fn default_of(ty: Ty) -> &'static str {
         Ty::Str => "\"\"",
         Ty::Bool => "false",
         Ty::Num if kt() => "0.0",
-        Ty::Num => "0",
+        Ty::Num | Ty::Int => "0",
         _ if kt() => "SaolaValue.Null",
         _ => "SaolaValue.null",
     }
@@ -797,6 +825,10 @@ const KT_KEYWORDS: &[&str] = &[
 ];
 
 fn ident(name: &str) -> String {
+    // Compose đặt model của trang là `m`: biến `m` của view (vd `@foreach(list as m)`) sẽ đè lên nó
+    if kt() && name == "m" {
+        return "m_".into();
+    }
     if (if kt() { KT_KEYWORDS } else { KEYWORDS }).contains(&name) { format!("`{name}`") } else { name.to_string() }
 }
 
@@ -856,6 +888,8 @@ struct Cx {
     setters: HashMap<String, String>,
     fns: HashMap<String, FnSig>,
     locals: RefCell<Vec<(String, Ty)>>,
+    /// Bộ đếm của hàm đang dịch (xem `ts::int_counters`).
+    counters: RefCell<std::collections::HashSet<String>>,
     /// cây con lớn tách thành hàm `@ViewBuilder` riêng: Swift giải cả `body` thành một hệ ràng buộc kiểu, thời gian tăng phi tuyến theo cỡ body
     hoisted: RefCell<Vec<String>>,
     /// biến vòng lặp đang mở: (tên, kiểu Swift)
@@ -884,6 +918,10 @@ fn coerce(code: &str, from: Ty, to: Ty) -> R<String> {
     if from == to {
         return Ok(code.to_string());
     }
+    if from == Int {
+        let number = if kt() { format!("{code}.toDouble()") } else { format!("Double({code})") };
+        return coerce(&number, Num, to);
+    }
     Ok(match (from, to) {
         (Void, _) | (_, Void) => return unsupported("giá trị rỗng (Void) dùng như một giá trị"),
         (Http, _) | (_, Http) => return unsupported("đối tượng HTTP chỉ để gọi request/get/post/put/patch/delete"),
@@ -891,6 +929,8 @@ fn coerce(code: &str, from: Ty, to: Ty) -> R<String> {
         // literal số nguyên trần (`0`, `1`) khớp cả Double lẫn SaolaValue: ép Double cho Swift khỏi mơ hồ
         (Num, Bool) if !kt() && code.chars().all(|c| c.is_ascii_digit()) => format!("saolaTruthy({code}.0)"),
         (Val | Num | Str, Bool) => format!("saolaTruthy({code})"),
+        // số trần khớp nhiều bản `saolaText` làm Swift mơ hồ
+        (Num, Str) if !kt() && code.chars().all(|c| c.is_ascii_digit()) => format!("saolaText({code}.0)"),
         (Val | Num | Bool, Str) => format!("saolaText({code})"),
         (Val, Num) => format!("saolaNumber({code})"),
         (Str, Num) => format!("saolaNumber(SaolaValue({code}))"),
@@ -935,6 +975,7 @@ impl Cx {
             setters: HashMap::new(),
             fns: HashMap::new(),
             locals: RefCell::new(vec![]),
+            counters: Default::default(),
             hoisted: RefCell::new(vec![]),
             loops: RefCell::new(vec![]),
             hoist_names: RefCell::new(HashMap::new()),
@@ -991,6 +1032,10 @@ impl Cx {
             }
         }
         if let Some((_, t)) = self.locals.borrow().iter().rev().find(|(n, _)| n == name) {
+            if *t == Ty::Int {
+                let id = ident(name);
+                return Some((if kt() { format!("{id}.toDouble()") } else { format!("Double({id})") }, Ty::Num));
+            }
             return Some((ident(name), *t));
         }
         if !self.names.contains_key(name) {
@@ -1033,6 +1078,15 @@ impl Cx {
         coerce(&c, t, ty)
     }
 
+    /// `data-native-scroll-if="biểu thức"`: phần tử thành khung cuộn dọc khi biểu thức đúng (web bỏ qua `data-*`).
+    fn scroll_if(&self, e: &Element) -> R<Option<String>> {
+        let src = e.attrs.iter().find(|a| a.name == "data-native-scroll-if").and_then(|a| match &a.value {
+            super::AttrValue::Static(v) => Some(v),
+            _ => None,
+        });
+        src.map(|v| self.value(&decode_entities(v)?, Ty::Bool)).transpose()
+    }
+
     fn expr(&self, e: &Expr) -> R<String> {
         Ok(self.tx(e)?.0)
     }
@@ -1047,12 +1101,12 @@ impl Cx {
             Expr::Template(parts) => (template(parts, |x| self.expr(x))?, Str),
             Expr::Ident(name) => match self.lookup(name) {
                 Some(found) => found,
-                None if !kt() && super::jsmod::bridge::lookup(name).is_some_and(|r| r.unsupported.is_none() && r.name != "*") => {
+                None if super::jsmod::bridge::lookup(name).is_some_and(|r| r.unsupported.is_none() && r.name != "*") => {
                     let r = super::jsmod::bridge::lookup(name).expect("vừa kiểm");
                     (format!("JSBridge.value({}.ex({}))", r.ident, swift_str(&r.name)), Val)
                 }
                 // `event`/`$event` của handler: object kiểu DOM (target.value, currentTarget, preventDefault…) để mã dịch nguyên văn chạy được
-                None if !kt() && matches!(name.as_str(), "event" | "$event") => (self.event_code.borrow().clone().unwrap_or_else(|| "JSBridge.event()".to_string()), Val),
+                None if matches!(name.as_str(), "event" | "$event") => (self.event_code.borrow().clone().unwrap_or_else(|| "JSBridge.event()".to_string()), Val),
                 // hàm đặt giá trị của @state làm giá trị (`:onChange="setBirthMonth"`): callback cho component con
                 None if !kt() && self.setters.contains_key(name) => {
                     let state = self.setters[name].clone();
@@ -1113,6 +1167,17 @@ impl Cx {
                 match op {
                     BinaryOp::Add if lt == Str || rt == Str => (format!("({} + {})", text(&l, lt)?, text(&r, rt)?), Str),
                     BinaryOp::Concat => (format!("({} + {})", text(&l, lt)?, text(&r, rt)?), Str),
+                    // hai giá trị động: nối hay cộng chỉ biết lúc chạy
+                    BinaryOp::Add if lt == Val && rt == Val => (format!("saolaAdd({l}, {r})"), Val),
+                    BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if lt == Str && rt == Str => {
+                        let sym = match op {
+                            BinaryOp::Lt => "<",
+                            BinaryOp::Le => "<=",
+                            BinaryOp::Gt => ">",
+                            _ => ">=",
+                        };
+                        (format!("({l} {sym} {r})"), Bool)
+                    }
                     BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
                         let (a, b) = nums()?;
                         let sym = match op {
@@ -1176,8 +1241,13 @@ impl Cx {
                 } else {
                     let (r, rt) = self.tx(right)?;
                     // `a || []`, `a || 'x'`, `a && 'x'`: JS trả về một trong hai toán hạng, không phải boolean
-                    if !kt() && rt != Bool {
+                    if rt != Bool {
                         let (lv, rv) = (coerce(&l, lt, Val)?, coerce(&r, rt, Val)?);
+                        if kt() {
+                            // viết tại chỗ để giữ đoản mạch như JS: vế phải chỉ tính khi cần
+                            let (yes, no) = if and { (rv.as_str(), "__v") } else { ("__v", rv.as_str()) };
+                            return Ok((format!("({lv}).let {{ __v -> if (saolaTruthy(__v)) {yes} else {no} }}"), Val));
+                        }
                         return Ok((format!("saolaLogical{}({lv}, {rv})", if and { "And" } else { "Or" }), Val));
                     }
                     (format!("({lc} {} {})", if and { "&&" } else { "||" }, truthy(&r, rt)?), Bool)
@@ -1298,7 +1368,7 @@ impl Cx {
         match callee {
             Expr::Ident(name) if matches!(name.as_str(), "href" | "route") => route(self),
             Expr::Ident(name) if name == "String" => Ok((text_arg(self, args)?, Str, false)),
-            Expr::Ident(name) if !kt() && matches!(name.as_str(), "encodeURIComponent" | "decodeURIComponent") && self.lookup(name).is_none() && !self.fns.contains_key(name) => {
+            Expr::Ident(name) if matches!(name.as_str(), "encodeURIComponent" | "decodeURIComponent") && self.lookup(name).is_none() && !self.fns.contains_key(name) => {
                 let f = if name == "encodeURIComponent" { "saolaEncodeURIComponent" } else { "saolaDecodeURIComponent" };
                 Ok((format!("{f}({})", text_arg(self, args)?), Str, false))
             }
@@ -1309,7 +1379,7 @@ impl Cx {
                 let owner = if kt() && !self.in_method.get() { "m." } else { "" };
                 Ok((format!("{owner}{}({})", ident(name), self.args(args, &want)?.join(", ")), sig.ret, sig.is_async))
             }
-            Expr::Ident(name) if self.lookup(name).is_none() && !kt() && super::jsmod::bridge::lookup(name).is_some() => {
+            Expr::Ident(name) if self.lookup(name).is_none() && super::jsmod::bridge::lookup(name).is_some() => {
                 let r = super::jsmod::bridge::lookup(name).expect("vừa kiểm");
                 if r.name == "*" {
                     return unsupported(format!("`{name}(…)`: import `* as` không gọi trực tiếp"));
@@ -1350,6 +1420,20 @@ impl Cx {
                         _ => unsupported(format!("App.{name}(…) chưa có trên native")),
                     };
                 }
+                // App.Auth.client.<name>(…): đăng nhập theo phiên cookie như web (`api.auth.login|logout|session`)
+                if matches!(&**obj, Expr::Member { obj: auth, name: client, .. } if client == "client"
+                    && matches!(&**auth, Expr::Member { obj: app, name: sub, .. } if sub == "Auth" && matches!(&**app, Expr::Ident(a) if a == "App")))
+                {
+                    let action = match name.as_str() {
+                        "login" | "logout" => name.as_str(),
+                        "refresh" => "session",
+                        _ => return unsupported(format!("App.Auth.client.{name}(…) chưa có trên native (nhận login/logout/refresh)")),
+                    };
+                    self.reactive_global.set(true);
+                    let mut ps = vec![swift_str(action)];
+                    ps.extend(self.args(args, &[Val])?);
+                    return Ok((format!("SaolaAuth.session({})", ps.join(", ")), Void, true));
+                }
                 // App.<Sub>.<name>(…)
                 if let Expr::Member { obj: root, name: sub, .. } = &**obj {
                     if matches!(&**root, Expr::Ident(a) if a == "App") {
@@ -1360,7 +1444,7 @@ impl Cx {
                             ("Router", "navigate") => Ok((format!("SaolaRouter.navigate({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
                             ("Router", "replace") => Ok((format!("SaolaRouter.replace({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
                             ("Router", "back") => Ok(("SaolaRouter.back()".into(), Void, false)),
-                            ("Router", "currentRoute") => {
+                            ("Router", "current" | "currentRoute") => {
                                 let _ = self.args(args, &[])?;
                                 Ok(("SaolaRouter.currentRouteValue()".into(), Val, false))
                             }
@@ -1378,6 +1462,7 @@ impl Cx {
                             ("Http", "request") => Ok((format!("SaolaApp.http.request({})", self.args(args, &[Str, Str, Val])?.join(", ")), Val, true)),
                             ("Http", "get" | "delete") => Ok((format!("SaolaApp.http.{name}({})", self.args(args, &[Str])?.join(", ")), Val, true)),
                             ("Http", "post" | "put" | "patch") => Ok((format!("SaolaApp.http.{name}({})", self.args(args, &[Str, Val])?.join(", ")), Val, true)),
+                            ("Http", "upload") => Ok((format!("SaolaApp.http.upload({})", self.args(args, &[Str, Str, Str, Val])?.join(", ")), Val, true)),
                             ("Http", "setBaseUrl" | "removeHeader") => Ok((format!("SaolaApp.http.{name}({})", self.args(args, &[Str])?.join(", ")), Void, false)),
                             ("Http", "setHeader") => Ok((format!("SaolaApp.http.setHeader({})", self.args(args, &[Str, Str])?.join(", ")), Void, false)),
                             ("Http", "setTimeout") => Ok((format!("SaolaApp.http.setTimeout({})", self.args(args, &[Num])?.join(", ")), Void, false)),
@@ -1547,17 +1632,52 @@ impl Cx {
                     return Ok(("UUID().uuidString.lowercased()".into(), Str, false));
                 }
                 // phương thức của giá trị JS (đối tượng của script/module TS: `client.newProject()`): gọi trong runtime JS, giữ nguyên đối tượng
-                if !kt() {
-                    if let Expr::Ident(n) = &**obj {
-                        if self.lookup(n).is_none() {
-                            if let Some(r) = super::jsmod::bridge::lookup(n).filter(|r| r.unsupported.is_none() && r.name != "*") {
-                                let list = self.val_list(args)?;
-                                return Ok((format!("JSBridge.callMethod({}.ex({}), {}, {list})", r.ident, swift_str(&r.name), swift_str(name)), Val, false));
-                            }
+                if let Expr::Ident(n) = &**obj {
+                    if self.lookup(n).is_none() {
+                        if let Some(r) = super::jsmod::bridge::lookup(n).filter(|r| r.unsupported.is_none() && r.name != "*") {
+                            let list = self.val_list(args)?;
+                            return Ok((format!("JSBridge.callMethod({}.ex({}), {}, {list})", r.ident, swift_str(&r.name), swift_str(name)), Val, false));
                         }
                     }
                 }
+                // `Math.*` là thư viện chuẩn của SaolaScript, chạy bằng helper của runtime (trên đích không có cầu JS)
+                if matches!(&**obj, Expr::Ident(n) if n == "Math" && self.lookup(n).is_none()) && matches!(name.as_str(), "min" | "max" | "floor" | "ceil" | "round" | "abs") {
+                    let mut list = args.iter().map(|a| self.tx(a).and_then(|(c, t)| coerce(&c, t, Val))).collect::<R<Vec<_>>>()?;
+                    // `Math.round` làm tròn nửa lên (-2.5 → -2), khác `round` của PHP
+                    let helper = if name == "round" {
+                        let [x] = args else { return unsupported("Math.round cần đúng một đối số") };
+                        let shifted = Expr::Binary { op: crate::expr::BinaryOp::Add, left: Box::new(x.clone()), right: Box::new(Expr::Num("0.5".into())) };
+                        list = vec![self.tx(&shifted).and_then(|(c, t)| coerce(&c, t, Val))?];
+                        "floor"
+                    } else {
+                        name.as_str()
+                    };
+                    let call = format!("SaolaHelper.call({}, {})", swift_str(helper), helper_args(&list));
+                    return Ok((coerce(&call, Val, Num)?, Num, false));
+                }
                 let (o, t) = self.tx(obj)?;
+                // phương thức JS chạy bằng helper cùng nghĩa của runtime
+                let helper = |h: &str, parts: Vec<String>| format!("SaolaHelper.call({}, {})", swift_str(h), helper_args(&parts));
+                let val = |e: &Expr| self.tx(e).and_then(|(c, t)| coerce(&c, t, Val));
+                match (t, name.as_str(), args) {
+                    (Str | Val, "split", [sep @ Expr::Str(text)]) if !text.is_empty() => return Ok((helper("explode", vec![val(sep)?, coerce(&o, t, Val)?]), Val, false)),
+                    (Val, "join", [] | [_]) => {
+                        let glue = match args.first() {
+                            Some(sep) => val(sep)?,
+                            None => val(&Expr::Str(",".into()))?,
+                        };
+                        return Ok((coerce(&helper("implode", vec![glue, o.clone()]), Val, Str)?, Str, false));
+                    }
+                    (Str | Val, "replaceAll", [from, to]) => {
+                        let call = helper("str_replace", vec![val(from)?, val(to)?, coerce(&o, t, Val)?]);
+                        return Ok((coerce(&call, Val, Str)?, Str, false));
+                    }
+                    (Str | Val, "startsWith" | "endsWith", [part]) => {
+                        let call = helper(if name == "startsWith" { "str_starts_with" } else { "str_ends_with" }, vec![coerce(&o, t, Val)?, val(part)?]);
+                        return Ok((coerce(&call, Val, Bool)?, Bool, false));
+                    }
+                    _ => {}
+                }
                 match (t, name.as_str()) {
                     (Http, "listen") => {
                         let [url, Expr::Ident(f)] = args else { return unsupported("listen(url, hàm) cần một URL và tên một hàm của script") };
@@ -1572,6 +1692,7 @@ impl Cx {
                     (Http, "request") => Ok((format!("{o}.request({})", self.args(args, &[Str, Str, Val])?.join(", ")), Val, true)),
                     (Http, "get" | "delete") => Ok((format!("{o}.{name}({})", self.args(args, &[Str])?.join(", ")), Val, true)),
                     (Http, "post" | "put" | "patch") => Ok((format!("{o}.{name}({})", self.args(args, &[Str, Val])?.join(", ")), Val, true)),
+                    (Http, "upload") => Ok((format!("{o}.upload({})", self.args(args, &[Str, Str, Str, Val])?.join(", ")), Val, true)),
                     (Val, "filter" | "find") => Ok((format!("saola{}({o}, {})", if name == "filter" { "Filter" } else { "Find" }, self.arrow(args, Bool)?), Val, false)),
                     (Val, "map") => Ok((format!("saolaMap({o}, {})", self.arrow(args, Val)?), Val, false)),
                     (Val, "some" | "every") => Ok((format!("saola{}({o}, {})", if name == "some" { "Some" } else { "Every" }, self.arrow(args, Bool)?), Bool, false)),
@@ -1582,16 +1703,24 @@ impl Cx {
                     }
                     (Val, "includes") => Ok((format!("saolaIncludes({o}, {})", self.args(args, &[Val])?[0]), Bool, false)),
                     (Str, "includes") => Ok((format!("saolaIncludes({o}, {})", self.args(args, &[Str])?[0]), Bool, false)),
+                    (Str, "concat") => {
+                        let mut parts = vec![o.clone()];
+                        for a in args {
+                            let (c, t) = self.tx(a)?;
+                            parts.push(text(&c, t)?);
+                        }
+                        Ok((format!("({})", parts.join(" + ")), Str, false))
+                    }
                     (Str, "trim") => Ok((format!("saolaTrim({o})"), Str, false)),
                     (Str, "toLowerCase") => Ok((format!("{o}.{}()", if kt() { "lowercase" } else { "lowercased" }), Str, false)),
                     (Str, "toUpperCase") => Ok((format!("{o}.{}()", if kt() { "uppercase" } else { "uppercased" }), Str, false)),
                     // còn lại (`slice`, `indexOf`, `toFixed`…): gọi bằng runtime JS trên giá trị đã đổi sang JS (chỉ khi có cầu nối JS)
-                    (Val | Str | Num | Bool, _) if !kt() && super::jsmod::bridge::active() => {
+                    (Val | Str | Num | Bool, _) if super::jsmod::bridge::active() => {
                         let recv = coerce(&o, t, Val)?;
                         let list = self.val_list(args)?;
                         Ok((format!("JSBridge.callMethod({recv}, {}, {list})", swift_str(name)), Val, false))
                     }
-                    _ => unsupported(format!("phương thức `.{name}(…)` (nhận filter/map/find/some/every/includes/concat, trim/toLowerCase/toUpperCase, HTTP)")),
+                    _ => unsupported(format!("phương thức `.{name}(…)` (nhận filter/map/find/some/every/includes/concat/join, split/replaceAll/startsWith/endsWith/trim/toLowerCase/toUpperCase, Math.min/max/floor/ceil/round/abs, HTTP)")),
                 }
             }
             _ => unsupported("lời gọi hàm không có tên"),
@@ -1678,6 +1807,11 @@ impl Cx {
         match s {
             Stmt::Let { name, ty, init, mutable } => {
                 let kw = if *mutable { "var" } else if kt() { "val" } else { "let" };
+                if let (true, Some(Expr::Num(first))) = (self.counters.borrow().contains(name), init) {
+                    out.push(format!("{p}var {}: {} = {first}", ident(name), swift_name(Ty::Int)));
+                    self.push_local(name, Ty::Int);
+                    return Ok(());
+                }
                 match init {
                     Some(e) => {
                         let (c, t) = self.tx(e)?;
@@ -1691,7 +1825,9 @@ impl Cx {
                                 if t == Ty::Void {
                                     return unsupported(format!("`{name}` nhận giá trị rỗng"));
                                 }
-                                out.push(format!("{p}{kw} {} = {c}", ident(name)));
+                                // Không để compiler đích tự suy: `0` thành Int trong Swift, `[]`/`null` thành kiểu con `Arr`/`Null` trong Kotlin.
+                                let note = if matches!(t, Ty::Num | Ty::Val) { format!(": {}", swift_name(t)) } else { String::new() };
+                                out.push(format!("{p}{kw} {}{note} = {c}", ident(name)));
                                 self.push_local(name, t);
                             }
                         }
@@ -1729,7 +1865,8 @@ impl Cx {
                 out.extend(self.block(body, ind + 1, ret)?);
                 out.push(format!("{p}}} catch {} {{", if kt() { "(e: Exception)" } else { "" }).replace("  {", " {"));
                 if let Some(n) = catch_name {
-                    out.push(if kt() { format!("{p}    val {} = SaolaValue(e.toString())", ident(n)) } else { format!("{p}    let {} = SaolaValue(String(describing: error))", ident(n)) });
+                    // như `Error` của client web: `e.message`, `e.status`, `e.errors`
+                    out.push(if kt() { format!("{p}    val {} = saolaError(e)", ident(n)) } else { format!("{p}    let {} = saolaError(error)", ident(n)) });
                     self.push_local(n, Ty::Val);
                 }
                 out.extend(self.block(handler, ind + 1, ret)?);
@@ -1738,6 +1875,18 @@ impl Cx {
                 }
                 out.push(format!("{p}}}"));
             }
+            Stmt::While { cond, body } => {
+                if contains_await(cond) {
+                    return unsupported("`await` trong điều kiện `while`/`for`: đặt vào thân vòng lặp");
+                }
+                let (c, t) = self.tx(cond)?;
+                self.flush(&p, out);
+                out.push(if kt() { format!("{p}while ({}) {{", truthy(&c, t)?) } else { format!("{p}while {} {{", truthy(&c, t)?) });
+                out.extend(self.block(body, ind + 1, ret)?);
+                out.push(format!("{p}}}"));
+            }
+            Stmt::Break => out.push(format!("{p}break")),
+            Stmt::Continue => out.push(format!("{p}continue")),
             Stmt::ForOf { name, iter, body } => {
                 let (c, t) = self.tx(iter)?;
                 self.flush(&p, out);
@@ -1765,6 +1914,11 @@ impl Cx {
                     }
                     return unsupported("gán vào thuộc tính/phần tử (chỉ gán biến và @state)");
                 };
+                if self.locals.borrow().iter().rev().find(|(l, _)| l == n).is_some_and(|(_, t)| *t == Ty::Int) {
+                    let Some((sym, step)) = super::ts::int_step(n, value) else { return unsupported(format!("bộ đếm `{n}` chỉ nhận `++`, `--`, `+=`, `-=` số nguyên")) };
+                    out.push(format!("{p}{} {sym} {step}", ident(n)));
+                    return Ok(());
+                }
                 let (c, t) = self.tx(value)?;
                 self.flush(p, out);
                 out.push(format!("{p}{}", self.assign(n, &c, t)?));
@@ -1796,6 +1950,7 @@ impl Cx {
         self.in_method.set(true);
         self.in_async.set(f.is_async);
         self.locals.borrow_mut().clear();
+        *self.counters.borrow_mut() = super::ts::int_counters(f.body.as_deref().unwrap_or(&[]));
         let result = (|| {
             let mut ps = Vec::new();
             for param in &f.params {
@@ -1829,6 +1984,12 @@ impl Cx {
         self.locals.borrow_mut().clear();
         result
     }
+}
+
+/// Danh sách đối số của `SaolaHelper.call`, mỗi phần đã là giá trị động.
+fn helper_args(parts: &[String]) -> String {
+    let joined = parts.join(", ");
+    if kt() { if parts.is_empty() { "emptyList()".into() } else { format!("listOf({joined})") } } else { format!("[{joined}]") }
 }
 
 fn text_arg(cx: &Cx, args: &[Expr]) -> R<String> {
@@ -1935,6 +2096,13 @@ fn table_head(tag: &str) -> Option<&'static str> {
     }
 }
 
+/// Chữ của thư viện (`<Text>`) tự giãn hết bề ngang; trong một hàng flex web cho nó ôm nội dung, không thì
+/// `justify-content` và phần tử cạnh nó bị đẩy lệch.
+fn hug_row_text(l: Option<&Look>, lines: &[String]) -> Option<&'static str> {
+    (!kt() && l.is_some_and(|l| l.flow == Flow::Row) && lines.iter().any(|x| x.trim_start().starts_with("SUIText(")))
+        .then_some(".environment(\\.suiTextHug, true)")
+}
+
 fn stack_head(l: &Look) -> String {
     if let Some(cols) = &l.grid {
         return format!("LazyVGrid(columns: [{}], alignment: .center, spacing: {})", cols.join(", "), trim_f(l.gap));
@@ -1944,10 +2112,21 @@ fn stack_head(l: &Look) -> String {
         Flow::Col => format!("VStack(alignment: {}, spacing: {})", halign(l.cross), trim_f(l.gap)),
         Flow::Row => match l.wrap {
             // flex-wrap: wrap → Layout của saola-native, xuống dòng khi hết chỗ
-            Some(row_gap) => format!("SaolaWrapRow(spacing: {}, rowSpacing: {}, alignment: {})", trim_f(l.gap), trim_f(row_gap), valign(l.cross)),
+            Some(row_gap) => {
+                let centered = if matches!(l.justify, Justify::Center) { ", centered: true" } else { "" };
+                format!("SaolaWrapRow(spacing: {}, rowSpacing: {}, alignment: {}{centered})", trim_f(l.gap), trim_f(row_gap), valign(l.cross))
+            }
             None => format!("HStack(alignment: {}, spacing: {})", valign(l.cross), trim_f(l.gap)),
         },
     }
+}
+
+/// Hook vòng đời mà bản native không gọi: phải báo, không để màn chết im lặng.
+fn dead_hooks<'a>(names: impl Iterator<Item = &'a str>, run: &[&str]) -> Vec<String> {
+    names
+        .filter(|n| super::script::LIFECYCLE.contains(n) && !run.contains(n))
+        .map(|n| format!("`{n}()` không được gọi trên native: đưa việc cần làm vào `mounted()`"))
+        .collect()
 }
 
 /// `justify-content` thành các `Spacer` xen giữa các nhóm con.
@@ -1955,7 +2134,8 @@ fn justify(l: &Look, groups: Vec<Vec<String>>, ind: usize) -> Vec<String> {
     // trong SaolaFlexRow (Kotlin) không có RowScope.weight: khoảng giãn là con flex-grow
     let grow = if l.flow == Flow::Row { "Spacer(Modifier.saolaFlex(1f))" } else { "Spacer(Modifier.weight(1f))" };
     let sp = || vec![format!("{}{}", pad(ind), if kt() { grow } else { "Spacer(minLength: 0)" })];
-    if l.flow == Flow::Block || groups.is_empty() || l.grid.is_some() {
+    // hàng xuống dòng căn giữa do layout tự canh từng dòng; `Spacer` hai đầu sẽ thành một mục, đẩy lệch hàng
+    if l.flow == Flow::Block || groups.is_empty() || l.grid.is_some() || (l.flow == Flow::Row && l.wrap.is_some() && matches!(l.justify, Justify::Center)) {
         return groups.concat();
     }
     let mut out = Vec::new();
@@ -2294,6 +2474,10 @@ impl Emit<'_> {
         }
         let mut args = Vec::new();
         let known = COMPONENT_PROPS.with(|m| m.borrow().get(&view_struct_name(path)).cloned());
+        // `native-build` đăng ký mọi view của thư mục; thiếu tên nghĩa là mã sinh ra sẽ gọi struct không tồn tại
+        if known.is_none() && COMPONENT_PROPS.with(|m| !m.borrow().is_empty()) {
+            return unsupported(&format!("component `{path}` không có trong thư mục view của bản native"));
+        }
         for (k, e) in &i.data {
             let want = match &known {
                 Some(props) => match props.iter().find(|(n, _)| n == k) {
@@ -2601,6 +2785,26 @@ impl Emit<'_> {
     /// Inline tags a run of text may hold (`<p>A <b>b</b> {{ x }}.</p>`): drawn as one `Text` joined with `+`, not one view each.
     const INLINE_TAGS: &'static [&'static str] = &["strong", "b", "em", "i", "code", "kbd", "samp", "span", "a", "small", "u", "s", "del", "ins", "mark", "sub", "sup", "abbr", "cite", "q", "time", "var"];
 
+    /// Gộp con thành một `Text`: chỉ chữ và thẻ inline, và CSS không biến thẻ con nào thành khối
+    /// (`<small>` với `display: block|flex|-webkit-box` phải xuống dòng như web).
+    fn joins_as_text(&mut self, e: &Element) -> R<bool> {
+        if !Self::inline_only(&e.children) {
+            return Ok(false);
+        }
+        let Some(st) = self.sty else { return Ok(true) };
+        let saved = self.stack.len();
+        let own = st.node(&self.stack, self.elem_info(e)?);
+        self.stack.push(StyleNode { info: own.info.clone(), comp: own.comp.clone() });
+        let mut inline = true;
+        for c in &e.children {
+            if let Node::Element(c) = c {
+                inline &= st.is_inline(&st.node(&self.stack, self.elem_info(c)?));
+            }
+        }
+        self.stack.truncate(saved);
+        Ok(inline)
+    }
+
     /// Children made only of text, `{{ }}`, inline tags without events, `#if` and `@foreach` of those, with at least one tag or block.
     fn inline_only(children: &[Node]) -> bool {
         fn ok(n: &Node) -> bool {
@@ -2657,7 +2861,23 @@ impl Emit<'_> {
                         && let Some(href) = self.attr(e, "href")?
                         && let Some(label) = self.text_of(&e.children)?
                     {
-                        terms.push(format!("saolaLinkText({label}, href: {href})"));
+                        let (color, underline) = match self.sty {
+                            Some(st) => {
+                                let saved = self.stack.len();
+                                let node = st.node(&self.stack, self.elem_info(e)?);
+                                self.stack.truncate(saved);
+                                st.link_look(&node)
+                            }
+                            None => (None, None),
+                        };
+                        let mut extra = String::new();
+                        if let Some(c) = color {
+                            extra.push_str(&format!(", color: {c}"));
+                        }
+                        if underline == Some(false) {
+                            extra.push_str(", underline: false");
+                        }
+                        terms.push(format!("saolaLinkText({label}, href: {href}{extra})"));
                         continue;
                     }
                     let inner = self.rich_text(&e.children)?;
@@ -2794,7 +3014,14 @@ impl Emit<'_> {
                 },
             };
             let set = change(self, "JSBridge.event(checked: __v)")?;
-            return Ok(vec![format!("{p}Toggle(\"\", isOn: Binding(get: {{ {checked} }}, set: {{ __v in {set} }}))")]);
+            if set.is_empty() && !e.props.iter().any(|x| x.name == "checked") {
+                self.cx.notes.borrow_mut().push("checkbox/radio không có @bind hay sự kiện change: bấm trên native không đổi trạng thái, dùng @bind".into());
+            }
+            let mut v = vec![format!("{p}Toggle(\"\", isOn: Binding(get: {{ {checked} }}, set: {{ __v in {set} }}))")];
+            if kind == "\"checkbox\"" && !kt() {
+                v.push(format!("{p}    .toggleStyle(SaolaCheckboxStyle())"));
+            }
+            return Ok(v);
         }
         let value = self.attr(e, "value")?.unwrap_or_else(|| "\"\"".into());
         let set = change(self, "JSBridge.event(value: __v)")?;
@@ -2829,6 +3056,45 @@ impl Emit<'_> {
         Ok(v)
     }
 
+    /// Mã của tên icon cho một `<svg>`: `<use href="#id">` tra bảng `<symbol>` của dự án (kể cả chọn lúc chạy),
+    /// hoặc hình vẽ tĩnh tại chỗ thành icon ẩn danh trong cùng bảng. `None`: không dựng được (đã ghi cảnh báo).
+    fn icon_id(&self, e: &Element) -> R<Option<String>> {
+        use super::AttrValue;
+        let href = e.children.iter().find_map(|c| match c {
+            Node::Element(u) if u.tag == "use" => u.attrs.iter().find(|a| a.name == "href" || a.name == "xlink:href"),
+            _ => None,
+        });
+        if let Some(AttrValue::Binding(t)) = href.map(|a| &a.value) {
+            let ex = template(&t.parts, |x| self.cx.expr(x))?;
+            return Ok(Some(if kt() { format!("({ex}).trimStart('#')") } else { format!("String(({ex}).drop(while: {{ $0 == \"#\" }}))") }));
+        }
+        let symbol = match href.map(|a| &a.value) {
+            Some(AttrValue::Static(s)) => s.strip_prefix('#').map(str::to_string),
+            _ => None,
+        };
+        if let Some(markup) = symbol.is_none().then(|| svg_markup(&e.children)).flatten().filter(|m| !m.is_empty()) {
+            // `<svg viewBox="…"><path d="…"/></svg>` vẽ trực tiếp (chỉ thuộc tính tĩnh)
+            let vb = e.attrs.iter().find(|a| a.name.eq_ignore_ascii_case("viewBox")).and_then(|a| match &a.value {
+                AttrValue::Static(s) => Some(s.clone()),
+                _ => None,
+            });
+            let vb = vb.unwrap_or_else(|| "0 0 24 24".into());
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&vb, &markup).hash(&mut h);
+            let id = format!("inline-{:x}", h.finish());
+            ICON_SYMBOLS.with(|t| t.borrow_mut().insert(id.clone(), (vb, markup)));
+            return Ok(Some(swift_str(&id)));
+        }
+        Ok(match symbol.filter(|id| ICON_SYMBOLS.with(|t| t.borrow().contains_key(id))) {
+            Some(id) => Some(swift_str(&id)),
+            None => {
+                self.cx.notes.borrow_mut().push("<svg> bị bỏ qua trên native: chỉ nhận <svg><use href=\"#id\"> với <symbol id> có trong dự án".into());
+                None
+            }
+        })
+    }
+
     fn link_action(&self, e: &Element) -> R<String> {
         if e.attrs.iter().any(|a| a.name == "download") {
             self.cx.notes.borrow_mut().push("<a download> chỉ mở liên kết trên native, không tải tệp về".into());
@@ -2846,6 +3112,27 @@ impl Emit<'_> {
             return Ok(format!("SaolaRouter.open({code})"));
         }
         unsupported("native link requires href(route name) or route(route name)")
+    }
+
+    /// Như HTML: `<a href @click>` vẫn theo liên kết, trừ khi viết `@click.prevent`.
+    fn link_follows(&self, e: &Element) -> R<bool> {
+        let prevent = e.events.iter().any(|x| x.name == "click" && x.modifiers.iter().any(|m| m == "prevent"));
+        Ok(!prevent && e.attrs.iter().any(|a| a.name == "href") && self.attr(e, "href")?.is_none_or(|h| h != "\"#\""))
+    }
+
+    /// Handler rồi liên kết. SwiftUI: handler gọi `event.preventDefault()` thì ở lại.
+    fn link_click(&self, e: &Element) -> R<String> {
+        let follow = self.link_action(e)?;
+        if kt() {
+            return Ok(format!("{}; {follow}", self.handler(e, "click")?.unwrap_or_default()));
+        }
+        *self.cx.event_code.borrow_mut() = Some("__e".into());
+        let run = self.handler(e, "click");
+        *self.cx.event_code.borrow_mut() = None;
+        let run = run?.unwrap_or_default();
+        // handler async đã được `handler` bọc trong `Task`; ở đây `JSBridge.link` tự mở Task nên bỏ lớp bọc
+        let run = run.strip_prefix("Task { ").and_then(|r| r.strip_suffix(" }")).unwrap_or(&run);
+        Ok(format!("JSBridge.link({{ __e in {run} }}, follow: {{ {follow} }})"))
     }
 
     fn handler(&self, e: &Element, event: &str) -> R<Option<String>> {
@@ -2909,16 +3196,13 @@ impl Emit<'_> {
                     info.id = Some(v.clone());
                 }
             }
-            if a.name == "disabled" && matches!(val, AttrVal::Static(_)) {
-                info.disabled = Some("true".into());
-            }
             info.attrs.push((a.name.to_ascii_lowercase(), val));
         }
-        for prop in &e.props {
-            if prop.name == "disabled" {
-                info.disabled = Some(format!("saolaTruthy({})", self.cx.expr(&prop.expr)?));
-            }
-        }
+        info.disabled = match e.disabled() {
+            Some(Some(x)) => Some(format!("saolaTruthy({})", self.cx.expr(x)?)),
+            Some(None) => Some("true".into()),
+            None => None,
+        };
         let kids: Vec<&Node> = e.children.iter().filter(|n| !matches!(n, Node::Text(t) if t.trim().is_empty())).collect();
         info.empty = Some(if kids.is_empty() {
             EmptyState::Yes
@@ -3041,10 +3325,38 @@ impl Emit<'_> {
                 }
             }
         }
-        if kt() {
-            return self.element_kt(e, ind);
+        // `data-native-markdown` trên khối bọc `{!! md(x) !!}`: web dựng HTML như cũ; native không có thư viện
+        // Markdown của web nên `md` trả nguyên văn, runtime dựng nó bằng `SaolaMarkdown`
+        if e.tag == "saola-markdown" {
+            if let [Node::Echo { expr, .. }] = e.children.as_slice() {
+                return Ok(vec![format!("{}SaolaMarkdown(saolaText({}))", pad(ind), self.cx.expr(expr)?)]);
+            }
         }
-        let p = pad(ind);
+        if !kt() && e.attrs.iter().any(|a| a.name == "data-native-markdown") {
+            let mut echo = e.children.iter().filter(|c| !matches!(c, Node::Text(t) if t.trim().is_empty()));
+            match (echo.next(), echo.next()) {
+                (Some(Node::Echo { expr, escaped: false }), None) => {
+                    let mut inner = e.clone();
+                    inner.tag = "saola-markdown".into();
+                    inner.attrs.clear();
+                    inner.classes.clear();
+                    inner.dynamic_classes.clear();
+                    inner.class_items.clear();
+                    inner.events.clear();
+                    inner.children = vec![Node::Echo { expr: expr.clone(), escaped: false }];
+                    let mut outer = e.clone();
+                    outer.attrs.retain(|a| a.name != "data-native-markdown");
+                    outer.children = vec![Node::Element(inner)];
+                    return self.element(&outer, ind);
+                }
+                _ => self.cx.notes.borrow_mut().push("data-native-markdown cần đúng một `{!! … !!}` bên trong".into()),
+            }
+        }
+        // không được rơi xuống nhánh ô nhập chữ: ô chọn tệp (thường ẩn) sẽ chiếm chỗ trong hàng
+        if e.tag == "input" && self.attr(e, "type")?.as_deref() == Some("\"file\"") {
+            self.cx.notes.borrow_mut().push("<input type=\"file\"> chưa có trên native: không chọn được tệp ở đây (cần cặp *.native.sao)".into());
+            return Ok(Vec::new());
+        }
         for ev in &e.events {
             match ev.name.as_str() {
                 "click" | "submit" => {}
@@ -3056,6 +3368,10 @@ impl Emit<'_> {
                 other => return unsupported(format!("@{other}(…) trên <{}> (nhận click, submit)", e.tag)),
             }
         }
+        if kt() {
+            return self.element_kt(e, ind);
+        }
+        let p = pad(ind);
         if e.transition.is_some() {
             return unsupported("@transition");
         }
@@ -3079,9 +3395,14 @@ impl Emit<'_> {
         if let Some(label) = self.attr(e, "aria-label")? {
             mods.push(format!(".accessibilityLabel(Text({label}))"));
         }
+        match e.disabled() {
+            Some(Some(x)) => mods.push(format!(".disabled(saolaTruthy({}))", self.cx.expr(x)?)),
+            Some(None) => mods.push(".disabled(true)".into()),
+            None => {}
+        }
         for prop in &e.props {
             match prop.name.as_str() {
-                "disabled" => mods.push(format!(".disabled(saolaTruthy({}))", self.cx.expr(&prop.expr)?)),
+                "disabled" => {}
                 // đã thể hiện ở nơi khác (Picker/Toggle lấy giá trị từ select/ô nhập) hoặc là kiểm tra của trình duyệt
                 "selected" | "checked" | "required" | "readonly" | "autofocus" | "multiple" => {}
                 other => return unsupported(format!("@{other}(…) trên <{}>", e.tag)),
@@ -3108,8 +3429,10 @@ impl Emit<'_> {
             "button" | "a" => {
                 let action = match self.handler(e, "click")? {
                     None if tag == "a" => self.link_action(e)?,
+                    Some(_) if tag == "a" && self.link_follows(e)? => self.link_click(e)?,
                     Some(a) => a,
-                    None if self.attr(e, "type")?.as_deref() == Some("\"submit\"") => self.form_submit.clone().unwrap_or_default(),
+                    // như HTML: `<button>` không ghi `type` là nút gửi của form đang mở
+                    None if self.attr(e, "type")?.is_none_or(|t| t == "\"submit\"") => self.form_submit.clone().unwrap_or_default(),
                     None => String::new(),
                 };
                 let label = match (&look, self.text_of(&e.children)?) {
@@ -3171,6 +3494,9 @@ impl Emit<'_> {
                     for m in style_mods(&look, false, false, true) {
                         v.push(format!("{p}{m}"));
                     }
+                    if let Some(m) = hug_row_text(look.as_ref(), &v) {
+                        v.push(format!("{p}{m}"));
+                    }
                     // `mods` (disabled, nhãn trợ năng) đứng ngoài và thụt như nhánh cũ
                     for m in &mods {
                         v.push(format!("{p}{m}"));
@@ -3211,7 +3537,11 @@ impl Emit<'_> {
                     if self.cx.state_ty(bound) != Some(Ty::Bool) {
                         return unsupported(format!("@bind({bound}) với checkbox cần @state kiểu boolean"));
                     }
-                    vec![format!("{p}Toggle(\"\", isOn: ${b})")]
+                    let mut v = vec![format!("{p}Toggle(\"\", isOn: ${b})")];
+                    if !kt() {
+                        v.push(format!("{p}    .toggleStyle(SaolaCheckboxStyle())"));
+                    }
+                    v
                 } else {
                     if self.cx.state_ty(bound) != Some(Ty::Str) {
                         return unsupported(format!("@bind({bound}) cần @state kiểu string"));
@@ -3295,7 +3625,10 @@ impl Emit<'_> {
                 inner
             }
             _ if matches!(tag, "main" | "div" | "section" | "header" | "footer" | "nav" | "article" | "aside" | "ul" | "ol" | "fieldset" | "li" | "dl" | "details" | "figure" | "blockquote" | "hgroup" | "table" | "thead" | "tbody" | "tfoot" | "tr")
-                || (matches!(tag, "span" | "p") && self.text_of(&e.children)?.is_none() && (kt() || !Self::inline_only(&e.children))) => {
+                || (matches!(tag, "span" | "p") && self.text_of(&e.children)?.is_none() && (kt() || !self.joins_as_text(e)?)) => {
+                if let Some(c) = self.cx.scroll_if(e)? {
+                    mods.insert(0, format!(".saolaScrollY(when: {c})"));
+                }
                 if let Some(action) = self.handler(e, "click")? {
                     // vùng bấm không phải nút (nền mờ, hàng danh sách…): chạm vào là chạy lệnh
                     mods.push(".contentShape(Rectangle())".into());
@@ -3316,6 +3649,16 @@ impl Emit<'_> {
                                 // có con không xuống dòng (`white-space: pre|nowrap`) thì cuộn; bảng tự co cột nên không cuộn
                                 if l.scroll_x && scrolls_x(&v, ".fixedSize(horizontal: true") {
                                     mods.insert(0, ".saolaScrollX()".into());
+                                }
+                                if l.scroll_y && !kt() {
+                                    // `data-native-scroll="bottom"`: khung chat bám đáy, như script web vẫn cuộn xuống
+                                    let bottom = self.attr(e, "data-native-scroll")?.as_deref() == Some("\"bottom\"");
+                                    v.insert(0, format!("{p}ScrollView {{"));
+                                    v.push(format!("{p}    .frame(maxWidth: .infinity, alignment: .topLeading)"));
+                                    v.push(format!("{p}}}"));
+                                    if bottom {
+                                        mods.insert(0, ".defaultScrollAnchor(.bottom)".into());
+                                    }
                                 }
                                 v
                             }
@@ -3363,7 +3706,7 @@ impl Emit<'_> {
                 match text {
                     Some(t) => vec![format!("{p}Text({})", literal_text(&t))],
                     // chữ trộn thẻ con (`<label>Tên <input></label>`, `<h2><a>…</a></h2>`): xếp con theo dòng/cột, kiểu chữ của thẻ cha truyền xuống con
-                    None if !kt() && Self::inline_only(&e.children) => {
+                    None if !kt() && self.joins_as_text(e)? => {
                         // một thẻ con duy nhất có nền (chip mã, huy hiệu): gộp thành `Text` sẽ mất hộp, giữ làm view
                         let mut significant = e.children.iter().filter(|c| !matches!(c, Node::Text(t) if t.trim().is_empty()));
                         let chip = match (significant.next(), significant.next()) {
@@ -3372,7 +3715,16 @@ impl Emit<'_> {
                         };
                         match chip {
                             Some(inner) => [vec![format!("{p}HStack(spacing: 0) {{")], inner, vec![format!("{p}}}")]].concat(),
-                            None => vec![format!("{p}{}", self.rich_text(&e.children)?)],
+                            None => {
+                                // the tags inside are styled as descendants of this element (`.legal a { … }`)
+                                let saved = self.stack.len();
+                                if let Some(n) = &node {
+                                    self.stack.push(StyleNode { info: n.info.clone(), comp: n.comp.clone() });
+                                }
+                                let text = self.rich_text(&e.children);
+                                self.stack.truncate(saved);
+                                vec![format!("{p}{}", text?)]
+                            }
                         }
                     }
                     None => {
@@ -3401,51 +3753,10 @@ impl Emit<'_> {
                 vec![format!("{p}EmptyView()")]
             }
             "svg" => {
-                // `<svg><use href="#id"></use></svg>` tra vào bảng `<symbol>` của dự án
-                use super::AttrValue;
-                let symbol = e.children.iter().find_map(|c| match c {
-                    Node::Element(u) if u.tag == "use" => u.attrs.iter().find(|a| a.name == "href" || a.name == "xlink:href").and_then(|a| match &a.value {
-                        AttrValue::Static(s) => s.strip_prefix('#').map(str::to_string),
-                        _ => None,
-                    }),
-                    _ => None,
-                });
                 let stroke = node.as_ref().and_then(|n| sty.and_then(|st| st.stroke_width(n))).unwrap_or(2.0);
-                // `<use href="{{ c ? '#a' : '#b' }}">`: chọn icon lúc chạy
-                let dynamic = e.children.iter().find_map(|c| match c {
-                    Node::Element(u) if u.tag == "use" => u.attrs.iter().find(|a| a.name == "href" || a.name == "xlink:href").and_then(|a| match &a.value {
-                        AttrValue::Binding(t) => Some(t.clone()),
-                        _ => None,
-                    }),
-                    _ => None,
-                });
-                let inline = if symbol.is_none() && dynamic.is_none() { svg_markup(&e.children).filter(|m| !m.is_empty()) } else { None };
-                if let Some(t) = dynamic {
-                    let ex = template(&t.parts, |x| self.cx.expr(x))?;
-                    vec![format!("{p}SaolaIcon(String(({ex}).drop(while: {{ $0 == \"#\" }})), strokeWidth: {stroke})")]
-                } else if let Some(markup) = inline {
-                // `<svg viewBox="…"><path d="…"/></svg>` vẽ trực tiếp (chỉ thuộc tính tĩnh): thành icon ẩn danh trong cùng bảng
-                        let vb = e.attrs.iter().find(|a| a.name.eq_ignore_ascii_case("viewBox")).and_then(|a| match &a.value {
-                            AttrValue::Static(s) => Some(s.clone()),
-                            _ => None,
-                        });
-                        let vb = vb.unwrap_or_else(|| "0 0 24 24".into());
-                        use std::hash::{Hash, Hasher};
-                        let mut h = std::collections::hash_map::DefaultHasher::new();
-                        (&vb, &markup).hash(&mut h);
-                        let id = format!("inline-{:x}", h.finish());
-                        ICON_SYMBOLS.with(|t| t.borrow_mut().insert(id.clone(), (vb, markup)));
-                        vec![format!("{p}SaolaIcon({}, strokeWidth: {stroke})", swift_str(&id))]
-                } else {
-                match symbol.filter(|id| ICON_SYMBOLS.with(|t| t.borrow().contains_key(id))) {
-                    Some(id) => {
-                        vec![format!("{p}SaolaIcon({}, strokeWidth: {})", swift_str(&id), stroke)]
-                    }
-                    None => {
-                        self.cx.notes.borrow_mut().push("<svg> bị bỏ qua trên native: chỉ nhận <svg><use href=\"#id\"> với <symbol id> có trong dự án".into());
-                        vec![format!("{p}EmptyView()")]
-                    }
-                }
+                match self.icon_id(e)? {
+                    Some(id) => vec![format!("{p}SaolaIcon({id}, strokeWidth: {stroke})")],
+                    None => vec![format!("{p}EmptyView()")],
                 }
             }
             // ảnh trên máy (đường dẫn do `App.Native` trả về)
@@ -3467,6 +3778,7 @@ impl Emit<'_> {
             all.insert(0, mods.remove(i));
         }
         all.extend(mods);
+        all.extend(hug_row_text(look.as_ref(), &lines).map(String::from));
         // hộp chứa phần tử sticky là giới hạn của nó, như khối chứa của CSS (tên gần nhất thắng)
         if lines.iter().any(|l| l.contains(".saolaSticky(")) {
             all.push(".saolaStickyBounds()".into());
@@ -3912,8 +4224,173 @@ mod tests {
         assert!(err(src).contains("chỉ đọc"));
     }
 
+    #[test]
+    fn strings_compare_as_strings_and_dynamic_add_is_decided_at_run_time() {
+        let src = "@state rows: any[] = []\n@state on: boolean = false\n@state out: string = ''\n<script setup lang=\"ts\">\nfunction f(a: string, b: string) {\n    setOn(a < b);\n    setOut(rows[0]['x'] + rows[1]['x']);\n}\n</script>\n<template><p>x</p></template>";
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let android = super::compose::compile_compose_css(&parts, "D", "d.sao", "dev.x", None, &[]).unwrap().code;
+        assert!(android.contains("(a < b)") && android.contains("saolaAdd("), "{android}");
+        let joined = "@state out: string = ''\n<script setup lang=\"ts\">\nfunction f() { setOut(out.concat('z', 1)); }\n</script>\n<template><p>x</p></template>";
+        assert!(styled(joined, "").code.contains("saolaText(1.0)"), "{}", styled(joined, "").code);
+        assert!(styled(src, "").code.contains("saolaAdd("));
+    }
+
+    #[test]
+    fn local_types_are_explicit_and_counters_are_integers_only_when_safe() {
+        let src = "@state out: any = null\n<script setup lang=\"ts\">\nfunction f() {\n    let empty = [];\n    let none = null;\n    let sum = 0;\n    let half = 0;\n    let at = 0;\n    empty = empty.concat(1);\n    none = empty;\n    sum += 1.5;\n    half++; half = half / 2;\n    at += 2;\n    setOut(none);\n}\n</script>\n<template><p>x</p></template>";
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let android = super::compose::compile_compose_css(&parts, "D", "d.sao", "dev.x", None, &[]).unwrap().code;
+        for line in ["var empty: SaolaValue", "var none: SaolaValue", "var sum: Double = 0", "var half: Double = 0", "var at: Long = 0", "at += 2"] {
+            assert!(android.contains(line), "{line}: {android}");
+        }
+    }
+
+    #[test]
+    fn a_link_with_a_click_handler_still_follows_unless_prevented() {
+        let src = "@state n: number = 0\n<script setup lang=\"ts\">\nfunction tap() { setN(n + 1); }\n</script>\n<template><a href=\"{{ href('web.a') }}\" @click(tap())>x</a><a href=\"/b\" @click.prevent(tap())>y</a></template>";
+        let ios = styled(src, "").code;
+        assert_eq!(ios.matches("JSBridge.link({ __e in").count(), 1, "{ios}");
+        assert!(ios.contains("follow: { SaolaRouter.navigate(\"web.a\")"), "{ios}");
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let android = super::compose::compile_compose_css(&parts, "D", "d.sao", "dev.x", None, &[]).unwrap().code;
+        assert_eq!(android.matches("SaolaRouter.navigate(\"web.a\")").count(), 1, "{android}");
+        assert!(!android.contains("SaolaRouter.open(\"/b\")"), "{android}");
+    }
+
+    #[test]
+    fn loops_lower_on_android_and_ios() {
+        let src = "@state total: number = 0\n<script setup lang=\"ts\">\nfunction go() {\n    let sum: number = 0;\n    for (let i = 0; i < 3; i++) { sum += i; }\n    let n: number = 0;\n    while (n < 5) { n++; if (n == 2) { continue; } if (n == 4) { break; } }\n    setTotal(sum + n);\n}\n</script>\n<template><button @click(go())>{{ total }}</button></template>";
+        let ios = styled(src, "").code;
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let android = super::compose::compile_compose_css(&parts, "D", "d.sao", "dev.x", None, &[]).unwrap().code;
+        assert!(ios.contains("var i: Int = 0") && ios.contains("i += 1") && ios.contains("var sum: Double = 0"), "{ios}");
+        assert!(android.contains("var i: Long = 0") && android.contains("i += 1") && android.contains("i.toDouble()"), "{android}");
+        assert!(ios.contains("while ") && ios.contains("break") && ios.contains("continue"), "{ios}");
+        assert!(android.contains("while (") && android.contains("break") && android.contains("continue"), "{android}");
+        let skipped = "<script setup lang=\"ts\">\nfunction f() { for (let i = 0; i < 3; i++) { continue; } }\n</script>\n<template><p>x</p></template>";
+        assert!(err(skipped).contains("continue"));
+    }
+
+    #[test]
+    fn standard_string_and_math_methods_lower_on_android_and_ios() {
+        let src = "@state out: string = ''\n@state rows: any[] = []\n<script setup lang=\"ts\">\nfunction go() {\n    const parts = out.split(',');\n    const n = Math.max(1, Math.round(2.4));\n    if (out.startsWith('a') && out.endsWith('b')) { setOut(rows.join('-') + out.replaceAll('a', 'b') + n + parts.length); }\n}\n</script>\n<template><button @click(go())>{{ out }}</button></template>";
+        let ios = styled(src, "").code;
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let android = super::compose::compile_compose_css(&parts, "D", "d.sao", "dev.x", None, &[]).unwrap().code;
+        for code in [ios, android] {
+            for helper in ["explode", "max", "floor", "str_starts_with", "str_ends_with", "implode", "str_replace"] {
+                assert!(code.contains(&format!("SaolaHelper.call(\"{helper}\"")), "{helper}: {code}");
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_box_shadow_none_turns_the_shadow_off() {
+        let out = styled(
+            "@state busy: boolean = false\n<template><button class=\"c\" disabled=\"{{ busy }}\">a</button></template>",
+            ".c { background: #f60; box-shadow: 0 4px 12px #f606 } .c:disabled { box-shadow: none }",
+        )
+        .code;
+        assert!(out.contains("? Color.sao(0, 0, 0, 0) : Color.sao(255, 102, 0"), "{out}");
+    }
+
     fn styled(src: &str, css: &str) -> SwiftOutput {
         compile_swiftui_css(&SourceSplitter::default().split(src).unwrap(), "DemoScreen", "demo.sao", None, &[css]).unwrap()
+    }
+
+    #[test]
+    fn min_with_a_percentage_caps_a_full_width_box() {
+        let page = "<template><div class=\"m\"><p>a</p></div></template>";
+        let out = styled(page, ".m { width: min(480px, 100%) }").code;
+        assert!(out.contains("maxWidth: 480") || out.contains("maxWidth: CGFloat(480"), "{out}");
+        assert!(!out.contains("width: 100,"), "{out}");
+        let out = styled(page, ".m { max-width: min(620px, 100%) }").code;
+        assert!(out.contains("maxWidth: 620"), "{out}");
+    }
+
+    #[test]
+    fn a_button_without_type_submits_its_form() {
+        let out = swift("<script setup lang=\"ts\">\n    function save(): void {}\n</script>\n<template>\n<form @submit(save())><button>Gửi</button><button type=\"button\">Huỷ</button></form>\n</template>").unwrap();
+        assert_eq!(out.code.matches("Button(action: { save() })").count() + out.code.matches("Button(action: { _ = save() })").count(), 1, "{}", out.code);
+    }
+
+    #[test]
+    fn a_conditional_column_flex_stays_a_column() {
+        let page = "<template><article class=\"{{ 1 > 2 ? 'user' : 'bot' }}\"><div class=\"body\"><p>a</p><p>b</p></div></article></template>";
+        let out = styled(page, ".user .body { display: flex; flex-direction: column }").code;
+        assert!(!out.contains("HStack"), "{out}");
+    }
+
+    #[test]
+    fn data_native_markdown_renders_the_raw_echo_as_markdown() {
+        let out = styled("<template><div class=\"markdown\" data-native-markdown>{!! 'a' !!}</div></template>", ".markdown { font-size: 15px }");
+        assert!(out.code.contains("SaolaMarkdown(saolaText("), "{}", out.code);
+        assert!(!out.warnings.iter().any(|w| w.contains("{!!")), "{:?}", out.warnings);
+    }
+
+    #[test]
+    fn a_growing_overflow_box_scrolls() {
+        let page = "<template><div class=\"col\"><div class=\"list\" data-native-scroll=\"bottom\"><p>a</p><p>b</p></div></div></template>";
+        let css = ".col { display: flex; flex-direction: column } .list { flex: 1; overflow-y: auto }";
+        let out = styled(page, css).code;
+        assert!(out.contains("ScrollView {") && out.contains(".defaultScrollAnchor(.bottom)"), "{out}");
+        assert!(!styled(page, ".list { overflow-y: auto }").code.contains("ScrollView {"));
+    }
+
+    #[test]
+    fn a_layout_style_applies_to_the_page_that_extends_it() {
+        let lparts = SourceSplitter::default().split("<template>\n<div class=\"screen\">\n@useBlock('content')\n</div>\n</template>\n<style>.screen { display: flex; padding: 24px }</style>").unwrap();
+        let load = |n: &str| {
+            register_layout_script(n, &lparts);
+            parse_view(&lparts.blade).ok()
+        };
+        let page = "<template>\n@extends('layouts.styled')\n@block('content')\n<p>a</p><p>b</p>\n@endblock\n</template>";
+        let out = compile_swiftui(&SourceSplitter::default().split(page).unwrap(), "P", "p.sao", Some(&load)).unwrap();
+        assert!(out.code.contains("HStack") && out.code.contains("top: 24"), "{}", out.code);
+    }
+
+    #[test]
+    fn a_grid_with_place_items_center_centres_its_child() {
+        let out = styled("<template><span class=\"box\"><i>a</i></span></template>", ".box { display: grid; place-items: center; width: 44px; height: 44px }").code;
+        assert!(out.contains("alignment: .center") && !out.contains("maxHeight: 44, alignment: .topLeading"), "{out}");
+    }
+
+    #[test]
+    fn library_text_in_a_row_hugs_its_content() {
+        let page = "@use saolaui::Text\n<template><a class=\"brand\" href=\"/\"><i>x</i><Text>Name</Text></a></template>";
+        let out = styled(page, ".brand { display: flex; justify-content: center }").code;
+        assert!(out.contains("suiTextHug, true"), "{out}");
+    }
+
+    #[test]
+    fn a_percentage_cap_does_not_stretch_a_centred_child() {
+        let page = "<template><div class=\"c\"><span class=\"l\">a</span></div></template>";
+        let css = ".c { display: flex; flex-direction: column; align-items: center } .l { max-width: 100%; white-space: nowrap; overflow: hidden }";
+        let out = styled(page, css).code;
+        assert!(!out.contains("maxWidth: .infinity, alignment: .leading"), "{out}");
+    }
+
+    #[test]
+    fn a_gradient_background_is_drawn_and_a_mustache_disabled_disables() {
+        let out = styled(
+            "@state busy = true\n<template><button class=\"c\" disabled=\"{{ busy }}\">a</button></template>",
+            ".c { background: linear-gradient(135deg, #ff6e4a 0%, #e11d48 100%) } .c:disabled { background: #eee }",
+        )
+        .code;
+        assert!(out.contains("LinearGradient(stops:"), "{out}");
+        assert!(out.contains(".disabled(saolaTruthy("), "{out}");
+    }
+
+    #[test]
+    fn a_box_shadow_is_cast_by_the_box_not_its_children() {
+        let out = styled("<template><div class=\"c\"><p>a</p></div></template>", ".c { background: #fff; box-shadow: 0 4px 16px #0002 }").code;
+        assert!(out.contains(".compositingGroup()"), "{out}");
+    }
+
+    #[test]
+    fn a_full_viewport_min_height_uses_the_real_one() {
+        let out = styled("<template><div class=\"s\"><p>a</p></div></template>", ".s { display: flex; flex-direction: column; justify-content: center; min-height: 100dvh }").code;
+        assert!(out.contains("minHeight: SaolaViewport.height"), "{out}");
     }
 
     const LIST: &str = "<script setup lang=\"ts\">\n    @vars(items: any[] = [])\n</script>\n<template>\n<ul><li #foreach=\"items as item\" #key=\"item.id\"><span>{{ item.title }}</span></li></ul>\n</template>";
@@ -3988,6 +4465,12 @@ mod tests {
         let page = "<template>\n<div contenteditable=\"true\"></div>\n</template>";
         let out = swift(page).unwrap();
         assert!(out.warnings.iter().any(|w| w.contains("data-native-model")), "{:?}", out.warnings);
+    }
+
+    #[test]
+    fn file_input_is_dropped_with_a_warning() {
+        let out = swift("<template>\n<div><input type=\"file\" hidden></div>\n</template>").unwrap();
+        assert!(!out.code.contains("TextField(") && out.warnings.iter().any(|w| w.contains("type=\"file\"")), "{}", out.code);
     }
 
     #[test]
@@ -4106,6 +4589,24 @@ mod tests {
     }
 
     #[test]
+    fn vertical_scroll_boxes_on_both_platforms() {
+        let page = "<template>\n<div class=\"col\"><main data-native-scroll-if=\"!false\"><p>a</p></main><div class=\"list\" data-native-scroll=\"bottom\"><p>b</p></div></div>\n</template>";
+        let css = ".col { display: flex; flex-direction: column } .list { flex: 1; overflow-y: auto }";
+        assert!(styled(page, css).code.contains(".saolaScrollY(when: "));
+        let parts = SourceSplitter::default().split(page).unwrap();
+        let kt = compile_compose_css(&parts, "Home", "home.sao", "ai.example", None, &[css]).unwrap().code;
+        assert!(kt.contains(".saolaScrollY(enabled = ") && kt.contains(".saolaScrollY(bottom = true)"), "{kt}");
+    }
+
+    #[test]
+    fn blockified_inline_tags_stay_on_their_own_lines() {
+        let page = "<template>\n<span class=\"c\"><strong>Ten</strong><small>Mo ta</small></span>\n</template>";
+        assert!(styled(page, ".c { color: red }").code.contains(") + "), "còn inline thì gộp một Text");
+        let out = styled(page, ".c strong, .c small { display: -webkit-box }").code;
+        assert!(!out.contains(") + ") && out.contains("VStack"), "{out}");
+    }
+
+    #[test]
     fn nowrap_without_ellipsis_never_truncates() {
         let page = "<template>\n<p class=\"a\">Chat</p><p class=\"b\">Chat</p>\n</template>";
         let out = styled(page, ".a { white-space: nowrap } .b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }").code;
@@ -4169,6 +4670,22 @@ mod tests {
     fn css_unsupported_things_are_warned_not_silent() {
         let w = styled(LIST, "span { position: absolute; background: url(x.png) } li:hover { color: red }").warnings.join("|");
         assert!(w.contains("position") && w.contains("background-image") && w.contains(":hover"), "{w}");
+    }
+
+    #[test]
+    fn conditional_flex_alignment_is_warned_not_dropped_silently() {
+        let page = "<script setup lang=\"ts\">\n    @vars(u: boolean = false)\n</script>\n<template><div class=\"msg {{ u ? 'me' : 'bot' }}\"><div class=\"body\"><p>a</p></div></div></template>";
+        let css = ".me .body { display: flex; flex-direction: column; align-items: flex-end } .body { display: flex; flex-direction: column }";
+        let w = styled(page, css).warnings.join("|");
+        assert!(w.contains("align-items theo điều kiện"), "{w}");
+    }
+
+    #[test]
+    fn selector_list_with_dynamic_ancestor_still_applies_plain_member() {
+        let page = "<script setup lang=\"ts\">\n    @vars(u: boolean = false)\n</script>\n<template><div class=\"app {{ u ? 'is-conversation' : 'is-welcome' }}\"><section class=\"region\"><p>a</p></section></div></template>";
+        let css = ".region { padding: 8px 24px 12px } @media (max-width: 900px) { .region, .is-welcome .region { padding: 6px 12px 10px } }";
+        let code = styled(page, css).code;
+        assert!(code.contains("leading: (saolaTruthy(!(u)) ? 12 : 12)"), "{code}");
     }
 
     #[test]
@@ -4301,6 +4818,7 @@ mod tests {
         App.Storage.set('last', price, 60);
         App.Event.emit('saved', price);
         await App.Http.post('/api/save', { total: price });
+        await App.Http.upload('/api/files', 'file', 'a.pdf', { folder: 'x' });
         const sys = await App.API.getSystemConfig();
         if (App.Auth.check()) {
             App.Router.navigate('web.done');
@@ -4322,6 +4840,7 @@ mod tests {
             "SaolaApp.shared(\"flash.msg\", fallback: SaolaValue(\"none\"))",
             "SaolaApp.site(\"theme.name\")",
             "SaolaApp.logger.info([SaolaValue(\"saving\"), SaolaValue(self.price)])",
+            "SaolaApp.http.upload(\"/api/files\", \"file\", \"a.pdf\", ",
             "SaolaApp.store.set(\"draft\", SaolaValue(self.price), ttl: 5)",
             "SaolaApp.storage.set(\"last\", SaolaValue(self.price), ttl: 60)",
             "SaolaApp.event.emit(\"saved\", [SaolaValue(self.price)])",
@@ -4365,6 +4884,21 @@ mod tests {
         assert!(out.warnings.iter().all(|n| !n.contains("chưa bấm được")), "không nên cảnh báo khi <a> có href + text: {:?}", out.warnings);
         assert!(out.code.contains("saolaLinkText(\"Build & Release\", href:"), "Swift thiếu saolaLinkText trong:\n{}", out.code);
         assert!(out.code.contains("saolaLinkText(\"GitHub\", href: \"https://github.com/saolabs\")"), "Swift thiếu link ngoài trong:\n{}", out.code);
+    }
+
+    #[test]
+    fn inline_anchor_takes_its_colour_and_decoration_from_css() {
+        let src = r#"<template>
+    <p class="legal"><a href="https://a.test">Terms</a> · <a class="plain" href="https://b.test">Privacy</a></p>
+</template>"#;
+        let css = ".legal a { color: inherit; text-decoration: none; } .legal { color: #112233; }";
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let out = compile_swiftui_css(&parts, "LegalScreen", "legal.sao", None, &[css]).unwrap();
+        assert!(out.code.contains("saolaLinkText(\"Terms\", href: \"https://a.test\", color: Color.sao("), "màu của <a> phải theo CSS:\n{}", out.code);
+        assert!(out.code.contains(", underline: false)"), "text-decoration: none phải bỏ gạch chân:\n{}", out.code);
+        // CSS silent about the link: the platform's own look stays
+        let plain = compile_swiftui_css(&parts, "LegalScreen", "legal.sao", None, &[".legal { color: #112233; }"]).unwrap();
+        assert!(plain.code.contains("saolaLinkText(\"Terms\", href: \"https://a.test\")"), "{}", plain.code);
     }
 
     #[test]

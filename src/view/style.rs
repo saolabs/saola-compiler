@@ -271,7 +271,12 @@ fn media_of(query: &str, width: f64, breaks: &mut BTreeSet<u32>, warns: &Warns) 
     if q.contains("prefers-color-scheme") {
         return Some(if q.contains("dark") { Media::Dark } else { Media::Light });
     }
-    if q == "all" || q == "screen" || q.is_empty() {
+    // `(saola-native)`: trình duyệt không biết điều kiện này nên bỏ cả khối, chỉ native áp
+    if q == "all" || q == "screen" || q == "(saola-native)" || q.is_empty() {
+        return Some(Media::Always);
+    }
+    // app native chạy trên thiết bị cảm ứng: không có hover, con trỏ thô
+    if matches!(q.as_str(), "(hover: none)" | "(hover:none)" | "(pointer: coarse)" | "(pointer:coarse)" | "(any-hover: none)" | "(any-hover:none)") {
         return Some(Media::Always);
     }
     if q.contains("print") || q.contains("prefers-reduced-motion") || q.contains("hover: hover") || q.contains("hover:hover") || q.contains("pointer: fine") {
@@ -989,8 +994,13 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
         }
         "background" => {
             let mut out = Vec::new();
-            for t in split_values(value) {
-                if t.starts_with("url(") || t.contains("gradient(") {
+            let layers = split_values(value);
+            // một dải màu đứng riêng là nền của hộp (native vẽ được); ảnh, nhiều lớp thì không
+            let single = layers.len() == 1;
+            for t in layers {
+                if single && linear_gradient(&t).is_some() {
+                    out.push(("background-color".to_string(), t));
+                } else if t.starts_with("url(") || t.contains("gradient(") {
                     out.push(("background-image".to_string(), t));
                 } else if t == "none" || matches!(t.as_str(), "no-repeat" | "repeat" | "center" | "cover" | "contain" | "fixed" | "scroll") || t.starts_with("center/") || t.ends_with('%') && t.contains('/') {
                     // vị trí/kích thước/lặp: không dùng
@@ -1055,7 +1065,11 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             let kind = t.iter().find(|x| !matches!(x.as_str(), "inside" | "outside") && !x.starts_with("url(")).cloned().unwrap_or_else(|| "disc".into());
             vec![("list-style-type".into(), kind)]
         }
-        "place-items" => vec![("align-items".into(), value.split_whitespace().next().unwrap_or("").into())],
+        "place-items" => {
+            let mut p = value.split_whitespace();
+            let align = p.next().unwrap_or("");
+            vec![("align-items".into(), align.into()), ("justify-items".into(), p.next().unwrap_or(align).into())]
+        }
         "overflow" => {
             let p = split_values(value);
             vec![("overflow".into(), p.first().cloned().unwrap_or_default())]
@@ -1069,23 +1083,17 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
 pub fn collect(sheet: &Sheet, chain: &[Rc<ElemInfo>], node: &ElemInfo, pseudo_el: Option<&str>) -> Decls {
     let mut out: Decls = BTreeMap::new();
     for rule in &sheet.rules {
-        // chọn selector khớp có độ ưu tiên cao nhất
-        let mut best: Option<((u32, u32, u32), Conds)> = None;
+        // mỗi selector khớp là một lớp riêng: `.a, .x .a` thì `.a` vẫn áp khi `.x` (class động) chưa bật
         for s in &rule.selectors {
             if s.pseudo_el.as_deref() != pseudo_el {
                 continue;
             }
-            if let Some(conds) = match_from(&s.parts, s.parts.len() - 1, node, chain) {
-                if best.as_ref().is_none_or(|(sp, _)| s.spec > *sp) {
-                    best = Some((s.spec, conds));
+            let Some(conds) = match_from(&s.parts, s.parts.len() - 1, node, chain) else { continue };
+            for d in &rule.decls {
+                let longs = if d.name.starts_with("--") { vec![(d.name.clone(), d.value.clone())] } else { expand(&d.name, &d.value) };
+                for (n, v) in longs {
+                    out.entry(n).or_default().push(Layer { value: v, conds: conds.clone(), media: rule.media, key: (d.important, s.spec, rule.order) });
                 }
-            }
-        }
-        let Some((spec, conds)) = best else { continue };
-        for d in &rule.decls {
-            let longs = if d.name.starts_with("--") { vec![(d.name.clone(), d.value.clone())] } else { expand(&d.name, &d.value) };
-            for (n, v) in longs {
-                out.entry(n).or_default().push(Layer { value: v, conds: conds.clone(), media: rule.media, key: (d.important, spec, rule.order) });
             }
         }
     }
@@ -1294,7 +1302,46 @@ fn channel(t: &str, scale: f64) -> Option<f64> {
     }
 }
 
+/// `linear-gradient(135deg, a 0%, b 60%, c)` → (góc CSS theo độ, [(vị trí 0..1, màu)]). Chỉ hiểu góc `deg`/`to <cạnh>` và vị trí `%`.
+pub fn linear_gradient(raw: &str) -> Option<(f64, Vec<(f64, Rgba)>)> {
+    let inner = raw.trim().strip_prefix("linear-gradient(")?.strip_suffix(')')?;
+    let mut parts = split_top(inner, ',');
+    let first = parts.first()?.trim().to_string();
+    let angle = match first.strip_suffix("deg") {
+        Some(d) => Some(d.trim().parse().ok()?),
+        None => match first.as_str() {
+            "to top" => Some(0.0),
+            "to right" => Some(90.0),
+            "to bottom" => Some(180.0),
+            "to left" => Some(270.0),
+            _ => None,
+        },
+    };
+    if angle.is_some() {
+        parts.remove(0);
+    }
+    let n = parts.len();
+    if n < 2 {
+        return None;
+    }
+    let stops = parts.iter().enumerate().map(|(i, p)| {
+        let p = p.trim();
+        let (c, at) = match p.rsplit_once(' ').and_then(|(c, at)| Some((c, at.strip_suffix('%')?.parse::<f64>().ok()?))) {
+            Some((c, at)) => (c, at / 100.0),
+            None => (p, i as f64 / (n - 1) as f64),
+        };
+        Some((at, parse_color(c.trim())?))
+    });
+    Some((angle.unwrap_or(180.0), stops.collect::<Option<_>>()?))
+}
+
 /// `currentcolor` do nơi gọi xử lý (cần màu chữ của phần tử); ở đây trả `None`.
+/// Màu đầu tiên của `linear-gradient(…)`: nền đặc thay thế khi native chưa vẽ được dải màu.
+pub fn gradient_first_color(raw: &str) -> Option<Rgba> {
+    let inner = raw.trim().strip_prefix("linear-gradient(")?.strip_suffix(')')?;
+    split_top(inner, ',').iter().find_map(|part| parse_color(part.split_whitespace().next()?))
+}
+
 pub fn parse_color(raw: &str) -> Option<Rgba> {
     let t = raw.trim();
     let l = t.to_ascii_lowercase();
@@ -1369,6 +1416,16 @@ fn color_mix(args: &str) -> Option<Rgba> {
     // trộn nhân alpha
     let mix = |x: f64, y: f64| (x * a.a * pa + y * b.a * pb) / alpha;
     Some(Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: alpha })
+}
+
+/// `min(<độ dài>, 100%)`: rộng hết chỗ, chặn trên ở độ dài đó. Trả độ dài.
+pub fn capped_full(raw: &str, em: f64) -> Option<f64> {
+    let inner = raw.trim().strip_prefix("min(")?.strip_suffix(')')?;
+    let (a, b) = inner.split_once(',')?;
+    match (a.trim(), b.trim()) {
+        ("100%", len) | (len, "100%") => len_px(len, em),
+        _ => None,
+    }
 }
 
 /// Độ dài CSS thành điểm. `em` là cỡ chữ của phần tử (cho `em`); `%` không đánh giá được.
@@ -1496,6 +1553,8 @@ impl Math<'_> {
             let ns: Vec<f64> = args.iter().map(|a| a.n).collect();
             let v = match (name.as_str(), ns.as_slice()) {
                 ("calc", [x]) => *x,
+                // % không so được với độ dài: đừng coi `100%` là 100pt
+                _ if name != "calc" && args.iter().any(|a| a.pct) => return None,
                 ("min", v) if !v.is_empty() => v.iter().cloned().fold(f64::INFINITY, f64::min),
                 ("max", v) if !v.is_empty() => v.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
                 ("clamp", [lo, v, hi]) => v.min(*hi).max(*lo),
@@ -1567,9 +1626,14 @@ mod tests {
         // clamp(1.25rem, 6vw, 3.5rem) trên 390pt: 6vw = 23.4 nằm giữa 20 và 56
         assert!((len_px("clamp(1.25rem, 6vw, 3.5rem)", 16.0).unwrap() - 23.4).abs() < 1e-9);
         assert_eq!(len_px("min(10px, 2rem)", 16.0), Some(10.0));
+        assert_eq!(len_px("min(480px, 100%)", 16.0), None);
+        assert_eq!(capped_full("min(480px, 100%)", 16.0), Some(480.0));
+        assert_eq!(capped_full("min(100%, 30rem)", 16.0), Some(480.0));
+        assert_eq!(capped_full("min(10px, 2rem)", 16.0), None);
         assert_eq!(len_px("-4px", 16.0), Some(-4.0));
         assert_eq!(len_px("50%", 16.0), None);
         assert_eq!(len_px("auto", 16.0), None);
+        assert_eq!(gradient_first_color("linear-gradient(135deg, #ff6e4a 0%, #e11d48 100%)"), parse_color("#ff6e4a"));
     }
 
     #[test]
@@ -1689,6 +1753,21 @@ mod tests {
         let s = Sheet::parse("@media (max-width: 600px) { p { color: red } } @media (min-width: 900px) { p { color: blue } } @media print { p { color: green } }", &w);
         assert_eq!(s.rules.len(), 1);
         assert_eq!(s.rules[0].decls[0].value, "red");
+    }
+
+    #[test]
+    fn touch_media_queries_apply_and_hover_hover_does_not() {
+        let w = Warns::default();
+        let s = Sheet::parse("@media (hover: none) { p { color: red } } @media (pointer: coarse) { p { color: blue } } @media (hover: hover) { p { color: green } }", &w);
+        assert_eq!(s.rules.len(), 2);
+        assert!(w.take().is_empty());
+    }
+
+    #[test]
+    fn saola_native_media_query_applies() {
+        let w = Warns::default();
+        let s = Sheet::parse("@media (saola-native) { p { color: red } }", &w);
+        assert_eq!(s.rules.len(), 1);
     }
 
     #[test]

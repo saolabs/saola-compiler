@@ -80,3 +80,16 @@ fn switch_loops_and_labels_lower_to_labeled_swift() {
     assert!(m.code.contains("continue L_outer"));
     assert!(m.code.contains("JS2.strictEq"));
 }
+
+#[test]
+fn kotlin_target_uses_anonymous_functions_and_labeled_returns() {
+    let m = translate_kotlin("export async function f(n = 1) { for (;;) { if (n) break; } return await n; }", "t.ts", "JSM_t", &|_| Import::Ignore, "app.x").expect("dịch được");
+    assert!(m.code.contains("package app.x"), "{}", m.code);
+    assert!(m.code.contains("object JSM_t {"));
+    assert!(m.code.contains("JS2.fn(\"f\", fun(self_: JSVal, __a1: List<JSVal>): JSVal {"), "{}", m.code);
+    assert!(m.code.contains("return JS2.async async@{"));
+    assert!(m.code.contains("return@async JS2.await(v_n)"));
+    assert!(m.code.contains("@ while (true) {"));
+    assert!(m.code.contains("if (v_n.isUndefined) { v_n = JSVal.num(1) }"), "{}", m.code);
+    assert!(!m.code.contains("throws") && !m.code.contains(" nil"));
+}

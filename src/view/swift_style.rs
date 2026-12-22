@@ -84,6 +84,8 @@ pub struct Parent {
 pub struct Look {
     /// `overflow(-x): auto|scroll`: nội dung không xuống dòng được thì cuộn ngang
     pub scroll_x: bool,
+    /// Khối giãn (`flex: 1`) trong cột có `overflow(-y): auto|scroll`: vùng cuộn dọc
+    pub scroll_y: bool,
     /// biểu thức Swift Bool: ẩn phần tử (`display: none`)
     pub hidden: Option<String>,
     pub flow: Flow,
@@ -112,7 +114,7 @@ pub struct Look {
 
 impl Look {
     pub fn block() -> Look {
-        Look { scroll_x: false, hidden: None, flow: Flow::Block, gap: 0.0, cross: Align::Stretch, justify: Justify::Start, text: vec![], boxed: vec![], outer: vec![], margin_top: 0.0, margin_bottom: 0.0, styled: false, grow: false, marker: None, fixed: None, grid: None, wrap: None }
+        Look { scroll_x: false, scroll_y: false, hidden: None, flow: Flow::Block, gap: 0.0, cross: Align::Stretch, justify: Justify::Start, text: vec![], boxed: vec![], outer: vec![], margin_top: 0.0, margin_bottom: 0.0, styled: false, grow: false, marker: None, fixed: None, grid: None, wrap: None }
     }
 
     pub fn row() -> Look {
@@ -270,12 +272,56 @@ impl Styler {
 
     fn color_conv(&self, n: &StyleNode) -> impl Fn(&str, Scheme) -> Option<String> + '_ {
         let node = n.comp.clone();
+        let warns = &self.warns;
         move |raw: &str, scheme: Scheme| {
+            if let Some(c) = gradient_first_color(raw) {
+                warns.add("CSS: nền `linear-gradient` chưa vẽ được trên native: dùng màu đầu tiên");
+                return Some(c.swift());
+            }
             if kw(raw) == "currentcolor" {
                 let own = node.base("color", scheme).and_then(|c| node.resolve_vars(&c, scheme)).and_then(|c| parse_color(&c));
                 return Some(own.map(|c| c.swift()).unwrap_or_else(|| cur_color().into()));
             }
             parse_color(raw).map(|c| c.swift())
+        }
+    }
+
+    /// Nền của hộp: màu, hoặc dải màu nếu có lớp nào là `linear-gradient` (khi đó mọi nhánh cùng một kiểu để ghép được điều kiện).
+    fn paint(&self, n: &StyleNode) -> Option<String> {
+        let clear = if super::swift::kt() { "Color.Transparent" } else { "Color.clear" };
+        let used = std::cell::Cell::new(false);
+        let solid = self.color_conv(n);
+        let wrap = |c: String| {
+            if super::swift::kt() { format!("androidx.compose.ui.graphics.SolidColor({c})") } else { format!("AnyShapeStyle({c})") }
+        };
+        let conv = |raw: &str, scheme: Scheme| match linear_gradient(raw) {
+            Some((angle, stops)) => {
+                used.set(true);
+                Some(gradient_code(angle, &stops))
+            }
+            None => solid(raw, scheme).map(wrap),
+        };
+        // thử trước xem có dải màu không; không thì đi đường màu thường (không đổi đầu ra cũ)
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            for (_, raw) in n.comp.layers("background-color", scheme) {
+                if n.comp.resolve_vars(&raw, scheme).is_some_and(|raw| linear_gradient(&raw).is_some()) {
+                    used.set(true);
+                }
+            }
+        }
+        if !used.get() {
+            return self.color(n, "background-color", Some(clear));
+        }
+        let init = wrap(clear.to_string());
+        let light = self.chain(n, "background-color", Scheme::Light, &conv, Some(&init));
+        let dark = self.chain(n, "background-color", Scheme::Dark, &conv, Some(&init));
+        match (light, dark) {
+            // ponytail: dải màu khác nhau theo sáng/tối chỉ lấy bản sáng; thêm khi có view cần
+            (Some(l), Some(d)) if l != d => {
+                self.warns.add("CSS: nền dải màu khác nhau giữa sáng và tối: native dùng bản sáng");
+                Some(l)
+            }
+            (l, d) => l.or(d),
         }
     }
 
@@ -322,6 +368,18 @@ impl Styler {
     fn word(&self, n: &StyleNode, prop: &str) -> Option<String> {
         let raw = n.comp.base(prop, Scheme::Light)?;
         n.comp.resolve_vars(&raw, Scheme::Light).map(|v| kw(&v))
+    }
+
+    /// What CSS says about an inline link's look: its text colour and whether it is underlined; `None` where CSS is silent, so
+    /// the platform's own link look stays.
+    pub fn link_look(&self, n: &StyleNode) -> (Option<String>, Option<bool>) {
+        let color = n.comp.has_own("color").then(|| self.color(n, "color", None)).flatten();
+        let underline = n
+            .comp
+            .has_own("text-decoration-line")
+            .then(|| self.word(n, "text-decoration-line").map(|w| w.contains("underline")))
+            .flatten();
+        (color, underline)
     }
 
     pub fn color_of(&self, n: &StyleNode) -> Option<String> {
@@ -435,8 +493,12 @@ impl Styler {
     pub fn look(&self, n: &StyleNode, parent: Parent, prev_margin_bottom: Option<f64>, tag: &str) -> Look {
         let (hidden, display) = self.display(n);
         let flex = display.contains("flex");
+        // `flex-direction` chỉ có ở quy tắc có điều kiện thì đi cùng `display: flex` của chính quy tắc đó (xem `display`)
+        let direction = self.word(n, "flex-direction").or_else(|| {
+            n.comp.layers("flex-direction", Scheme::Light).last().and_then(|(_, raw)| n.comp.resolve_vars(&raw, Scheme::Light).map(|v| kw(&v)))
+        });
         let flow = if flex {
-            match self.word(n, "flex-direction").as_deref() {
+            match direction.as_deref() {
                 Some("column") | Some("column-reverse") => Flow::Col,
                 _ => Flow::Row,
             }
@@ -447,8 +509,13 @@ impl Styler {
             Flow::Block
         };
         let col_gap = self.px(n, "column-gap").unwrap_or(0.0);
+        // `display: grid; place-items: center` (hộp icon, avatar): một cột căn giữa cả hai chiều
+        let centering = display.contains("grid") && !flex && self.word(n, "grid-template-columns").is_none()
+            && self.word(n, "align-items").as_deref() == Some("center") && self.word(n, "justify-items").as_deref() == Some("center");
+        let flow = if centering { Flow::Col } else { flow };
         let grid = if display.contains("grid") && flow == Flow::Block {
-            let cols = if super::swift::kt() { None } else { self.word(n, "grid-template-columns").and_then(|raw| grid_columns(&raw, col_gap)) };
+            let raw = self.word(n, "grid-template-columns");
+            let cols = if super::swift::kt() { raw.as_deref().and_then(|r| compose_grid(r, col_gap)) } else { raw.as_deref().and_then(|r| grid_columns(r, col_gap)) };
             if cols.is_none() {
                 self.warns.add("CSS: display:grid cần grid-template-columns dạng repeat(N, …) hoặc danh sách cột, nếu không dùng khối xếp dọc");
             }
@@ -456,10 +523,17 @@ impl Styler {
         } else {
             None
         };
-        // Compose chưa có lưới nhiều cột (xếp dọc), nhưng vẫn phải giữ `gap` giữa các ô
+        // Compose: lưới một cột (`compose_grid` trả rỗng) là cột xếp dọc, vẫn giữ `gap` giữa các ô
+        let grid = grid.filter(|g| !g.is_empty());
         let flow = if grid.is_some() || (super::swift::kt() && display.contains("grid") && flow == Flow::Block) { Flow::Col } else { flow };
         let gap_prop = if flow == Flow::Row { "column-gap" } else { "row-gap" };
         let gap = if flow == Flow::Block { 0.0 } else { self.px(n, gap_prop).unwrap_or(0.0) };
+        // `align-items`/`justify-content` chỉ lấy lớp nền: giá trị theo điều kiện (`.a .b { … }` dưới class có `{{ }}`) bị bỏ, nên nói ra
+        for prop in ["align-items", "justify-content", "flex-direction", "flex-wrap"] {
+            if n.comp.layers(prop, Scheme::Light).iter().any(|(c, _)| !c.is_empty()) {
+                self.warns.add(format!("CSS: {prop} theo điều kiện (class động, :state, selector phụ thuộc cha) chưa hỗ trợ, chỉ dùng giá trị nền: tách thành phần tử/khối #if riêng với class tĩnh"));
+            }
+        }
         let cross = match self.word(n, "align-items").as_deref() {
             Some("center") => Align::Center,
             Some("flex-start") | Some("start") | Some("self-start") => Align::Start,
@@ -467,7 +541,7 @@ impl Styler {
             Some("baseline") => Align::Baseline,
             _ => Align::Stretch,
         };
-        let justify = match self.word(n, "justify-content").as_deref() {
+        let justify = match self.word(n, "justify-content").or_else(|| centering.then(|| "center".into())).as_deref() {
             Some("center") => Justify::Center,
             Some("flex-end") | Some("end") => Justify::End,
             Some("space-between") => Justify::Between,
@@ -529,6 +603,13 @@ impl Styler {
         let (w, w_full) = dim("width", extra_w);
         let (min_w, _) = dim("min-width", extra_w);
         let (max_w, max_w_full) = dim("max-width", extra_w);
+        let cap = |prop: &str| self.word(n, prop).and_then(|v| capped_full(&v, self.em(n))).map(|x| x + extra_w);
+        let max_w = max_w.or_else(|| cap("max-width"));
+        let capped = cap("width");
+        let (w_full, max_w) = match capped {
+            Some(c) => (true, Some(max_w.map_or(c, |m| m.min(c)))),
+            None => (w_full, max_w),
+        };
         let (h, h_full) = dim("height", extra_h);
         let (min_h, _) = dim("min-height", extra_h);
         let (max_h, _) = dim("max-height", extra_h);
@@ -540,7 +621,9 @@ impl Styler {
         let block_level = !matches!(display.as_str(), "inline" | "inline-block" | "inline-flex");
         // ô bảng lấp đầy cột (viền, nền liền mạch như `border-collapse`)
         let cell = matches!(tag, "td" | "th");
-        let fill_x = cell || w_full || max_w_full && w.is_none() || (parent.stretch && block_level && w.is_none() && !(parent.flow == Flow::Row)) || (grow && parent.flow == Flow::Row);
+        // cột không kéo giãn (`align-items: center|flex-start`): con co theo nội dung, `max-width: 100%` chỉ là trần
+        let hugs = parent.flow == Flow::Col && !parent.stretch;
+        let fill_x = cell || w_full || max_w_full && w.is_none() && !hugs || (parent.stretch && block_level && w.is_none() && !(parent.flow == Flow::Row)) || (grow && parent.flow == Flow::Row);
         let fill_y = cell || h_full || (grow && parent.flow == Flow::Col);
         let align = match self.word(n, "text-align").as_deref() {
             Some("center") => ".center",
@@ -638,7 +721,9 @@ impl Styler {
             }
             (None, mh) => {
                 if let Some(v) = min_h {
-                    frame.push(format!("minHeight: {}", tf(v)));
+                    // 100vh/dvh: chiều cao nhìn thấy thật của máy, không phải viewport giả định lúc biên dịch
+                    let v = if v == super::style::VIEW_H { "SaolaViewport.height".to_string() } else { tf(v).to_string() };
+                    frame.push(format!("minHeight: {v}"));
                 }
                 match (mh, fill_y) {
                     (Some(v), _) => frame.push(format!("maxHeight: {}", tf(v))),
@@ -668,7 +753,7 @@ impl Styler {
         // ───── nền, viền, bo góc ─────
         let radii = ["top-left", "top-right", "bottom-right", "bottom-left"].map(|c| self.radius(n, c));
         let shape = self.shape(radii);
-        if let Some(bg) = self.color(n, "background-color", Some(if kt() { "Color.Transparent" } else { "Color.clear" })).filter(|c| !is_clear(c)) {
+        if let Some(bg) = self.paint(n).filter(|c| !is_clear(c)) {
             boxed.push(match (&shape, kt()) {
                 (Some(s), true) => format!(".background({bg}, {s})"),
                 (Some(s), false) => format!(".background({bg}, in: {s})"),
@@ -721,7 +806,8 @@ impl Styler {
         let marker = self.marker(n);
         let fixed = self.fixed(n);
         let scroll_x = ["overflow", "overflow-x"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("auto" | "scroll")));
-        Look { scroll_x, hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker, fixed, grid, wrap }
+        let scroll_y = grow && parent.flow != Flow::Row && ["overflow", "overflow-y"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("auto" | "scroll")));
+        Look { scroll_x, scroll_y, hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker, fixed, grid, wrap }
     }
 
     fn marker(&self, n: &StyleNode) -> Option<String> {
@@ -896,12 +982,19 @@ impl Styler {
                 continue;
             }
             let c = color.unwrap_or(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.25 });
+            // `:disabled { box-shadow: none }`… tắt bóng theo điều kiện
+            let clear = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.swift();
+            let on = c.swift();
+            let conv = |raw: &str, _: Scheme| Some(if raw.trim() == "none" { clear.clone() } else { on.clone() });
+            let tint = self.chain(n, "box-shadow", Scheme::Light, &conv, Some(&clear)).unwrap_or_else(|| on.clone());
             if kt() {
                 // Compose không có offset/blur riêng: độ cao ~ blur/2, màu bóng theo CSS
-                out.push(format!(".shadow({}.dp, {}, ambientColor = {}, spotColor = {})", kn(nums.get(2).copied().unwrap_or(0.0) / 2.0), shape.unwrap_or("RectangleShape"), c.swift(), c.swift()));
+                out.push(format!(".shadow({}.dp, {}, ambientColor = {}, spotColor = {})", kn(nums.get(2).copied().unwrap_or(0.0) / 2.0), shape.unwrap_or("RectangleShape"), tint, tint));
                 continue;
             }
-            out.push(format!(".shadow(color: {}, radius: {}, x: {}, y: {})", c.swift(), trim_f(nums.get(2).copied().unwrap_or(0.0) / 2.0), trim_f(nums[0]), trim_f(nums[1])));
+            // box-shadow là bóng của cả hộp: không gộp thì SwiftUI đổ bóng từng chữ, từng icon
+            out.push(".compositingGroup()".into());
+            out.push(format!(".shadow(color: {}, radius: {}, x: {}, y: {})", tint, trim_f(nums.get(2).copied().unwrap_or(0.0) / 2.0), trim_f(nums[0]), trim_f(nums[1])));
         }
         out
     }
@@ -1106,7 +1199,7 @@ impl Styler {
             "display", "font", "flex-direction", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "gap", "row-gap", "column-gap", "align-items", "justify-content", "width", "height", "min-width",
             "max-width", "min-height", "max-height", "box-sizing", "overflow", "opacity", "color", "font-size", "font-weight", "font-style", "font-family", "line-height", "letter-spacing",
             "text-align", "text-transform", "text-decoration-line", "white-space", "list-style-type", "background-color", "background-image", "box-shadow", "content", "text-overflow",
-            "overflow-wrap", "word-break", "color-scheme", "align-self", "accent-color", "outline", "outline-offset", "outline-width", "outline-style", "outline-color", "cursor", "transition",
+            "overflow-wrap", "justify-items", "word-break", "color-scheme", "align-self", "accent-color", "outline", "outline-offset", "outline-width", "outline-style", "outline-color", "cursor", "transition",
             "user-select", "pointer-events", "-webkit-tap-highlight-color", "-webkit-font-smoothing", "appearance", "-webkit-appearance", "resize", "text-rendering", "vertical-align", "will-change",
             "-webkit-text-size-adjust", "text-size-adjust", "scroll-behavior", "tab-size", "caret-color", "touch-action", "isolation", "transform", "grid-template-columns", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "fill", "top", "right", "bottom", "left", "inset", "z-index", "transition-property", "transition-duration", "transition-timing-function",
         ];
@@ -1143,6 +1236,37 @@ fn grid_columns(raw: &str, gap: f64) -> Option<Vec<String>> {
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Tham số của `SaolaGrid`: cột `fr` là số dương (tỉ lệ), cột `px` là số âm. Một cột thì không cần lưới (rỗng).
+fn compose_grid(raw: &str, gap: f64) -> Option<Vec<String>> {
+    let weight = |tok: &str| -> Option<String> {
+        let t = tok.trim();
+        if let Some(px) = t.strip_suffix("px").and_then(|v| v.parse::<f64>().ok()) {
+            return Some(format!("-{}f", num(px)));
+        }
+        if t == "auto" {
+            return Some("1f".into());
+        }
+        let t = t.strip_prefix("minmax(").and_then(|m| m.strip_suffix(')')).and_then(|m| m.split_once(',')).map_or(t, |(_, max)| max.trim());
+        t.strip_suffix("fr").and_then(|v| v.parse::<f64>().ok()).map(|v| format!("{}f", num(v)))
+    };
+    let mut cols = Vec::new();
+    for tok in split_ws(raw) {
+        if let Some(inner) = tok.strip_prefix("repeat(").and_then(|t| t.strip_suffix(')')) {
+            let (count, each) = inner.split_once(',')?;
+            let one = weight(each)?;
+            let count: usize = count.trim().parse().ok().filter(|c| (1..=12).contains(c))?;
+            cols.extend(std::iter::repeat_n(one, count));
+        } else {
+            cols.push(weight(&tok)?);
+        }
+    }
+    match cols.len() {
+        0 => None,
+        1 => Some(Vec::new()),
+        _ => Some(vec![format!("columns = listOf({}), gap = {}.dp", cols.join(", "), num(gap))]),
+    }
 }
 
 /// Gộp một lớp cascade (điều kiện, có ẩn không) vào biểu thức ẩn đang có: lớp sau thắng lớp trước.
@@ -1284,6 +1408,23 @@ fn font_family(list: &str) -> Result<Family, String> {
         }
     }
     Err(names.into_iter().next().unwrap_or_default())
+}
+
+/// Góc CSS: 0deg đi lên, 90deg sang phải.
+fn gradient_code(angle: f64, stops: &[(f64, Rgba)]) -> String {
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let len = sin.abs() + cos.abs();
+    let (dx, dy) = (sin * len, -cos * len);
+    let r = |v: f64| (v * 1000.0).round() / 1000.0;
+    if super::swift::kt() {
+        let list: Vec<String> = stops.iter().map(|(at, c)| format!("{}f to {}", r(*at), c.swift())).collect();
+        // ponytail: Compose không có góc bất kỳ theo tỉ lệ hộp: ngang, dọc hoặc chéo
+        let kind = if dy.abs() < 0.01 { "horizontalGradient" } else if dx.abs() < 0.01 { "verticalGradient" } else { "linearGradient" };
+        return format!("androidx.compose.ui.graphics.Brush.{kind}({})", list.join(", "));
+    }
+    let list: Vec<String> = stops.iter().map(|(at, c)| format!(".init(color: {}, location: {})", c.swift(), r(*at))).collect();
+    let point = |x: f64, y: f64| format!("UnitPoint(x: {}, y: {})", r(0.5 + x / 2.0), r(0.5 + y / 2.0));
+    format!("AnyShapeStyle(LinearGradient(stops: [{}], startPoint: {}, endPoint: {}))", list.join(", "), point(-dx, -dy), point(dx, dy))
 }
 
 #[cfg(test)]

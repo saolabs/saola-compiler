@@ -12,7 +12,7 @@ use crate::support::{blade_comment, php};
 use crate::view::ViewError;
 
 /// Method vòng đời mà PHP luôn đưa vào `setUserDefinedConfig` dù template không gọi tới.
-const LIFECYCLE: [&str; 22] = [
+pub(super) const LIFECYCLE: [&str; 22] = [
     "mounting", "mounted", "starting", "started", "pausing", "paused", "resuming", "resumed", "stopping", "stopped", "unmounting",
     "unmounted", "destroying", "destroyed", "onInit", "onMounted", "onUpdated", "onDestroy", "onActivated", "onDeactivated", "onPause",
     "onResume",

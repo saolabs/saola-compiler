@@ -161,14 +161,16 @@ pub fn script(view: &str, text: &str, scope: &[String]) -> Result<ScriptInfo, St
         let ident = format!("JSM_script_{view}");
         let mut header: Vec<String> = st.lines.iter().map(|l| l.replace('\n', " ")).collect();
         header.extend(shape.imports.iter().map(|l| l.replace('\n', " ")));
-        let exports: Vec<&str> = shape.names.iter().map(|(n, _)| n.as_str()).collect();
+        // getter, không phải bản chụp: `let client` gán sau trong `mounted` vẫn tới được view
+        let exports: Vec<String> = shape.names.iter().map(|(n, _)| format!("get {n}() {{ return {n}; }}")).collect();
         let src = format!("{} export function __setup(__scope) {{{}\nreturn {{ {} }};\n}}\n", header.join("; "), shape.body, exports.join(", "));
         let label = format!("<script setup> của {view}");
         let m = st.project.translate_text(&st.view_file, &st.graph, &src, &label, &ident, scope)?;
         if let Some(why) = m.unsupported.get("__setup") {
             return Err(why.clone());
         }
-        st.scripts.push(ScriptOut { file: format!("{ident}.swift"), code: m.code, warnings: m.warnings });
+        let ext = if st.project.kotlin.is_some() { "kt" } else { "swift" };
+        st.scripts.push(ScriptOut { file: format!("{ident}.{ext}"), code: m.code, warnings: m.warnings });
         for (n, is_async) in &shape.names {
             st.names.insert(n.clone(), Resolved { ident: "__script".into(), name: n.clone(), is_async: *is_async, unsupported: None });
         }

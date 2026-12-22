@@ -8,11 +8,17 @@ pub fn num_key(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }
 }
 
-fn num_lit(v: f64) -> String {
+fn num_lit(v: f64, kt: bool) -> String {
     if v.is_nan() {
-        "Double.nan".into()
+        if kt { "Double.NaN".into() } else { "Double.nan".into() }
     } else if v.is_infinite() {
-        if v > 0.0 { "Double.infinity".into() } else { "(-Double.infinity)".into() }
+        let inf = match (kt, v > 0.0) {
+            (false, true) => "Double.infinity",
+            (false, false) => "(-Double.infinity)",
+            (true, true) => "Double.POSITIVE_INFINITY",
+            (true, false) => "Double.NEGATIVE_INFINITY",
+        };
+        inf.into()
     } else if v.fract() == 0.0 && v.abs() < 1e15 {
         format!("{}", v as i64)
     } else {
@@ -123,7 +129,7 @@ impl<'s> Em<'s> {
         Ok(match e {
             X::BooleanLiteral(l) => format!(".bool({})", l.value),
             X::NullLiteral(_) => ".null".into(),
-            X::NumericLiteral(n) => format!(".num({})", num_lit(n.value)),
+            X::NumericLiteral(n) => format!(".num({})", num_lit(n.value, self.kt)),
             X::StringLiteral(s) => format!(".str({})", swift_str(&s.value.display().to_string())),
             X::BigIntLiteral(b) => return self.no(b.span, "BigInt chưa hỗ trợ"),
             X::RegExpLiteral(r) => {
@@ -206,6 +212,9 @@ impl<'s> Em<'s> {
                     self.scopes.pop();
                     let inner = inner?;
                     let l = Self::local(id.name.as_str());
+                    if self.kt {
+                        return Ok(format!("(run {{ var {l}: JSVal = .undefined; {l} = {inner}; {l} }})"));
+                    }
                     return Ok(format!("{{ () -> JSVal in var {l}: JSVal = .undefined; {l} = {inner}; return {l} }}()"));
                 }
                 self.function_value(&name, &f.params, Body::Stmts(&body.statements), f.r#async, false, f.span)?
@@ -279,7 +288,7 @@ impl<'s> Em<'s> {
                 let a = self.val(&c.consequent)?;
                 let b = self.val(&c.alternate)?;
                 let p = self.pfx(pre);
-                format!("({p}JS2.truthy({t}) ? {a} : {b})")
+                format!("({})", self.tern(&format!("{p}JS2.truthy({t})"), &a, &b))
             }
             X::SequenceExpression(s) => {
                 let exprs: Vec<&js::Expression> = s.expressions.iter().collect();
@@ -470,7 +479,8 @@ impl<'s> Em<'s> {
     fn guard(&mut self, v: &str, p: &str) -> String {
         let t = self.fresh("c");
         self.push(format!("let {t}: JSVal = {p}{v}"));
-        self.push(format!("if JS2.isNullish({t}) {{ return .undefined }}"));
+        let ret = if self.kt { "return@run" } else { "return" };
+        self.push(format!("if {} {{ {ret} .undefined }}", self.paren(format!("JS2.isNullish({t})"))));
         t
     }
 
@@ -547,7 +557,8 @@ impl<'s> Em<'s> {
         }
         let args = self.args(&c.arguments)?;
         self.thr += 1;
-        Ok(format!("JS2.callWith({f}, this: {this_v}, {args})"))
+        let label = if self.kt { "" } else { "this: " };
+        Ok(format!("JS2.callWith({f}, {label}{this_v}, {args})"))
     }
 
     fn object(&mut self, o: &js::ObjectExpression) -> R<String> {
@@ -561,7 +572,7 @@ impl<'s> Em<'s> {
                 let js::ObjectPropertyKind::ObjectProperty(p) = p else { unreachable!() };
                 let k = self.key_str(&p.key).unwrap();
                 let v = self.val_named(&p.value, &k)?;
-                items.push(format!("({}, {v})", swift_str(&k)));
+                items.push(if self.kt { format!("{} to {v}", swift_str(&k)) } else { format!("({}, {v})", swift_str(&k)) });
             }
             return Ok(format!("JS2.obj([{}])", items.join(", ")));
         }
@@ -598,8 +609,8 @@ impl<'s> Em<'s> {
                                 em.thr += 1;
                                 em.push(format!("try JS2.set(.obj({t}), {key}, {pf}{v})"));
                             }
-                            js::ObjectMethodKind::Get => em.push(format!("JS2.defineAccessor({t}, {key}, {v}, kind: .get)")),
-                            js::ObjectMethodKind::Set => em.push(format!("JS2.defineAccessor({t}, {key}, {v}, kind: .set)")),
+                            js::ObjectMethodKind::Get => em.push(format!("JS2.defineAccessor({t}, {key}, {v}, {})", if em.kt { "JS2.MemberKind.get" } else { "kind: .get" })),
+                            js::ObjectMethodKind::Set => em.push(format!("JS2.defineAccessor({t}, {key}, {v}, {})", if em.kt { "JS2.MemberKind.set" } else { "kind: .set" })),
                         }
                     }
                 }
@@ -771,7 +782,7 @@ impl<'s> Em<'s> {
                         AO::LogicalOr => format!("!JS2.truthy({cur})"),
                         _ => format!("JS2.isNullish({cur})"),
                     };
-                    self.push(format!("if try {cond} {{ try JS2.set({ot}, {kt}, {p}{rhs}) }}"));
+                    self.push(format!("if {} {{ try JS2.set({ot}, {kt}, {p}{rhs}) }}", self.paren(format!("try {cond}"))));
                     return Ok(want.then(|| format!("JS2.getOr({ot}, {kt})")));
                 } else {
                     let pre = self.snap();
@@ -803,7 +814,7 @@ impl<'s> Em<'s> {
                 AO::LogicalOr => format!("!JS2.truthy({target})"),
                 _ => format!("JS2.isNullish({target})"),
             };
-            self.push(format!("if {cond} {{ {target} = {p}{rhs} }}"));
+            self.push(format!("if {} {{ {target} = {p}{rhs} }}", self.paren(cond)));
         } else if let Some(f) = bin {
             self.thr += 1;
             let p2 = if p.is_empty() { "try " } else { p };
@@ -859,12 +870,15 @@ impl<'s> Em<'s> {
                         continue;
                     }
                     let tmp = self.fresh("v");
-                    self.push(format!("let {tmp}: JSVal = {i} < {items}.count ? {items}[{i}] : .undefined"));
+                    let size = if self.kt { "size" } else { "count" };
+                    let pick = self.tern(&format!("{i} < {items}.{size}"), &format!("{items}[{i}]"), ".undefined");
+                    self.push(format!("let {tmp}: JSVal = {pick}"));
                     self.assign_maybe_default(el.to_assignment_target_maybe_default(), &tmp)?;
                 }
                 if let Some(r) = &a.rest {
                     let tmp = self.fresh("r");
-                    self.push(format!("let {tmp}: JSVal = JS2.arr(Array({items}.dropFirst({})))", a.elements.len()));
+                    let rest = if self.kt { format!("{items}.drop({})", a.elements.len()) } else { format!("Array({items}.dropFirst({}))", a.elements.len()) };
+                    self.push(format!("let {tmp}: JSVal = JS2.arr({rest})"));
                     self.assign_target(&r.target, &tmp)?;
                 }
                 Ok(())
@@ -882,7 +896,8 @@ impl<'s> Em<'s> {
                                 let d = self.val(init)?;
                                 let pf = self.pfx(pre);
                                 let t2 = self.fresh("v");
-                                self.push(format!("let {t2}: JSVal = {tmp}.isUndefined ? ({pf}{d}) : {tmp}"));
+                                let pick = self.tern(&format!("{tmp}.isUndefined"), &format!("({pf}{d})"), &tmp);
+                                self.push(format!("let {t2}: JSVal = {pick}"));
                                 t2
                             } else {
                                 tmp
@@ -922,7 +937,8 @@ impl<'s> Em<'s> {
                 let d = self.val(&w.init)?;
                 let p = self.pfx(pre);
                 let tmp = self.fresh("v");
-                self.push(format!("let {tmp}: JSVal = {value}.isUndefined ? ({p}{d}) : {value}"));
+                let pick = self.tern(&format!("{value}.isUndefined"), &format!("({p}{d})"), value);
+                self.push(format!("let {tmp}: JSVal = {pick}"));
                 self.assign_target(&w.binding, &tmp)
             }
             other => self.assign_target(other.to_assignment_target(), value),
@@ -965,11 +981,13 @@ impl<'s> Em<'s> {
             }
             other => {
                 let m = other.as_member_expression().ok_or_else(|| format!("{}: đích ++/-- chưa hỗ trợ", self.file))?;
+                let pre = self.snap();
                 let (o, k) = self.member_parts(m)?;
+                let p = self.pfx(pre);
                 let ot = self.fresh("o");
                 let kt = self.fresh("k");
-                self.push(format!("let {ot}: JSVal = {o}"));
-                self.push(format!("let {kt}: String = {k}"));
+                self.push(format!("let {ot}: JSVal = {p}{o}"));
+                self.push(format!("let {kt}: String = {p}{k}"));
                 self.thr += 1;
                 let old = self.fresh("old");
                 self.push(format!("let {old} = try JS2.num(try JS2.get({ot}, {kt}))"));

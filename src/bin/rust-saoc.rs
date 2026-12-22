@@ -18,6 +18,7 @@ fn main() {
         // saola-kit in tên/phiên bản compiler đang dùng, để bản cũ trên PATH không lọt qua im lặng
         [flag] if flag == "--version" || flag == "-V" => println!("rust-saoc {}", env!("CARGO_PKG_VERSION")),
         [cmd, gate] if cmd == "gate" => run_gate(gate),
+        [cmd, rest @ ..] if cmd == "lint" => lint_cmd(rest),
         [cmd, file] if cmd == "expr-census" => expr_census(file),
         [cmd, file, rest @ ..] if cmd == "view-render" => view_render(file, rest, false),
         [cmd, file, rest @ ..] if cmd == "view-html" => view_render(file, rest, true),
@@ -50,7 +51,8 @@ fn main() {
         [cmd, file] if cmd == "view-ssr" => view_ssr(file),
         // `view-swiftui <tệp.sao> [--name=<Struct>] [--layouts=<thư mục>]`: mã SwiftUI của view (N1). Có `--layouts` thì giải `@extends` từ
         // `<thư mục>/<tên>.sao`; không có thì nội dung các `@block` đi vào NativeShell.
-        [cmd, root, files @ ..] if cmd == "ts-swift" => ts_swift(root, files),
+        [cmd, root, files @ ..] if cmd == "ts-swift" => ts_native(root, files, false),
+        [cmd, root, files @ ..] if cmd == "ts-kotlin" => ts_native(root, files, true),
         [cmd, file, flags @ ..] if cmd == "view-swiftui" => view_swiftui(file, flags),
         [cmd, file, flags @ ..] if cmd == "native-routes" => native_routes(file, flags),
         [cmd, dir, flags @ ..] if cmd == "native-build" => native_build(dir, flags),
@@ -1218,14 +1220,69 @@ fn view_file(file: &str, format: saola_compiler::view::ViewFormat, view_path: &s
     use saola_compiler::view::{compile_file, FileNames, Whitespace};
     saola_compiler::view::uilib::mark_source(Some(std::path::Path::new(file)), Some(view_path));
     let text = std::fs::read_to_string(file).expect("đọc được tệp");
+    // build cả dự án: lỗi cú pháp in đủ, cảnh báo portable chỉ một dòng mỗi tệp (chi tiết qua `rust-saoc lint`)
+    let findings = saola_compiler::view::script_lint::lint(file, &text);
+    if let Some(broken) = findings.iter().find(|f| f.syntax) {
+        eprintln!("{}", saola_compiler::view::script_lint::format(file, broken, false));
+        std::process::exit(3);
+    }
+    if let Some(first) = findings.first() {
+        eprintln!("{} (+{} cảnh báo; xem hết: rust-saoc lint {file})", saola_compiler::view::script_lint::format(file, first, false), findings.len() - 1);
+    }
     let parts = SourceSplitter::default().split(&text).expect("tách được");
     let names = FileNames { view_path, component: "View", factory: "ViewFactory", format };
     match compile_file(&parts, "static/saola/web/assets/", Whitespace::Php, true, &names) {
         Ok(js) => print!("{js}"),
         Err(e) => {
             println!("UNSUPPORTED: {e}");
+            eprintln!("{file}: lỗi: {e}");
             std::process::exit(3);
         }
+    }
+}
+
+/// In phát hiện của `script_lint` ra stderr; `true` nếu có phát hiện làm hỏng build.
+fn script_lint_report(file: &str, text: &str, strict: bool) -> bool {
+    use saola_compiler::view::script_lint;
+    let mut failed = false;
+    for finding in script_lint::lint(file, text) {
+        eprintln!("{}", script_lint::format(file, &finding, strict));
+        failed |= finding.syntax || strict;
+    }
+    failed
+}
+
+/// `lint [--strict-portable] <tệp.sao|tệp.ts|thư mục>…`: cú pháp và API chỉ có trên web, kèm `tệp:dòng:cột`.
+fn lint_cmd(args: &[String]) {
+    fn walk(path: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        if path.is_dir() {
+            let mut entries: Vec<_> = std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for e in entries {
+                if e.file_name().is_some_and(|n| n != "node_modules") {
+                    walk(&e, out);
+                }
+            }
+        } else if path.extension().is_some_and(|x| x == "sao" || x == "ts") {
+            out.push(path.to_path_buf());
+        }
+    }
+    let strict = args.iter().any(|a| a == "--strict-portable");
+    let mut files = Vec::new();
+    for a in args.iter().filter(|a| !a.starts_with("--")) {
+        if !std::path::Path::new(a).exists() {
+            fail(2, &format!("không có {a}"));
+        }
+        walk(std::path::Path::new(a), &mut files);
+    }
+    let mut failed = 0usize;
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap_or_else(|e| fail(1, &format!("đọc {}: {e}", f.display())));
+        failed += usize::from(script_lint_report(&f.display().to_string(), &text, strict));
+    }
+    eprintln!("lint: {} tệp, {failed} tệp lỗi", files.len());
+    if failed > 0 {
+        std::process::exit(3);
     }
 }
 
@@ -1433,8 +1490,14 @@ fn compile_cmd(file: &str, flags: &[String]) {
         std::fs::read_to_string(file).unwrap_or_else(|e| fail(1, &format!("đọc {file}: {e}")))
     };
     saola_compiler::view::uilib::mark_source((file != "-").then(|| std::path::Path::new(file)), Some(&view_path));
-    let parts = SourceSplitter::default().split(&text).unwrap_or_else(|e| fail(1, &format!("{e}")));
     let mut warnings: Vec<String> = Vec::new();
+    for finding in saola_compiler::view::script_lint::lint(file, &text) {
+        if finding.syntax {
+            fail(3, &saola_compiler::view::script_lint::format(file, &finding, false));
+        }
+        warnings.push(saola_compiler::view::script_lint::format(file, &finding, false));
+    }
+    let parts = SourceSplitter::default().split(&text).unwrap_or_else(|e| fail(1, &format!("{e}")));
     // luật URL: cảnh báo mặc định (app cũ còn đường dẫn viết cứng), `--strict-urls` thì từ chối biên dịch
     if let Some(msg) = saola_compiler::view::url_lint::report(&saola_compiler::view::url_lint::lint_source(&text)) {
         if strict_urls {
@@ -1480,20 +1543,25 @@ fn fail(code: i32, message: &str) -> ! {
     std::process::exit(code)
 }
 
-/// `ts-swift <gốc dự án> <tệp.ts>…`: dịch các module TS (và mọi thứ chúng nạp) sang Swift, in ra thư mục `--out` nếu có.
-fn ts_swift(root: &str, files: &[String]) {
+/// `ts-swift|ts-kotlin <gốc dự án> <tệp.ts>…`: dịch các module TS (và mọi thứ chúng nạp) sang Swift/Kotlin, in ra thư mục `--out`
+/// nếu có. Kotlin nhận thêm `--package <gói>`.
+fn ts_native(root: &str, files: &[String], kotlin: bool) {
     use saola_compiler::view::jsmod::project::{Graph, Project};
     let mut out_dir: Option<String> = None;
     let mut entries: Vec<std::path::PathBuf> = Vec::new();
+    let mut package = "app.saola".to_string();
     let mut it = files.iter();
     while let Some(f) = it.next() {
         if f == "--out" {
             out_dir = it.next().cloned();
+        } else if f == "--package" {
+            package = it.next().cloned().unwrap_or(package);
         } else {
             entries.push(std::path::PathBuf::from(f));
         }
     }
-    let proj = Project::new(std::path::Path::new(root));
+    let mut proj = Project::new(std::path::Path::new(root));
+    proj.kotlin = kotlin.then_some(package);
     let mut g = Graph::default();
     proj.translate_graph(&entries, &mut g);
     for e in &g.errors {
@@ -1509,7 +1577,8 @@ fn ts_swift(root: &str, files: &[String]) {
         match &out_dir {
             Some(d) => {
                 std::fs::create_dir_all(d).unwrap();
-                std::fs::write(format!("{d}/{ident}.swift"), &m.code).unwrap();
+                let ext = if kotlin { "kt" } else { "swift" };
+                std::fs::write(format!("{d}/{ident}.{ext}"), &m.code).unwrap();
             }
             None => {
                 println!("// ===== {} ({ident}) =====\n{}", path.display(), m.code);

@@ -24,7 +24,7 @@ for (let i = 1; i < args.length; i++) {
   else if (args[i] === '--branch') branch = args[++i];
 }
 const here = path.dirname(new URL(import.meta.url).pathname);
-const bin = path.join(here, '..', 'target', 'debug', 'rust-saoc');
+const bin = path.join(here, '..', '..', '.cargo-target', 'debug', 'rust-saoc');
 const root = path.join(here, '..', '..');
 const require = createRequire(path.join(root, 'saola', 'package.json'));
 const { chromium } = require('playwright');

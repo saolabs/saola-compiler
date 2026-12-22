@@ -55,7 +55,12 @@ impl<'s> Em<'s> {
         for n in names {
             out.unsupported.insert(n.clone(), e.clone());
             let msg = swift_str(&e);
-            let line = format!("{}g_{} = JS2.fn({}) {{ _, _ in throw JS2.unsupported({msg}) }}", "    ".repeat(ind), swift_ident(n), swift_str(n));
+            let (pad, id, name) = ("    ".repeat(ind), swift_ident(n), swift_str(n));
+            let line = if self.kt {
+                format!("{pad}g_{id} = JS2.fn({name}, fun(_t: JSVal, _a: List<JSVal>): JSVal {{ throw JS2.unsupported({msg}) }})")
+            } else {
+                format!("{pad}g_{id} = JS2.fn({name}) {{ _, _ in throw JS2.unsupported({msg}) }}")
+            };
             self.out.push(line);
         }
         self.warnings.push(format!("không dịch được: {e}"));
@@ -226,6 +231,8 @@ impl<'s> Em<'s> {
     pub(super) fn block(&mut self, list: &[js::Statement]) -> R<()> {
         // hàm khai báo được hoist lên đầu khối
         let funcs: Vec<&js::Function> = list.iter().filter_map(|s| if let js::Statement::FunctionDeclaration(f) = s { Some(&**f) } else { None }).collect();
+        // chỉ sống trong khối này: khối khác cùng độ sâu có thể khai báo lại cùng tên
+        let mut predeclared: Vec<(usize, String)> = Vec::new();
         if !funcs.is_empty() {
             // hàm hoist có thể gọi/ghi biến `let/const/class` khai báo sau nó: Swift cần thấy biến trước, nên khai báo sẵn (TDZ không mô phỏng)
             let mut later: Vec<String> = Vec::new();
@@ -240,6 +247,7 @@ impl<'s> Em<'s> {
                 if !self.scopes.last().is_some_and(|sc| sc.contains(&n)) {
                     self.declare(&n);
                     self.push(format!("var {}: JSVal = .undefined", Self::local(&n)));
+                    predeclared.push((self.scopes.len(), n.clone()));
                     self.predecl.insert((self.scopes.len(), n));
                 }
             }
@@ -261,6 +269,9 @@ impl<'s> Em<'s> {
                 continue;
             }
             self.stmt(s)?;
+        }
+        for key in predeclared {
+            self.predecl.remove(&key);
         }
         Ok(())
     }
@@ -300,19 +311,19 @@ impl<'s> Em<'s> {
                     return self.no(r.span, "`return` trong `finally` chưa hỗ trợ");
                 }
                 match &r.argument {
-                    None => self.push("return .undefined"),
+                    None => self.push(format!("{} .undefined", self.ret())),
                     Some(a) => {
                         let pre = self.snap();
                         let v = self.val(a)?;
                         let p = self.pfx(pre);
-                        self.push(format!("return {p}{v}"));
+                        self.push(format!("{} {p}{v}", self.ret()));
                     }
                 }
                 Ok(())
             }
             js::Statement::IfStatement(i) => {
                 let c = self.cond(&i.test)?;
-                self.push(format!("if {c} {{"));
+                self.push(format!("if {} {{", self.paren(c)));
                 self.body_of(&i.consequent)?;
                 match &i.alternate {
                     None => self.push("}"),
@@ -325,7 +336,7 @@ impl<'s> Em<'s> {
                 Ok(())
             }
             js::Statement::BlockStatement(b) => {
-                self.push("do {");
+                self.open_scope();
                 self.scoped(|em| em.block(&b.body))?;
                 self.push("}");
                 Ok(())
@@ -341,7 +352,7 @@ impl<'s> Em<'s> {
             js::Statement::WhileStatement(w) => {
                 let label = self.loop_label(None);
                 let c = self.cond(&w.test)?;
-                self.push(format!("{label}: while {c} {{"));
+                self.push(format!("{} while {} {{", self.labeled(&label), self.paren(c)));
                 self.fcx().targets.push((label, true));
                 self.body_of(&w.body)?;
                 self.fcx().targets.pop();
@@ -350,12 +361,16 @@ impl<'s> Em<'s> {
             }
             js::Statement::DoWhileStatement(w) => {
                 let label = self.loop_label(None);
-                self.push(format!("{label}: repeat {{"));
+                if self.kt {
+                    self.push(format!("{label}@ do {{"));
+                } else {
+                    self.push(format!("{label}: repeat {{"));
+                }
                 self.fcx().targets.push((label, true));
                 self.body_of(&w.body)?;
                 self.fcx().targets.pop();
                 let c = self.cond(&w.test)?;
-                self.push(format!("}} while {c}"));
+                self.push(format!("}} while {}", self.paren(c)));
                 Ok(())
             }
             js::Statement::ForStatement(f) => self.for_stmt(f, None),
@@ -369,11 +384,11 @@ impl<'s> Em<'s> {
                     js::Statement::ForInStatement(f) => self.for_in(f, Some(&name)),
                     other => {
                         let label = format!("L_{}", swift_ident(&name));
-                        self.push(format!("{label}: do {{"));
+                        self.open_block(&label);
                         self.fcx().targets.push((label, false));
                         self.scoped(|em| em.stmt(other))?;
                         self.fcx().targets.pop();
-                        self.push("}");
+                        self.close_block();
                         Ok(())
                     }
                 }
@@ -383,7 +398,7 @@ impl<'s> Em<'s> {
                     Some(l) => format!("L_{}", swift_ident(l.name.as_str())),
                     None => self.fns.last().unwrap().targets.last().map(|t| t.0.clone()).ok_or_else(|| self.no::<()>(b.span, "`break` ngoài vòng lặp").unwrap_err())?,
                 };
-                self.push(format!("break {t}"));
+                self.push(if self.kt { format!("break@{t}") } else { format!("break {t}") });
                 Ok(())
             }
             js::Statement::ContinueStatement(c) => {
@@ -391,7 +406,7 @@ impl<'s> Em<'s> {
                     Some(l) => format!("L_{}", swift_ident(l.name.as_str())),
                     None => self.fns.last().unwrap().targets.iter().rev().find(|t| t.1).map(|t| t.0.clone()).ok_or_else(|| self.no::<()>(c.span, "`continue` ngoài vòng lặp").unwrap_err())?,
                 };
-                self.push(format!("continue {t}"));
+                self.push(if self.kt { format!("continue@{t}") } else { format!("continue {t}") });
                 Ok(())
             }
             js::Statement::SwitchStatement(sw) => self.switch(sw),
@@ -442,6 +457,12 @@ impl<'s> Em<'s> {
             match &v.id {
                 js::BindingPattern::BindingIdentifier(b) => {
                     let name = b.name.to_string();
+                    let lname = Self::local(&name);
+                    let redeclared = !top && ((is_var && self.scopes.last().is_some_and(|s| s.contains(&name))) || self.predecl.contains(&(self.scopes.len(), name.clone())));
+                    // khai báo trước khi dịch phần khởi tạo: `const id = setInterval(() => clearInterval(id))` tự tham chiếu
+                    if !top {
+                        self.declare(&name);
+                    }
                     let pre = self.snap();
                     let init = match &v.init {
                         Some(i) => Some(self.val_named(i, &name)?),
@@ -452,15 +473,13 @@ impl<'s> Em<'s> {
                         self.push(format!("g_{} = {}", swift_ident(&name), code.unwrap_or_else(|| ".undefined".into())));
                         continue;
                     }
-                    let lname = Self::local(&name);
-                    if (is_var && self.scopes.last().is_some_and(|s| s.contains(&name))) || self.predecl.contains(&(self.scopes.len(), name.clone())) {
+                    if redeclared {
                         if let Some(c) = code {
                             self.mutated.insert(lname.clone());
                             self.push(format!("{lname} = {c}"));
                         }
                         continue;
                     }
-                    self.declare(&name);
                     match code {
                         None => self.push(format!("var {lname}: JSVal = .undefined")),
                         Some(c) if is_word(&c, &lname) => {
@@ -506,7 +525,8 @@ impl<'s> Em<'s> {
                 let pre = self.snap();
                 let dv = self.val(&a.right)?;
                 let dflt = format!("{}{dv}", self.pfx(pre));
-                self.push(format!("let {tmp}: JSVal = {value}.isUndefined ? ({dflt}) : {value}"));
+                let pick = self.tern(&format!("{value}.isUndefined"), &format!("({dflt})"), value);
+                self.push(format!("let {tmp}: JSVal = {pick}"));
                 self.bind_pattern(&a.left, &tmp, top)?;
             }
             js::BindingPattern::ObjectPattern(o) => {
@@ -539,12 +559,15 @@ impl<'s> Em<'s> {
                         continue;
                     }
                     let tmp = self.fresh("v");
-                    self.push(format!("let {tmp}: JSVal = {i} < {items}.count ? {items}[{i}] : .undefined"));
+                    let size = if self.kt { "size" } else { "count" };
+                    let pick = self.tern(&format!("{i} < {items}.{size}"), &format!("{items}[{i}]"), ".undefined");
+                    self.push(format!("let {tmp}: JSVal = {pick}"));
                     self.bind_pattern(el.to_binding_pattern(), &tmp, top)?;
                 }
                 if let Some(r) = &a.rest {
                     let tmp = self.fresh("r");
-                    self.push(format!("let {tmp}: JSVal = JS2.arr(Array({items}.dropFirst({})))", a.elements.len()));
+                    let rest = if self.kt { format!("{items}.drop({})", a.elements.len()) } else { format!("Array({items}.dropFirst({}))", a.elements.len()) };
+                    self.push(format!("let {tmp}: JSVal = JS2.arr({rest})"));
                     self.bind_pattern(&r.argument, &tmp, top)?;
                 }
             }
@@ -552,7 +575,35 @@ impl<'s> Em<'s> {
         Ok(())
     }
 
+    /// Kotlin có `finally` thật (được `await`, `return`) nên dịch thẳng.
+    fn try_kotlin(&mut self, t: &js::TryStatement) -> R<()> {
+        self.push("try {");
+        self.scoped(|em| em.block(&t.block.body))?;
+        if let Some(h) = &t.handler {
+            self.push("} catch (error: Throwable) {");
+            self.scopes.push(HashSet::new());
+            self.ind += 1;
+            if let Some(p) = &h.param {
+                let tmp = self.fresh("e");
+                self.push(format!("let {tmp}: JSVal = JS2.caught(error)"));
+                self.bind_pattern(&p.pattern, &tmp, false)?;
+            }
+            self.block(&h.body.body)?;
+            self.ind -= 1;
+            self.scopes.pop();
+        }
+        if let Some(f) = &t.finalizer {
+            self.push("} finally {");
+            self.scoped(|em| em.block(&f.body))?;
+        }
+        self.push("}");
+        Ok(())
+    }
+
     fn try_stmt(&mut self, t: &js::TryStatement) -> R<()> {
+        if self.kt {
+            return self.try_kotlin(t);
+        }
         let has_fin = t.finalizer.is_some();
         let mark = self.out.len();
         let aw0 = self.aw;
@@ -640,7 +691,7 @@ impl<'s> Em<'s> {
         let pre = self.snap();
         let d = self.val(&sw.discriminant)?;
         let dcode = format!("{}{d}", self.pfx(pre));
-        self.push(format!("{label}: do {{"));
+        self.open_block(&label);
         self.ind += 1;
         let dv = self.fresh("sw");
         let idx = self.fresh("i");
@@ -655,30 +706,30 @@ impl<'s> Em<'s> {
                     let pre = self.snap();
                     let tv = self.val(t)?;
                     let tc = format!("{}JS2.strictEq({dv}, {tv})", self.pfx_force(pre).replace("try await ", "try await ").to_string());
-                    self.push(format!("if {idx} < 0 {{ if {tc} {{ {idx} = {i} }} }}"));
+                    self.push(format!("if {} {{ if {} {{ {idx} = {i} }} }}", self.paren(format!("{idx} < 0")), self.paren(tc)));
                     first = false;
                 }
             }
         }
         let _ = first;
         if let Some(d) = default_idx {
-            self.push(format!("if {idx} < 0 {{ {idx} = {d} }}"));
+            self.push(format!("if {} {{ {idx} = {d} }}", self.paren(format!("{idx} < 0"))));
         }
         self.fcx().targets.push((label.clone(), false));
         for (i, c) in sw.cases.iter().enumerate() {
-            self.push(format!("if {idx} >= 0 && {idx} <= {i} {{"));
+            self.push(format!("if {} {{", self.paren(format!("{idx} >= 0 && {idx} <= {i}"))));
             self.scoped(|em| em.block(&c.consequent))?;
             self.push("}");
         }
         self.fcx().targets.pop();
         self.ind -= 1;
-        self.push("}");
+        self.close_block();
         Ok(())
     }
 
     fn for_stmt(&mut self, f: &js::ForStatement, name: Option<&str>) -> R<()> {
         let label = self.loop_label(name);
-        self.push("do {");
+        self.open_scope();
         self.scopes.push(HashSet::new());
         self.ind += 1;
         if let Some(init) = &f.init {
@@ -692,9 +743,9 @@ impl<'s> Em<'s> {
         }
         let first = self.fresh("first");
         self.push(format!("var {first} = true"));
-        self.push(format!("{label}: while true {{"));
+        self.push(format!("{} while {} {{", self.labeled(&label), self.paren("true")));
         self.ind += 1;
-        self.push(format!("if !{first} {{"));
+        self.push(format!("if {} {{", self.paren(format!("!{first}"))));
         if let Some(u) = &f.update {
             self.ind += 1;
             self.expr_stmt(u)?;
@@ -704,7 +755,7 @@ impl<'s> Em<'s> {
         self.push(format!("{first} = false"));
         if let Some(t) = &f.test {
             let c = self.cond(t)?;
-            self.push(format!("if !({c}) {{ break }}"));
+            self.push(format!("if {} {{ break }}", self.paren(format!("!({c})"))));
         }
         self.ind -= 1;
         self.fcx().targets.push((label, true));
@@ -739,7 +790,8 @@ impl<'s> Em<'s> {
         let it = self.val(&f.right)?;
         let itc = format!("{}JS2.iterate({it})", self.pfx_force(pre));
         let var = self.fresh("it");
-        self.push(format!("{label}: for {var} in {itc} {{"));
+        let head = if self.kt { format!("for ({var} in {itc})") } else { format!("for {var} in {itc}") };
+        self.push(format!("{} {head} {{", self.labeled(&label)));
         self.fcx().targets.push((label, true));
         self.scoped(|em| {
             em.for_left(&f.left, &var)?;
@@ -759,7 +811,8 @@ impl<'s> Em<'s> {
         let it = self.val(&f.right)?;
         let itc = format!("{}JS2.forInKeys({it})", self.pfx(pre));
         let key = self.fresh("k");
-        self.push(format!("{label}: for {key} in {itc} {{"));
+        let head = if self.kt { format!("for ({key} in {itc})") } else { format!("for {key} in {itc}") };
+        self.push(format!("{} {head} {{", self.labeled(&label)));
         self.fcx().targets.push((label, true));
         self.scoped(|em| {
             let kv = em.fresh("kv");
@@ -808,6 +861,11 @@ impl<'s> Em<'s> {
         self.ind = saved_ind;
         res?;
         let pad = "    ".repeat(self.ind);
+        if self.kt {
+            // hàm vô danh để `return` thoát đúng hàm này; arrow giữ `this` của bên ngoài nên tham số mang tên riêng
+            let this_name = if is_arrow { format!("_t{}", self.fresh("")) } else { "this".to_string() };
+            return Ok(format!("JS2.fn({}, fun({this_name}: JSVal, {aname}: List<JSVal>): JSVal {{\n{}\n{pad}}})", swift_str(name), lines.join("\n")));
+        }
         Ok(format!("JS2.fn({}) {{ {this_name}, {aname} in\n{}\n{pad}}}", swift_str(name), lines.join("\n")))
     }
 
@@ -824,7 +882,7 @@ impl<'s> Em<'s> {
                         let d = self.val(init)?;
                         let dflt = format!("{}{d}", self.pfx(pre));
                         self.push(format!("var {l}: JSVal = {src}"));
-                        self.push(format!("if {l}.isUndefined {{ {l} = {dflt} }}"));
+                        self.push(format!("if {} {{ {l} = {dflt} }}", self.paren(format!("{l}.isUndefined"))));
                     } else {
                         self.push(format!("@@DECL@@{l}@@ {l}: JSVal = {src}"));
                     }
@@ -836,7 +894,7 @@ impl<'s> Em<'s> {
                         let d = self.val(init)?;
                         let dflt = format!("{}{d}", self.pfx(pre));
                         self.push(format!("var {tmp}: JSVal = {src}"));
-                        self.push(format!("if {tmp}.isUndefined {{ {tmp} = {dflt} }}"));
+                        self.push(format!("if {} {{ {tmp} = {dflt} }}", self.paren(format!("{tmp}.isUndefined"))));
                     } else {
                         self.push(format!("let {tmp}: JSVal = {src}"));
                     }
@@ -847,12 +905,13 @@ impl<'s> Em<'s> {
         if let Some(r) = &params.rest {
             let n = params.items.len();
             let tmp = self.fresh("rest");
-            self.push(format!("let {tmp}: JSVal = JS2.arr(Array({aname}.dropFirst({n})))"));
+            let rest = if self.kt { format!("{aname}.drop({n})") } else { format!("Array({aname}.dropFirst({n}))") };
+            self.push(format!("let {tmp}: JSVal = JS2.arr({rest})"));
             self.bind_pattern(&r.rest.argument, &tmp, false)?;
         }
         let _ = span;
         if is_async {
-            self.push("return JS2.async {");
+            self.push(if self.kt { "return JS2.async async@{" } else { "return JS2.async {" });
             self.ind += 1;
         }
         // thân hàm async chạy trong closure @MainActor: `await` được phép
@@ -861,14 +920,14 @@ impl<'s> Em<'s> {
             Body::Stmts(list) => {
                 self.block(list)?;
                 if !self.ends_flow() {
-                    self.push("return .undefined");
+                    self.push(format!("{} .undefined", self.ret()));
                 }
             }
             Body::Expr(e) => {
                 let pre = self.snap();
                 let v = self.val(e)?;
                 let p = self.pfx(pre);
-                self.push(format!("return {p}{v}"));
+                self.push(format!("{} {p}{v}", self.ret()));
             }
         }
         if !is_async && self.aw != before {
@@ -907,6 +966,9 @@ impl<'s> Em<'s> {
         res?;
         self.thr += 1;
         let pad = "    ".repeat(self.ind);
+        if self.kt {
+            return Ok(format!("(run {{\n{}\n{pad}    .obj({cls})\n{pad}}})", lines.join("\n")));
+        }
         Ok(format!("(try {{ () throws -> JSVal in\n{}\n{pad}    return .obj({cls})\n{pad}}}())", lines.join("\n")))
     }
 
@@ -943,7 +1005,12 @@ impl<'s> Em<'s> {
         let parent_arg = par.clone().map(|p| format!(", parent: {p}")).unwrap_or_else(|| ", parent: nil".to_string());
         // constructor
         let aname = self.fresh("a");
-        self.push(format!("let {cls} = try JS2.makeClass({}{}) {{ this, {aname} in", swift_str(name), parent_arg));
+        if self.kt {
+            let parent = par.clone().unwrap_or_else(|| "null".to_string());
+            self.push(format!("let {cls} = JS2.makeClass({}, {parent}, fun(this: JSVal, {aname}: List<JSVal>): JSVal {{", swift_str(name)));
+        } else {
+            self.push(format!("let {cls} = try JS2.makeClass({}{}) {{ this, {aname} in", swift_str(name), parent_arg));
+        }
         self.ind += 1;
         self.fns.push(FnCtx { is_async: false, is_arrow: false, targets: vec![], in_finally: 0, args: aname.clone() });
         self.scopes.push(HashSet::new());
@@ -960,7 +1027,8 @@ impl<'s> Em<'s> {
                 None => {
                     if let Some(p) = &par {
                         self.thr += 1;
-                        self.push(format!("try JS2.superCall({p}, this: this, {aname})"));
+                        let label = if self.kt { "" } else { "this: " };
+                        self.push(format!("try JS2.superCall({p}, {label}this, {aname})"));
                     }
                     emit_fields(self)?;
                 }
@@ -981,7 +1049,7 @@ impl<'s> Em<'s> {
                                     let d = self.val(init)?;
                                     let dflt = format!("{}{d}", self.pfx(pre));
                                     self.push(format!("var {l}: JSVal = {src}"));
-                                    self.push(format!("if {l}.isUndefined {{ {l} = {dflt} }}"));
+                                    self.push(format!("if {} {{ {l} = {dflt} }}", self.paren(format!("{l}.isUndefined"))));
                                 } else {
                                     self.push(format!("@@DECL@@{l}@@ {l}: JSVal = {src}"));
                                 }
@@ -1042,7 +1110,7 @@ impl<'s> Em<'s> {
         self.fns.pop();
         self.ind -= 1;
         r?;
-        self.push("}");
+        self.push(if self.kt { "})" } else { "}" });
         // method / accessor
         for m in methods {
             let key = match &m.key {
@@ -1063,7 +1131,8 @@ impl<'s> Em<'s> {
                 js::MethodDefinitionKind::Set => "set",
                 _ => "method",
             };
-            self.push(format!("JS2.defineMember({cls}, {}, {}, kind: .{kind}, isStatic: {})", swift_str(&key), v, m.r#static));
+            let args = if self.kt { format!("JS2.MemberKind.{kind}, {}", m.r#static) } else { format!("kind: .{kind}, isStatic: {}", m.r#static) };
+            self.push(format!("JS2.defineMember({cls}, {}, {v}, {args})", swift_str(&key)));
         }
         // field tĩnh và static block
         for f in fields.iter().filter(|f| f.r#static) {
@@ -1119,6 +1188,11 @@ impl<'s> Em<'s> {
                 Some(js::Expression::StringLiteral(s)) => lines.push(format!("(e.props[{}] = .str({}))", swift_str(&key), swift_str(&s.value.display().to_string()))),
                 Some(other) => return self.no(other.span(), "giá trị enum chưa hỗ trợ (chỉ số/chuỗi hằng)"),
             }
+        }
+        if self.kt {
+            // bỏ đúng một cặp ngoặc bọc phép gán (Kotlin không nhận `(a = b)` làm câu lệnh)
+            let lines: Vec<&str> = lines.iter().map(|l| l.strip_prefix('(').and_then(|x| x.strip_suffix(')')).unwrap_or(l)).collect();
+            return Ok(format!("(run {{ let e = JSObject(); {}; .obj(e) }})", lines.join("; ")));
         }
         Ok(format!("{{ () -> JSVal in let e = JSObject(); {}; return .obj(e) }}()", lines.join("; ")))
     }

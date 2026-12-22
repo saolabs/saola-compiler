@@ -1,0 +1,20 @@
+# Changelog
+
+## 0.0.12 - 2026-12-22
+
+- Sửa (iOS): `<a>` trong một đoạn chữ lấy màu và gạch chân từ CSS (`.legal a { color: inherit; text-decoration: none }`) và nhận CSS theo thẻ cha (`.legal a`); trước đây luôn xanh hệ thống có gạch chân. Cần `saola-native` mới (`saolaLinkText(color:underline:)`).
+- Sửa (native): danh sách selector `a, .x a` chỉ áp thành viên có độ ưu tiên cao nhất, nên `a` thường mất hiệu lực khi `.x` (class động) chưa bật: padding của ô soạn chat trong cuộc trò chuyện rộng hơn tin nhắn. Mỗi selector khớp nay là một lớp riêng.
+- `@media (hover: none)`, `(pointer: coarse)`, `(any-hover: none)` được áp dụng trên native (thiết bị cảm ứng) thay vì bị bỏ kèm cảnh báo; `(hover: hover)` vẫn bỏ.
+- Cảnh báo khi `align-items`/`justify-content`/`flex-direction`/`flex-wrap` phụ thuộc điều kiện (class động, selector theo cha) vì native chỉ dùng giá trị nền.
+- Android: Compose nhận thêm markup web: `<select>`/`<option>`, `<input>`/`<textarea>` không `@bind`, `<svg><use>` (sprite của dự án), `@click` trên `div`; `<dialog>`, `audio`, `datalist`, `iframe` và sự kiện chỉ có trên web bị bỏ kèm cảnh báo (cần `saola-native` mới).
+- Sửa (Android): ghi chú lúc dựng view (thẻ/sự kiện bị bỏ) trước đây không ra cảnh báo; hàng `flex-wrap` căn giữa không còn bị đẩy lệch.
+- `rust-saoc ts-kotlin`: dịch module TS/JS của app sang Kotlin (cần `saola-native` mới).
+- Android: view Compose gọi được module `import`; `<script setup>` ngoài tập con portable được dịch thành module Kotlin (cần `saola-native` mới).
+- Sửa (cả iOS): `const id = setInterval(() => clearInterval(id))` tự tham chiếu bị dịch thành biến toàn cục; `obj['k']++` sinh Swift không biên dịch được; một hàm có hàm lồng làm biến cùng tên ở hàm sau mất khai báo.
+- Sửa: `<a href @click>` trên SwiftUI/Compose chạy handler rồi vẫn theo liên kết như web (trước đây bỏ mất việc chuyển trang). SwiftUI cần `saola-native` mới (`JSBridge.link`).
+- `App.Http.upload` biên dịch được trên SwiftUI và Compose (cần `saola-native` mới).
+- `rust-saoc lint`: cú pháp, API chỉ có trên web, kiểu ngoài chuẩn (`Date`, `Map`, `Set`…), kèm `tệp:dòng:cột`.
+- Android: `Math.*`, `join`/`split`/`replaceAll`/`startsWith`/`endsWith`, `for`, `while`, `break`, `continue`.
+- Kiểu native: bộ đếm thành `Int`/`Long`; biến cục bộ số và giá trị động được khai kiểu rõ.
+- Sửa: so sánh hai chuỗi không còn bị đổi sang số; `a + b` hai giá trị động dùng `saolaAdd` (cần `saola-native` mới).
+- Sửa: `box-shadow: none` theo điều kiện (nút bị khóa) trên SwiftUI/Compose.

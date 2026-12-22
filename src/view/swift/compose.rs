@@ -146,12 +146,16 @@ fn kt_valign(a: Align) -> &'static str {
 
 fn stack_head_kt(l: &Look, modifier: &str) -> String {
     let m = if modifier.is_empty() { String::new() } else { format!("modifier = {modifier}, ") };
+    if let Some([cols, ..]) = l.grid.as_deref() {
+        return format!("SaolaGrid({m}{cols}, rowGap = {})", dp(&kn(l.gap)));
+    }
     match l.flow {
         Flow::Block => format!("Column({m}horizontalAlignment = Alignment.Start)"),
         Flow::Col => format!("Column({m}verticalArrangement = Arrangement.spacedBy({}), horizontalAlignment = {})", dp(&kn(l.gap)), kt_halign(l.cross)),
         // hàng flex của CSS: con co theo tỉ lệ và không nhỏ hơn min-content khi thiếu chỗ (Row ép con có weight về 0)
         Flow::Row => {
-            let wrap = l.wrap.map(|g| format!(", wrap = true, rowGap = {}", dp(&kn(g)))).unwrap_or_default();
+            let center = if matches!(l.justify, super::Justify::Center) { ", center = true" } else { "" };
+            let wrap = l.wrap.map(|g| format!(", wrap = true, rowGap = {}{center}", dp(&kn(g)))).unwrap_or_default();
             format!("SaolaFlexRow({m}gap = {}, verticalAlignment = {}{wrap})", dp(&kn(l.gap)), kt_valign(l.cross))
         }
     }
@@ -184,15 +188,32 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
     set_kotlin(true);
     let _guard = KtGuard;
     super::reset_lib_imports();
+    match compile_compose_inner(parts, name, source, package, load, css, false) {
+        // script ngoài tập con portable: dịch nguyên văn qua `jsmod` (như SwiftUI), khi cầu nối module TS đã cài
+        Err(first @ ViewError::Unsupported(_)) if super::super::jsmod::bridge::active() => {
+            super::reset_lib_imports();
+            match compile_compose_inner(parts, name, source, package, load, css, true) {
+                Err(ViewError::Unsupported(m)) if m.starts_with("không có <script setup>") => Err(first),
+                r => r,
+            }
+        }
+        r => r,
+    }
+}
+
+fn compile_compose_inner(parts: &SourceParts, name: &str, source: &str, package: &str, load: Option<&dyn Fn(&str) -> Option<View>>, css: &[&str], script_mode: bool) -> R<SwiftOutput> {
     let (parts, names_only, uses_auth) = native_parts(parts)?;
     check_scope(&parts)?;
     let script = parse_scripts(&parts.cleaned_content)?;
-    let funcs = ts::parse_script(&script.setup_content.join("\n\n")).map_err(|e| ViewError::Unsupported(format!("<script setup>: {e}")))?;
+    let page_script = script.setup_content.join("\n\n");
+    let funcs = if script_mode { Vec::new() } else { ts::parse_script(&page_script).map_err(|e| ViewError::Unsupported(format!("<script setup>: {e}")))? };
     let (blade, _cache) = strip_cache(&parts.blade)?;
     let (blade, _await) = strip_await(&blade);
     let view = parse_view(&blade)?;
+    // `<style>` của layout (khung `@extends`) áp cho trang như SwiftUI
+    let layout_css = super::layout_styles(view.clone(), name, load);
     let mut warnings = Vec::new();
-    let (nodes, title, layout_vars, _layout_scripts, layout_states) = page_with_vars(view, name, load, &mut warnings)?;
+    let (nodes, title, layout_vars, layout_scripts, layout_states) = page_with_vars(view, name, load, &mut warnings)?;
     // như SwiftUI: state của layout thành state của trang (trùng tên với trang: dùng của trang), @props của layout giữ mặc định/giá trị @extends
     let mut names_only = names_only;
     let own: Vec<String> = names_only.iter().flat_map(|d| match d { Decl::State(v) => v.iter().map(|s| s.name.clone()).collect(), _ => Vec::new() }).collect();
@@ -211,6 +232,18 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
     }
     for f in &funcs {
         cx.fns.insert(f.name.clone(), FnSig { params: f.params.clone(), ret: f.ret, is_async: f.is_async });
+    }
+
+    // script dịch qua jsmod: tên của view (state/vars/computed + hàm đặt giá trị) là thứ script được đọc/ghi qua `__scope`
+    let mut script_info = None;
+    if script_mode {
+        let setup_text = super::script_setup_text(&page_script, &layout_scripts)?;
+        let mut scope: Vec<String> = cx.names.keys().cloned().chain(cx.setters.keys().cloned()).chain(["$view".to_string()]).collect();
+        scope.sort();
+        if setup_text.contains("emit(") {
+            warnings.push("Android: `emit()` trong script chưa tới được component cha".into());
+        }
+        script_info = Some(super::super::jsmod::bridge::script(name, &setup_text, &scope).map_err(|e| ViewError::Unsupported(format!("<script setup>: {e}")))?);
     }
 
     // ───── model: @vars (cập nhật mỗi lần vẽ), @state, computed, hàm ─────
@@ -266,7 +299,21 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
             }
         }
     }
-    let uses_live = script.setup_content.iter().any(|c| c.contains(".listen("));
+    if let Some(info) = &script_info {
+        let mut setters: Vec<(&String, &String)> = cx.setters.iter().collect();
+        setters.sort();
+        let setters: Vec<String> = setters.iter().map(|(f, st)| format!("{} to {}", swift_str(f), swift_str(st))).collect();
+        let mut names: Vec<&String> = cx.names.keys().collect();
+        names.sort();
+        let names: Vec<String> = names.iter().map(|n| swift_str(n)).collect();
+        fields.push(format!(
+            "    val __script = JSScript({{ {}.ex(\"__setup\") }}, listOf<String>({}), listOf<Pair<String, String>>({}))",
+            info.ident,
+            names.join(", "),
+            setters.join(", ")
+        ));
+    }
+    let uses_live = !script_mode && script.setup_content.iter().any(|c| c.contains(".listen("));
     if uses_live {
         fields.push("    val __live = SaolaLive()".into());
     }
@@ -281,6 +328,7 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
         None => "title = \"\"".to_string(),
     };
     let mut all_css: Vec<&str> = css.to_vec();
+    all_css.extend(layout_css.iter().map(String::as_str));
     if !parts.style.trim().is_empty() {
         all_css.push(&parts.style);
     }
@@ -338,6 +386,10 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
             layouts.push((*width, lines));
         }
     }
+    // ghi chú của lúc dựng (sự kiện/thẻ bị bỏ qua…): không im lặng, như bản SwiftUI
+    warnings.extend(cx.notes.take());
+    let declared = funcs.iter().map(|f| f.name.as_str()).chain(script_info.iter().flat_map(|i| i.names.iter().map(|(n, _)| n.as_str())));
+    warnings.extend(super::dead_hooks(declared, &["mounted", "onMounted", "unmounted", "onUnmounted"]));
     warnings.sort();
     warnings.dedup();
     let shell_lines = if layouts.len() == 1 {
@@ -384,6 +436,28 @@ pub fn compile_compose_css(parts: &SourceParts, name: &str, source: &str, packag
         out.push('\n');
     }
     out.push_str("    val scope = rememberCoroutineScope()\n");
+    if let Some(info) = &script_info {
+        let (mut gets, mut sets) = (Vec::new(), Vec::new());
+        let mut keys: Vec<&String> = cx.names.keys().collect();
+        keys.sort();
+        for n in keys {
+            let (kind, ty) = cx.names[n];
+            let id = ident(n);
+            gets.push(format!("{} to {{ {} }}", swift_str(n), coerce(&format!("m.{id}"), ty, Ty::Val)?));
+            if kind == Kind::State {
+                sets.push(format!("{} to {{ __v: SaolaValue -> m.{id} = {} }}", swift_str(n), coerce("__v", Ty::Val, ty)?));
+            }
+        }
+        out.push_str("    val __script = m.__script\n");
+        out.push_str(&format!("    __script.bind(mapOf<String, () -> SaolaValue>({}), mapOf<String, (SaolaValue) -> Unit>({}))\n", gets.join(", "), sets.join(", ")));
+        let hook = |names: &[&str]| info.names.iter().find(|(n, _)| names.contains(&n.as_str()));
+        if let Some((n, _)) = hook(&["mounted", "onMounted"]) {
+            out.push_str(&format!("    LaunchedEffect(Unit) {{ JSBridge.launch(__script.ex({})) }}\n", swift_str(n)));
+        }
+        if let Some((n, _)) = hook(&["unmounted", "onUnmounted"]) {
+            out.push_str(&format!("    DisposableEffect(Unit) {{ onDispose {{ JSBridge.launch(__script.ex({})) }} }}\n", swift_str(n)));
+        }
+    }
     if let Some(f) = funcs.iter().find(|f| matches!(f.name.as_str(), "mounted" | "onMounted") && f.params.is_empty() && f.body.is_some()) {
         out.push_str(&format!("    LaunchedEffect(Unit) {{ m.{}() }}\n", ident(&f.name)));
     }
@@ -436,7 +510,7 @@ pub fn routes_kotlin(json: &str, context: &str, source: &str, package: &str) -> 
     let _guard = KtGuard;
     let q = |s: &str| swift_str(s);
     let first = super::initial_route(routes).ok_or_else(|| format!("context `{context}` chưa có route trang nào"))?;
-    let mut out = format!("// Sinh bởi rust-saoc native-routes từ {source} (context {context}). Đừng sửa.\npackage {package}\n\nimport androidx.compose.material3.Text\nimport androidx.compose.runtime.Composable\nimport dev.saola.saolanative.*\n\nobject SaolaGenerated {{\n    val initial = {}\n\n", q(first));
+    let mut out = format!("// Sinh bởi rust-saoc native-routes từ {source} (context {context}). Đừng sửa.\npackage {package}\n\nimport androidx.compose.runtime.Composable\nimport dev.saola.saolanative.*\n\nobject SaolaGenerated {{\n    val initial = {}\n\n", q(first));
     out.push_str(&format!("    /** `apiURL`: gốc của route context `api` (mặc định là địa chỉ chính trong cấu hình dist). */\n    fun boot(apiURL: String = {}) {{\n        SaolaRoutes.apiURL = apiURL\n        SaolaRoutes.register(mapOf(\n", q(primary)));
     for (name, c, path) in &table {
         out.push_str(&format!("            {} to ({} to {}),\n", q(name), q(c), q(path)));
@@ -444,7 +518,14 @@ pub fn routes_kotlin(json: &str, context: &str, source: &str, package: &str) -> 
     // Bảng ngôn ngữ nhúng lúc build (`dist.locales`), như `routes_swift`: app native không có gì khác để nạp `text()` và locale.
     let i18n = ctx["i18n"].as_object().filter(|c| c.get("catalogs").and_then(|c| c.as_object()).is_some_and(|c| !c.is_empty()));
     let boot_i18n = if i18n.is_some() { "        runCatching { SaolaApp.i18n.applyLanguageConfig(SaolaValue.parse(i18nJSON)) }\n" } else { "" };
-    out.push_str(&format!("        ))\n        SaolaRouter.setInitial(initial)\n{boot_i18n}    }}\n\n"));
+    let icons = super::ICON_SYMBOLS.with(|t| t.borrow().clone());
+    let boot_icons = if icons.is_empty() {
+        String::new()
+    } else {
+        let rows: Vec<String> = icons.iter().map(|(id, (vb, svg))| format!("            {} to ({} to {}),", q(id), q(vb), q(svg))).collect();
+        format!("        SaolaIcons.register(mapOf(\n{}\n        ))\n", rows.join("\n"))
+    };
+    out.push_str(&format!("        ))\n        SaolaRouter.setInitial(initial)\n{boot_i18n}{boot_icons}    }}\n\n"));
     if let Some(config) = i18n {
         out.push_str(&format!("    private val i18nJSON = {}\n\n", q(&serde_json::Value::Object(config.clone()).to_string())));
     }
@@ -455,7 +536,7 @@ pub fn routes_kotlin(json: &str, context: &str, source: &str, package: &str) -> 
         let view = view_struct_name(component.strip_prefix(&prefix).unwrap_or(component));
         out.push_str(&format!("            {} -> SaolaPageData(route) {{ d -> {view}Page(d) }}\n", q(name)));
     }
-    out.push_str("            else -> Text(\"Route chưa có màn hình: ${route.name}\")\n        }\n    }\n}\n");
+    out.push_str("            else -> SaolaMissingScreen(route)\n        }\n    }\n}\n");
     Ok(out)
 }
 
@@ -704,13 +785,74 @@ impl Emit<'_> {
         Ok(complete.then_some(out))
     }
 
+    /// Ô nhập không `@bind`: giá trị từ `value="{{ … }}"`/`@checked(…)`, thay đổi chạy `@input`/`@change` với `event.target`.
+    fn controlled_field_kt(&self, e: &Element, p: &str, kv: &TextKv, mods: &[String], disabled: Option<&str>, project_css: bool) -> R<Vec<String>> {
+        let kind = self.attr(e, "type")?.unwrap_or_else(|| "\"text\"".into());
+        let toggle = e.tag == "input" && matches!(kind.as_str(), "\"checkbox\"" | "\"radio\"");
+        let mut args = if toggle {
+            let checked = match e.props.iter().find(|x| x.name == "checked") {
+                Some(prop) => format!("saolaTruthy({})", self.cx.expr(&prop.expr)?),
+                None => match e.attrs.iter().find(|a| a.name == "checked").map(|a| &a.value) {
+                    Some(crate::view::AttrValue::Binding(t)) => match t.parts.as_slice() {
+                        [TemplatePart::Expr(x)] => format!("saolaTruthy({})", self.cx.expr(x)?),
+                        _ => return unsupported("checked=\"…\" chỉ nhận một biểu thức {{ }}"),
+                    },
+                    Some(crate::view::AttrValue::True) => "true".into(),
+                    _ => "false".into(),
+                },
+            };
+            let set = self.change_kt(e, "JSBridge.event(checked = __v)")?;
+            vec![format!("checked = {checked}"), format!("onCheckedChange = {{ __v -> {set} }}")]
+        } else {
+            let value = self.attr(e, "value")?.unwrap_or_else(|| "\"\"".into());
+            let set = self.change_kt(e, "JSBridge.event(value = __v)")?;
+            let placeholder = self.attr(e, "placeholder")?.unwrap_or_else(|| "\"\"".into());
+            let mut a = vec![format!("value = {value}"), format!("onValueChange = {{ __v -> {set} }}"), format!("placeholder = {placeholder}")];
+            if kind == "\"password\"" {
+                a.push("password = true".into());
+            } else if matches!(kind.as_str(), "\"email\"" | "\"url\"" | "\"number\"" | "\"tel\"") {
+                a.push(format!("inputType = {kind}"));
+            }
+            a.push(format!("plain = {project_css}"));
+            let ta = kv.text_args();
+            if !ta.is_empty() {
+                a.push(format!("textStyle = TextStyle({})", ta.join(", ")));
+            }
+            if let Some(submit) = &self.form_submit {
+                a.push(format!("onSubmit = {{ {submit} }}"));
+            }
+            a
+        };
+        if let Some(d) = disabled {
+            args.push(format!("enabled = !{d}"));
+        }
+        let m = chain(mods);
+        if !m.is_empty() {
+            args.push(format!("modifier = {m}"));
+        }
+        let call = if toggle { "Switch" } else { "SaolaTextField" };
+        Ok(vec![format!("{p}{call}({})", args.join(", "))])
+    }
+
+    fn change_kt(&self, e: &Element, event: &str) -> R<String> {
+        *self.cx.event_code.borrow_mut() = Some(event.to_string());
+        let a = self.handler(e, "input");
+        let b = self.handler(e, "change");
+        *self.cx.event_code.borrow_mut() = None;
+        Ok([a?, b?].into_iter().flatten().collect::<Vec<_>>().join("; "))
+    }
+
     pub(super) fn element_kt(&mut self, e: &Element, ind: usize) -> R<Vec<String>> {
         let p = pad(ind);
-        if let Some(ev) = e.events.iter().find(|x| !matches!(x.name.as_str(), "click" | "submit")) {
-            return unsupported(format!("@{}(…) trên <{}> (nhận click, submit)", ev.name, e.tag));
-        }
         if e.transition.is_some() {
             return unsupported("@transition");
+        }
+        // như SwiftUI: khối `data-native-markdown` bọc `{!! md(x) !!}` dựng bằng `SaolaMarkdown` của runtime
+        if e.attrs.iter().any(|a| a.name == "data-native-markdown") {
+            let mut echo = e.children.iter().filter(|c| !matches!(c, Node::Text(t) if t.trim().is_empty()));
+            if let (Some(Node::Echo { expr, escaped: false }), None) = (echo.next(), echo.next()) {
+                return Ok(vec![format!("{p}SaolaMarkdown(saolaText({}))", self.cx.expr(expr)?)]);
+            }
         }
         let sty = self.sty;
         let project_css = sty.is_some_and(|s| s.has_user_css);
@@ -739,6 +881,9 @@ impl Emit<'_> {
         for prop in &e.props {
             match prop.name.as_str() {
                 "disabled" => disabled = Some(format!("saolaTruthy({})", self.cx.expr(&prop.expr)?)),
+                // ô nhập điều khiển đọc `@checked` ở nhánh riêng; `<select>` chọn theo `value` nên `@selected` thừa
+                "checked" if e.tag == "input" => {}
+                "selected" if e.tag == "option" => {}
                 other => return unsupported(format!("@{other}(…) trên <{}>", e.tag)),
             }
         }
@@ -754,6 +899,7 @@ impl Emit<'_> {
             "button" | "a" => {
                 let action = match self.handler(e, "click")? {
                     None if tag == "a" => self.link_action(e)?,
+                    Some(_) if tag == "a" && self.link_follows(e)? => self.link_click(e)?,
                     Some(a) => a,
                     None if self.attr(e, "type")?.as_deref() == Some("\"submit\"") => self.form_submit.clone().unwrap_or_default(),
                     None => String::new(),
@@ -819,6 +965,11 @@ impl Emit<'_> {
                 v
             }
             // `<textarea @bind>` (kể cả `contenteditable` + `data-native-model`) dùng cùng ô nhập
+            "input" | "textarea" if e.bind.is_none() => {
+                let mut all = style_mods.clone();
+                all.extend(behaviour.iter().cloned());
+                self.controlled_field_kt(e, &p, &own_kv, &all, disabled.as_deref(), project_css)?
+            }
             "input" | "textarea" => {
                 let Some(bound) = &e.bind else { return unsupported("<input> không có @bind") };
                 if self.cx.state_ty(bound).is_none() {
@@ -891,11 +1042,20 @@ impl Emit<'_> {
             }
             _ if matches!(tag, "main" | "div" | "section" | "header" | "footer" | "nav" | "article" | "aside" | "ul" | "ol" | "fieldset" | "li" | "dl" | "details" | "figure" | "blockquote" | "hgroup" | "table" | "thead" | "tbody" | "tfoot" | "tr")
                 || (matches!(tag, "span" | "p" | "td" | "th" | "dd" | "dt" | "figcaption") && self.text_of(&e.children)?.is_none()) => {
-                if e.events.iter().any(|x| x.name == "click") {
-                    return unsupported(format!("@click trên <{tag}> (dùng <button>)"));
-                }
                 let mut mods = style_mods.clone();
+                // vùng bấm không phải nút (nền mờ, hàng danh sách…): chạm vào là chạy lệnh, nằm trong margin như nút
+                if let Some(action) = self.handler(e, "click")? {
+                    let at = look.as_ref().map_or(0, |l| l.boxed.len());
+                    mods.insert(at, format!(".clickable(onClick = {{ {action} }})"));
+                }
                 mods.extend(behaviour.iter().cloned());
+                // khung cuộn dọc: `overflow-y` trên con đã giãn (cần chiều cao có giới hạn) hoặc `data-native-scroll-if`
+                if let Some(c) = self.cx.scroll_if(e)? {
+                    mods.push(format!(".saolaScrollY(enabled = {c})"));
+                } else if look.as_ref().is_some_and(|l| l.scroll_y) && mods.iter().any(|m| m.starts_with(".weight(")) {
+                    let bottom = self.attr(e, "data-native-scroll")?.as_deref() == Some("\"bottom\"");
+                    mods.push(format!(".saolaScrollY(bottom = {bottom})"));
+                }
                 // `<table>` thẳng cột: các ô là con phẳng của `SaolaTable`, `tr` chỉ đánh dấu đầu hàng
                 let table = match tag {
                     "table" => Some("SaolaTable"),
@@ -942,10 +1102,12 @@ impl Emit<'_> {
                     None => {
                         let row = matches!(tag, "li" | "span" | "p") || e.classes.iter().any(|c| c == "row");
                         let inner = self.nodes(&e.children, ind + 1)?;
+                        let m = chain(&mods);
+                        let modifier = if m.is_empty() { String::new() } else { format!("modifier = {m}, ") };
                         let head = if row {
-                            "Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically)"
+                            format!("Row({modifier}horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically)")
                         } else {
-                            "Column(verticalArrangement = Arrangement.spacedBy(12.dp))"
+                            format!("Column({modifier}verticalArrangement = Arrangement.spacedBy(12.dp))")
                         };
                         let mut v = vec![format!("{p}{head} {{")];
                         v.extend(inner);
@@ -958,12 +1120,23 @@ impl Emit<'_> {
             "p" | "span" | "code" | "label" | "legend" | "small" | "strong" | "b" | "em" | "i" | "pre" | "td" | "th" | "caption" | "time" | "kbd" | "mark" | "abbr" | "cite" | "dt" | "dd" | "summary" | "figcaption" | "sub" | "sup" | "u" | "s" | "del" | "ins" | "q" | "samp" | "var" | "address" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 let Some(text) = self.text_of(&e.children)? else {
                     let spans = if Self::inline_only(&e.children) { self.rich_kt(node.as_ref(), &e.children, ind + 2)? } else { None };
-                    let Some(spans) = spans else {
-                        return unsupported(format!("<{tag}> chứa phần tử con (chữ trộn thẻ inline, N5)"));
-                    };
                     let mut mods = style_mods.clone();
                     mods.extend(behaviour.iter().cloned());
-                    return Ok(wrap_hidden(rich_text_call(spans, &own_kv, &mods, ind), &hidden, ind));
+                    if let Some(spans) = spans {
+                        return Ok(wrap_hidden(rich_text_call(spans, &own_kv, &mods, ind), &hidden, ind));
+                    }
+                    // chữ trộn thẻ con không gộp được (`<h1><span>…<svg/></span>…</h1>`): xếp con theo dòng/cột như bản SwiftUI
+                    let v = match &look {
+                        Some(l) => self.stack_kt(e, node.as_ref(), l, &mods, ind)?,
+                        None => {
+                            let head = if matches!(tag, "label" | "legend") { "Column(verticalArrangement = Arrangement.spacedBy(4.dp))" } else { "Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically)" };
+                            let mut v = vec![format!("{p}{head} {{")];
+                            v.extend(self.nodes(&e.children, ind + 1)?);
+                            v.push(format!("{p}}}"));
+                            v
+                        }
+                    };
+                    return Ok(wrap_hidden(v, &hidden, ind));
                 };
                 let mut kv = own_kv.clone();
                 if look.is_none() {
@@ -993,6 +1166,53 @@ impl Emit<'_> {
                 mods.extend(behaviour.iter().cloned());
                 vec![text_call(&text, &kv, &mods, &p)]
             }
+            "svg" => {
+                let stroke = node.as_ref().and_then(|n| sty.and_then(|st| st.stroke_width(n))).unwrap_or(2.0);
+                let mut all = style_mods.clone();
+                all.extend(behaviour.iter().cloned());
+                let m = chain(&all);
+                let modifier = if m.is_empty() { String::new() } else { format!(", modifier = {m}") };
+                self.icon_id(e)?.map(|id| format!("{p}SaolaIcon({id}, strokeWidth = {stroke}f{modifier})")).into_iter().collect()
+            }
+            "select" => {
+                let (value, set) = match &e.bind {
+                    Some(b) if self.cx.state_ty(b) == Some(Ty::Str) => (format!("m.{}", ident(b)), format!("m.{} = __v", ident(b))),
+                    Some(b) => return unsupported(format!("@bind({b}) trên <select> cần @state kiểu string")),
+                    None => (self.attr(e, "value")?.unwrap_or_else(|| "\"\"".into()), self.change_kt(e, "JSBridge.event(value = __v)")?),
+                };
+                let mut all = style_mods.clone();
+                all.extend(behaviour.iter().cloned());
+                let mut args = vec![format!("value = {value}"), format!("onValueChange = {{ __v -> {set} }}")];
+                if let Some(d) = &disabled {
+                    args.push(format!("enabled = !{d}"));
+                }
+                let m = chain(&all);
+                if !m.is_empty() {
+                    args.push(format!("modifier = {m}"));
+                }
+                let mut v = vec![format!("{p}SaolaSelect({}) {{", args.join(", "))];
+                v.extend(self.nodes(&e.children, ind + 1)?);
+                v.push(format!("{p}}}"));
+                v
+            }
+            "optgroup" => self.nodes(&e.children, ind + 1)?,
+            "option" => {
+                let value = match (self.attr(e, "value")?, self.text_of(&e.children)?) {
+                    (Some(v), _) => v,
+                    (None, Some(label)) => label,
+                    (None, None) => return unsupported("<option> chứa @if/@foreach cần value"),
+                };
+                let mut v = vec![format!("{p}SaolaOption({value}) {{")];
+                v.extend(self.nodes(&e.children, ind + 1)?);
+                v.push(format!("{p}}}"));
+                v
+            }
+            // như bản SwiftUI: chưa có ánh xạ, bỏ qua và báo
+            "dialog" | "audio" | "datalist" | "iframe" => {
+                self.cx.notes.borrow_mut().push(format!("<{tag}> bị bỏ qua trên native: chưa có ánh xạ Compose"));
+                Vec::new()
+            }
+            "meta" | "link" => Vec::new(),
             "hr" => vec![format!("{p}HorizontalDivider()")],
             "img" => {
                 let Some(src) = self.attr(e, "src")? else { return unsupported("<img> cần src") };
@@ -1032,6 +1252,54 @@ mod tests {
 
     fn kotlin(src: &str, css: &[&str]) -> R<SwiftOutput> {
         compile_compose_css(&SourceSplitter::default().split(src).unwrap(), "Demo", "demo.sao", "app.gen", None, css)
+    }
+
+    #[test]
+    fn a_caught_error_keeps_message_status_errors_and_the_web_auth_client_works() {
+        let src = "<template>\n<button @click(go())>{{ error }}</button>\n</template>\n<script setup lang=\"ts\">\n@state(error: string = '')\nasync function go(): Promise<void> {\n  try {\n    await App.Auth.client.login({ email: 'a' });\n    await App.Auth.client.refresh();\n  } catch (e) {\n    setError(e.message);\n  }\n}\n</script>";
+        let k = kotlin(src, &[]).unwrap().code;
+        assert!(k.contains("val e = saolaError(e)") && k.contains("SaolaAuth.session(\"login\", ") && k.contains("SaolaAuth.session(\"session\")"), "{k}");
+        let s = super::super::compile_swiftui(&SourceSplitter::default().split(src).unwrap(), "Demo", "demo.sao", None).unwrap().code;
+        assert!(s.contains("let e = saolaError(error)") && s.contains("try await SaolaAuth.session(\"login\", "), "{s}");
+    }
+
+    #[test]
+    fn or_and_in_a_value_position_return_an_operand_like_js() {
+        let c = kotlin("<template>\n<p>{{ next || 'home' }} {{ next && 'x' }}</p>\n</template>\n<script setup lang=\"ts\">\n@state(next: string = '')\n</script>", &[]).unwrap().code;
+        assert!(c.contains("let { __v -> if (saolaTruthy(__v)) __v else SaolaValue(\"home\") }"), "{c}");
+        assert!(c.contains("let { __v -> if (saolaTruthy(__v)) SaolaValue(\"x\") else __v }"), "{c}");
+    }
+
+    #[test]
+    fn css_grid_columns_become_a_saola_grid() {
+        let parts = SourceSplitter::default().split("<template>\n<div class=\"g\"><p>a</p><p>b</p></div>\n</template>").unwrap();
+        let css = [".g { display: grid; grid-template-columns: repeat(2, 1fr) 80px; gap: 14px 4px }"];
+        let out = compile_compose_css(&parts, "Home", "home.sao", "ai.example", None, &css).unwrap();
+        assert!(out.code.contains("columns = listOf(1.0f, 1.0f, -80.0f), gap = 4.0.dp, rowGap = 14.0.dp"), "{}", out.code);
+        assert!(!out.warnings.join("|").contains("display:grid"), "{:?}", out.warnings);
+    }
+
+    #[test]
+    fn markdown_block_uses_the_runtime_renderer() {
+        let c = kotlin("<template>\n<div class=\"markdown\" data-native-markdown>{!! text !!}</div>\n</template>\n<script setup lang=\"ts\">\n@state(text: string = '')\n</script>", &[]).unwrap().code;
+        assert!(c.contains("SaolaMarkdown(saolaText("), "{c}");
+    }
+
+    #[test]
+    fn a_loop_variable_named_like_the_page_model_is_renamed() {
+        let c = kotlin("<template>\n<div #foreach=\"rows() as m\">{{ title(m) }}</div>\n</template>\n<script setup lang=\"ts\">\nfunction rows(): any[] { return []; }\nfunction title(m: any): string { return m['id']; }\n</script>", &[]).unwrap().code;
+        assert!(c.contains("val m_ = row.value") && c.contains("m.title(m_)"), "{c}");
+    }
+
+    #[test]
+    fn a_layout_style_reaches_the_compose_page() {
+        let layout = SourceSplitter::default().split("<template>\n<div class=\"shell\">\n@useBlock('content')\n</div>\n</template>\n<style>.shell { padding: 24px }</style>").unwrap();
+        super::super::register_layout_script("layouts.kstyled", &layout);
+        let lview = parse_view(&layout.blade).unwrap();
+        let load = |n: &str| (n == "layouts.kstyled").then(|| lview.clone());
+        let page = "<template>\n@extends('layouts.kstyled')\n@block('content')\n<p>x</p>\n@endblock\n</template>";
+        let out = compile_compose_css(&SourceSplitter::default().split(page).unwrap(), "P", "p.sao", "app.gen", Some(&load), &[]).unwrap();
+        assert!(out.code.contains("top = 24"), "{}", out.code);
     }
 
     #[test]
@@ -1076,6 +1344,10 @@ mod tests {
         assert!(c.contains("SaolaFlexRow(modifier = Modifier.fillMaxWidth(), gap = 12.0.dp, verticalAlignment = Alignment.CenterVertically, wrap = true, rowGap = 8.0.dp)"), "{c}");
         assert!(c.contains(".saolaFlex(1.0f)") && c.contains(".saolaFlex(2.0f)") && c.contains("Spacer(Modifier.saolaFlex(1f))"), "{c}");
         assert!(!c.contains(".weight(") && !c.contains(" Row("), "không còn RowScope.weight trong SaolaFlexRow: {c}");
+        // hàng cuộn dòng căn giữa: khoảng giãn hai đầu thành một mục, đẩy lệch hàng
+        let centered = css.replace("space-between", "center").replace("flex-grow", "order");
+        let c = kotlin(src, &[&centered]).unwrap().code;
+        assert!(c.contains("wrap = true") && c.contains("center = true") && !c.contains("Spacer(Modifier.saolaFlex(1f))"), "{c}");
     }
 
     #[test]

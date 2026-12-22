@@ -123,6 +123,22 @@ pub enum AttrValue {
     Binding(AttrTemplate),
 }
 
+impl Element {
+    /// `@disabled(e)`, `disabled="{{ e }}"` → `Some(Some(e))`; `disabled` tĩnh → `Some(None)`.
+    pub fn disabled(&self) -> Option<Option<&Expr>> {
+        if let Some(p) = self.props.iter().find(|p| p.name == "disabled") {
+            return Some(Some(&p.expr));
+        }
+        self.attrs.iter().find(|a| a.name == "disabled").map(|a| match &a.value {
+            AttrValue::Binding(t) => match t.parts.as_slice() {
+                [TemplatePart::Expr(x)] => Some(x),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+}
+
 /// `@disabled(n > 1)` → thuộc tính DOM `disabled` ràng buộc với biểu thức.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropBinding {

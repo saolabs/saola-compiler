@@ -24,6 +24,103 @@ pub enum Ty {
     Void,
     /// `App.API.getHttpService()`: chỉ sinh ra lúc dịch, không có từ chú thích TS.
     Http,
+    /// Bộ đếm (xem `int_counters`): chỉ là kiểu của biến cục bộ khi dịch, đọc ra luôn đổi về `Num`.
+    Int,
+}
+
+fn int_literal(e: &Expr) -> bool {
+    matches!(e, Expr::Num(n) if !n.is_empty() && n.len() <= 15 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `value` của phép gán vào `name` có phải một bước nguyên (`i++`, `i--`, `i += 2`) không.
+pub fn int_step<'a>(name: &str, value: &'a Expr) -> Option<(&'static str, &'a str)> {
+    let Expr::Binary { op, left, right } = value else { return None };
+    let sym = match op {
+        BinaryOp::Add => "+=",
+        BinaryOp::Sub => "-=",
+        _ => return None,
+    };
+    match (&**left, &**right) {
+        (Expr::Ident(n), Expr::Num(step)) if n == name && int_literal(right) => Some((sym, step)),
+        _ => None,
+    }
+}
+
+/// Biến đếm của một thân hàm: khởi tạo bằng số nguyên và mọi lần ghi đều là bước nguyên. Những biến này thành
+/// số nguyên trên native; mọi số khác là `Double` như JavaScript. Trùng tên ở hai nơi thì cả hai phải đạt.
+pub fn int_counters(body: &[Stmt]) -> std::collections::HashSet<String> {
+    let mut declared = std::collections::HashSet::new();
+    let mut stepped = std::collections::HashSet::new();
+    let mut refused = std::collections::HashSet::new();
+    let mut refused_write = std::collections::HashSet::new();
+    each_stmt(body, &mut |s| {
+        if let Stmt::Let { name, ty, init, mutable } = s {
+            let ok = *mutable && matches!(ty, None | Some(Ty::Num)) && init.as_ref().is_some_and(int_literal);
+            if ok { declared.insert(name.clone()) } else { refused.insert(name.clone()) };
+        }
+    }, &mut |e| {
+        if let Expr::Assign { target, value } = e {
+            if let Expr::Ident(n) = &**target {
+                if int_step(n, value).is_some() { stepped.insert(n.clone()) } else { refused_write.insert(n.clone()) };
+            }
+        }
+    });
+    declared.into_iter().filter(|n| stepped.contains(n) && !refused.contains(n) && !refused_write.contains(n)).collect()
+}
+
+fn each_stmt(list: &[Stmt], on_stmt: &mut dyn FnMut(&Stmt), on_expr: &mut dyn FnMut(&Expr)) {
+    for s in list {
+        on_stmt(s);
+        match s {
+            Stmt::Let { init: Some(e), .. } | Stmt::Expr(e) | Stmt::Return(Some(e)) => each_expr(e, on_stmt, on_expr),
+            Stmt::Let { .. } | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::If { cond, then, otherwise } => {
+                each_expr(cond, on_stmt, on_expr);
+                each_stmt(then, on_stmt, on_expr);
+                each_stmt(otherwise, on_stmt, on_expr);
+            }
+            Stmt::Try { body, handler, .. } => {
+                each_stmt(body, on_stmt, on_expr);
+                each_stmt(handler, on_stmt, on_expr);
+            }
+            Stmt::ForOf { iter: cond, body, .. } | Stmt::While { cond, body } => {
+                each_expr(cond, on_stmt, on_expr);
+                each_stmt(body, on_stmt, on_expr);
+            }
+        }
+    }
+}
+
+fn each_expr(e: &Expr, on_stmt: &mut dyn FnMut(&Stmt), on_expr: &mut dyn FnMut(&Expr)) {
+    on_expr(e);
+    let mut go = |x: &Expr| each_expr(x, on_stmt, on_expr);
+    match e {
+        Expr::Call { callee, args, .. } => {
+            go(callee);
+            args.iter().for_each(go);
+        }
+        Expr::Member { obj: x, .. } | Expr::Paren(x) | Expr::Cast { expr: x, .. } | Expr::Unary { expr: x, .. } => go(x),
+        Expr::Index { obj: a, key: b, .. } | Expr::Binary { left: a, right: b, .. } | Expr::Logical { left: a, right: b, .. } | Expr::Assign { target: a, value: b } => {
+            go(a);
+            go(b);
+        }
+        Expr::Ternary { cond, then, otherwise } => {
+            go(cond);
+            go(then);
+            go(otherwise);
+        }
+        Expr::Array(v) | Expr::Block(v) => v.iter().for_each(go),
+        Expr::Object(entries) => entries.iter().for_each(|x| match x {
+            ObjectEntry::Pair(_, v) | ObjectEntry::Flag(v) => go(v),
+        }),
+        Expr::Template(parts) => parts.iter().for_each(|p| {
+            if let TemplatePart::Expr(x) = p {
+                go(x)
+            }
+        }),
+        Expr::Arrow { body, .. } => go(body),
+        _ => {}
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +150,20 @@ pub enum Stmt {
     Return(Option<Expr>),
     Try { body: Vec<Stmt>, catch_name: Option<String>, handler: Vec<Stmt> },
     ForOf { name: String, iter: Expr, body: Vec<Stmt> },
+    /// `while`, và `for (;;)` đã tách thành khởi tạo + `while` (xem `for_loop`).
+    While { cond: Expr, body: Vec<Stmt> },
+    Break,
+    Continue,
+}
+
+/// `continue` của chính vòng lặp này (không tính vòng lồng bên trong).
+fn has_continue(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Continue => true,
+        Stmt::If { then, otherwise, .. } => has_continue(then) || has_continue(otherwise),
+        Stmt::Try { body, handler, .. } => has_continue(body) || has_continue(handler),
+        _ => false,
+    })
 }
 
 pub fn parse_script(src: &str) -> R<Vec<Func>> {
@@ -200,10 +311,35 @@ impl Lx<'_> {
                 let [one] = &d.declarations[..] else { return self.no(f.span, "`for…of` một biến") };
                 out.push(Stmt::ForOf { name: self.name(&one.id)?, iter: self.expr(&f.right)?, body: self.block_or_one(&f.body)? });
             }
+            js::Statement::WhileStatement(w) => out.push(Stmt::While { cond: self.expr(&w.test)?, body: self.block_or_one(&w.body)? }),
+            js::Statement::ForStatement(f) => out.push(self.for_loop(f)?),
+            js::Statement::BreakStatement(j) if j.label.is_none() => out.push(Stmt::Break),
+            js::Statement::ContinueStatement(j) if j.label.is_none() => out.push(Stmt::Continue),
             js::Statement::TSTypeAliasDeclaration(_) | js::Statement::TSInterfaceDeclaration(_) => {}
-            other => return self.no(other.span(), "câu lệnh chưa nhận ở native (nhận if, return, try/catch, for…of, const/let, gọi và gán)"),
+            other => return self.no(other.span(), "câu lệnh chưa nhận ở native (nhận if, return, try/catch, for, for…of, while, break, continue, const/let, gọi và gán)"),
         }
         Ok(())
+    }
+
+    /// `for (khởi tạo; điều kiện; bước) thân` → khối `{ khởi tạo; while (điều kiện) { thân; bước } }`.
+    /// Khối là `if (true)` để hai vòng cùng dùng `i` không khai báo trùng.
+    fn for_loop(&self, f: &js::ForStatement) -> R<Stmt> {
+        let mut block = Vec::new();
+        match &f.init {
+            Some(js::ForStatementInit::VariableDeclaration(d)) => self.decl(d, &mut block)?,
+            Some(other) => block.push(Stmt::Expr(self.expr(other.to_expression())?)),
+            None => {}
+        }
+        let cond = f.test.as_ref().map(|t| self.expr(t)).transpose()?.unwrap_or(Expr::Bool(true));
+        let mut body = self.block_or_one(&f.body)?;
+        if let Some(update) = &f.update {
+            if has_continue(&body) {
+                return self.no(f.span, "`continue` trong `for` chưa nhận (bước lặp sẽ bị bỏ qua); dùng `while` hoặc `if`");
+            }
+            body.push(Stmt::Expr(self.expr(update)?));
+        }
+        block.push(Stmt::While { cond, body });
+        Ok(Stmt::If { cond: Expr::Bool(true), then: block, otherwise: Vec::new() })
     }
 
     fn decl(&self, d: &js::VariableDeclaration, out: &mut Vec<Stmt>) -> R<()> {
@@ -227,6 +363,14 @@ impl Lx<'_> {
             }
             js::MemberExpression::PrivateFieldExpression(p) => return self.no(p.span, "trường private không nhận"),
         })
+    }
+
+    fn simple_target(&self, t: &js::SimpleAssignmentTarget) -> R<Expr> {
+        match t {
+            js::SimpleAssignmentTarget::AssignmentTargetIdentifier(i) => Ok(Expr::Ident(i.name.to_string())),
+            js::SimpleAssignmentTarget::StaticMemberExpression(s) => Ok(Expr::Member { obj: Box::new(self.expr(&s.object)?), name: s.property.name.to_string(), optional: false }),
+            other => self.no(other.span(), "đích của `++`/`--` chưa nhận"),
+        }
     }
 
     fn target(&self, t: &js::AssignmentTarget) -> R<Expr> {
@@ -404,6 +548,14 @@ impl Lx<'_> {
                 };
                 Expr::Assign { target: b(target), value: b(value) }
             }
+            X::UpdateExpression(u) => {
+                use oxc_syntax::operator::UpdateOperator;
+                // giá trị của `i++`/`++i` khác nhau; chỉ nhận như một câu lệnh (bộ phát từ chối gán ở vị trí giá trị)
+                let target = self.simple_target(&u.argument)?;
+                let op = if u.operator == UpdateOperator::Increment { BinaryOp::Add } else { BinaryOp::Sub };
+                let value = Expr::Binary { op, left: b(target.clone()), right: b(Expr::Num("1".into())) };
+                Expr::Assign { target: b(target), value: b(value) }
+            }
             X::TSAsExpression(t) => Expr::Cast { expr: b(self.expr(&t.expression)?), ty: "any".into() },
             X::TSNonNullExpression(t) => self.expr(&t.expression)?,
             X::TSSatisfiesExpression(t) => self.expr(&t.expression)?,
@@ -454,7 +606,7 @@ mod tests {
     fn dom_and_other_constructs_are_named_errors() {
         for (src, needle) in [
             ("function a() { const f = new FormData(x); }", "new FormData"),
-            ("function a() { while (true) {} }", "while"),
+            ("function a() { switch (x) {} }", "switch"),
             ("function a() { try { x(); } catch {} finally { y(); } }", "finally"),
             ("const x = 1;", "cấp ngoài"),
             ("function a() { const {b} = c; }", "destructuring"),

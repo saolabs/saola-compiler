@@ -379,6 +379,7 @@ impl Gen {
                     "match (|| -> Result<Option<Value>, Value> {{\n{body}Ok(None)\n}})() {{\nOk(Some(v)) => {ret},\nOk(None) => {{}}\nErr({bind}) => {{\n{handler}}}\n}}\n"
                 )
             }
+            Stmt::While { .. } | Stmt::Break | Stmt::Continue => return unsupported("`while`/`for` chưa hỗ trợ trên desktop"),
             Stmt::ForOf { name, iter, body } => {
                 let iter = self.expr(iter)?;
                 self.locals.push(name.clone());

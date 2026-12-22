@@ -35,7 +35,22 @@ fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 
 /// Cặp `x.native.sao` thay `x.sao` khi build native (như `.native.ts`): view/component chỉ chạy được trên web
 /// (DOM, `contenteditable`, thư viện trình duyệt) có bản native cùng tên, cùng props; bản web bỏ qua `*.native.sao`.
-fn prefer_native(files: Vec<PathBuf>) -> Vec<PathBuf> {
+///
+/// `x.android.sao` chỉ dành cho Compose và thắng cả hai: dùng khi Android chưa chạy được bản native chung
+/// (chẳng hạn màn nhập module TS, chỉ SwiftUI có cầu nối JS).
+fn prefer_native(mut files: Vec<PathBuf>, android: bool) -> Vec<PathBuf> {
+    let android_only: std::collections::HashSet<PathBuf> =
+        files.iter().filter_map(|f| f.to_str()?.strip_suffix(".android.sao").map(str::to_string)).map(PathBuf::from).collect();
+    if android {
+        let shadowed = |f: &PathBuf| {
+            f.to_str().and_then(|p| p.strip_suffix(".native.sao").or_else(|| p.strip_suffix(".sao"))).is_some_and(|b| {
+                !b.ends_with(".android") && android_only.contains(Path::new(b))
+            })
+        };
+        files.retain(|f| !shadowed(f));
+    } else {
+        files.retain(|f| !f.to_str().is_some_and(|p| p.ends_with(".android.sao")));
+    }
     let paired: std::collections::HashSet<PathBuf> =
         files.iter().filter_map(|f| f.to_str()?.strip_suffix(".native.sao").map(|b| PathBuf::from(format!("{b}.sao")))).collect();
     files.into_iter().filter(|f| !paired.contains(f)).collect()
@@ -44,7 +59,7 @@ fn prefer_native(files: Vec<PathBuf>) -> Vec<PathBuf> {
 /// Đường dẫn view (`modules/chat/index`) của một tệp, bỏ đuôi `.native` của tệp cặp.
 fn view_rel(views: &Path, f: &Path) -> PathBuf {
     let rel = f.strip_prefix(views).unwrap_or(f).with_extension("");
-    match rel.to_str().and_then(|r| r.strip_suffix(".native")) {
+    match rel.to_str().and_then(|r| r.strip_suffix(".native").or_else(|| r.strip_suffix(".android"))) {
         Some(base) => PathBuf::from(base),
         None => rel,
     }
@@ -75,7 +90,14 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
     let load = |n: &str| -> Option<View> {
         let rel = n.trim_start_matches("layouts.").replace('.', "/");
         let native = layouts_dir.join(format!("{rel}.native.sao"));
-        let path = if native.is_file() { native } else { layouts_dir.join(format!("{rel}.sao")) };
+        let android = layouts_dir.join(format!("{rel}.android.sao"));
+        let path = if o.compose_package.is_some() && android.is_file() {
+            android
+        } else if native.is_file() {
+            native
+        } else {
+            layouts_dir.join(format!("{rel}.sao"))
+        };
         let result = (|| -> Result<View, String> {
             let text = std::fs::read_to_string(&path).map_err(io)?;
             let parts = SourceSplitter::default().split(&text).map_err(|e| e.to_string())?;
@@ -88,15 +110,15 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
     };
     let mut files = Vec::new();
     walk(o.views, "sao", &mut files).map_err(io)?;
-    let files = prefer_native(files);
+    let files = prefer_native(files, o.compose_package.is_some());
     std::fs::create_dir_all(o.out).map_err(io)?;
     let mut report = Report::default();
     let mut keep: Vec<String> = Vec::new();
-    // module TS/JS mà view nhập: dịch sang Swift (chỉ đích SwiftUI; Kotlin/desktop chưa có runtime JS)
-    let _bridge = if o.compose_package.is_none() && o.desktop.is_none() { JsBridge::prepare(o, &files, &mut report, &mut keep)? } else { None };
+    // module TS/JS mà view nhập: dịch sang Swift/Kotlin chạy trên runtime JS (desktop chưa có)
+    let _bridge = if o.desktop.is_none() { JsBridge::prepare(o, &files, &mut report, &mut keep)? } else { None };
     let mut compiled_views: Vec<String> = Vec::new();
     // bảng `<symbol>` của dự án (sprite SVG nằm ở layout hay view nào đó): `<svg><use href="#id">` tra vào đây
-    if o.compose_package.is_none() && o.desktop.is_none() {
+    if o.desktop.is_none() {
         let mut layout_files = Vec::new();
         let _ = walk(&layouts_dir, "sao", &mut layout_files);
         // sprite cũng hay nằm trong tài liệu HTML chung của mọi trang (`resources/views/_system/*.html`)
@@ -146,7 +168,7 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
         }
         match compiled {
             Ok(out) => {
-                // module Swift của `<script setup>` dịch qua jsmod (chỉ đích SwiftUI)
+                // module của `<script setup>` dịch qua jsmod
                 for sc in super::jsmod::bridge::take_scripts() {
                     std::fs::write(o.out.join(&sc.file), sc.code).map_err(io)?;
                     report.warnings.extend(sc.warnings.into_iter().map(|w| (rel_s.clone(), w)));
@@ -177,6 +199,11 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
         report.written.push("mod.rs".into());
         keep.push("mod.rs".into());
     } else if let Some((json, ctx)) = o.runtime {
+        let (json, missing) = without_missing_screens(json, ctx, &compiled_views)?;
+        let json = json.as_str();
+        if !missing.is_empty() && report.failed.is_empty() {
+            report.warnings.push(("<route>".into(), format!("{} route không có màn hình native (view không nằm trong thư mục view): {}", missing.len(), missing.join(", "))));
+        }
         let code = match o.compose_package {
             Some(pkg) => routes_kotlin(json, ctx, "dist-runtime.json", pkg)?,
             None => routes_swift(json, ctx, "dist-runtime.json")?,
@@ -201,6 +228,33 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
     Ok(report)
 }
 
+/// Bỏ `component` của route có view không được biên dịch: bảng route không được gọi struct không tồn tại.
+fn without_missing_screens(json: &str, context: &str, compiled: &[String]) -> Result<(String, Vec<String>), String> {
+    let mut root: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("dist-runtime.json: {e}"))?;
+    let have: std::collections::HashSet<String> = compiled.iter().map(|v| view_struct_name(v)).collect();
+    let prefix = format!("{context}.");
+    let mut missing = Vec::new();
+    for route in root.get_mut(context).and_then(|c| c["routes"].as_array_mut()).into_iter().flatten() {
+        let Some(component) = route["component"].as_str() else { continue };
+        if !have.contains(&view_struct_name(component.strip_prefix(&prefix).unwrap_or(component))) {
+            missing.push(route["name"].as_str().unwrap_or(component).to_string());
+            route.as_object_mut().map(|r| r.remove("component"));
+        }
+    }
+    Ok((root.to_string(), missing))
+}
+
+#[cfg(test)]
+mod screen_tests {
+    #[test]
+    fn route_without_compiled_view_gets_no_screen() {
+        let json = r#"{"app":{"routes":[{"name":"app.a","component":"app.pages.a"},{"name":"app.b","component":"app.pages.b"}]}}"#;
+        let (out, missing) = super::without_missing_screens(json, "app", &["pages.a".into()]).unwrap();
+        assert_eq!(missing, ["app.b"]);
+        assert!(out.contains("app.pages.a") && !out.contains("app.pages.b"), "{out}");
+    }
+}
+
 /// Giữ cầu nối module TS cài đặt trong lúc build; gỡ khi hết phạm vi.
 struct JsBridge;
 
@@ -216,7 +270,8 @@ impl JsBridge {
         use super::jsmod::{bridge, project::{Graph, Project}};
         let root = o.views.canonicalize().unwrap_or_else(|_| o.views.to_path_buf()).ancestors().skip(1).find(|d| d.join("tsconfig.json").is_file()).map(Path::to_path_buf);
         let Some(root) = root else { return Ok(None) };
-        let project = Project::new(&root);
+        let mut project = Project::new(&root);
+        project.kotlin = o.compose_package.map(str::to_string);
         let mut entries: Vec<PathBuf> = Vec::new();
         for f in files {
             let Ok(text) = std::fs::read_to_string(f) else { continue };
@@ -245,7 +300,8 @@ impl JsBridge {
             for w in &m.warnings {
                 report.warnings.push((rel.clone(), w.clone()));
             }
-            let file = format!("{ident}.swift");
+            let ext = if o.compose_package.is_some() { "kt" } else { "swift" };
+            let file = format!("{ident}.{ext}");
             std::fs::write(o.out.join(&file), &m.code).map_err(io)?;
             report.written.push(file.clone());
             keep.push(file);
@@ -298,6 +354,33 @@ mod tests {
     }
 
     #[test]
+    fn compose_views_call_ts_modules_and_their_script_modules_are_kotlin() {
+        let d = tmp("composebridge");
+        let views = d.join("views");
+        let out = d.join("gen");
+        std::fs::create_dir_all(&views).unwrap();
+        std::fs::write(d.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(views.join("sum.ts"), "export function sum(a: number) { return a + 1 }").unwrap();
+        std::fs::write(views.join("sprite.sao"), "<script setup>\nfunction started() {}\n</script>\n<template>\n<svg><symbol id=\"i-menu\" viewBox=\"0 0 24 24\"><path d=\"M4 6h16\"></path></symbol></svg>\n<div @click() @keydown(go())><svg><use href=\"#i-menu\"></use></svg><select value=\"a\"><option value=\"a\">A</option><option value=\"b\">@if(true)B@else C@endif</option></select><input value=\"x\"><dialog></dialog></div>\n</template>").unwrap();
+        std::fs::write(
+            views.join("home.sao"),
+            "@import { sum } from './sum'\n@state n: number = 1\n<script setup lang=\"ts\">\n    let t = 0;\n    function add(): void { t++; setN(sum(t)); }\n</script>\n<template>\n<button @click(add())>{{ sum(n) }}</button>\n</template>",
+        )
+        .unwrap();
+        let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[], runtime: None, compose_package: Some("a.b"), desktop: None }).unwrap();
+        assert!(r.failed.is_empty(), "{:?}", r.failed);
+        let view = std::fs::read_to_string(out.join("Home.kt")).unwrap();
+        assert!(view.contains("JSBridge.call(JSM_views_sum.ex(\"sum\")") && view.contains("JSScript({ JSM_script_Home.ex(\"__setup\") }"), "{view}");
+        let script = std::fs::read_to_string(out.join("JSM_script_Home.kt")).unwrap();
+        // sprite của dự án, vùng bấm không phải nút, `<select>` và sự kiện chỉ có trên web
+        let sprite = std::fs::read_to_string(out.join("Sprite.kt")).unwrap();
+        assert!(["SaolaIcon(\"i-menu\"", ".clickable(", "SaolaSelect(value = \"a\"", "SaolaOption(\"a\")", "SaolaOption(\"b\")", "SaolaTextField(value = \"x\""].iter().all(|x| sprite.contains(x)), "{sprite}");
+        assert!(["@keydown", "<dialog>", "`started()`"].iter().all(|x| r.warnings.iter().any(|(_, w)| w.contains(x))), "{:?}", r.warnings);
+        assert!(script.contains("package a.b") && !script.contains("import SaolaNative"), "{script}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn script_outside_the_portable_subset_is_translated_into_its_own_swift_module() {
         let d = tmp("scriptmod");
         let views = d.join("views");
@@ -314,6 +397,9 @@ mod tests {
         let view = std::fs::read_to_string(out.join("Pick.swift")).unwrap();
         assert!(view.contains("@StateObject private var __script = JSScript(setup: { JSM_script_Pick.ex(\"__setup\") }"), "{view}");
         assert!(view.contains("__script.bind(get:"));
+        // biến xuất qua getter: gán lại sau khi script chạy (vd trong `mounted`) view vẫn thấy
+        let script = std::fs::read_to_string(out.join("JSM_script_Pick.swift")).unwrap();
+        assert!(script.contains("JS2.defineAccessor(") && script.contains("\"timer\""), "{script}");
         assert!(view.contains("JSBridge.call(__script.ex(\"pick\"), [SaolaValue(\"b\")])"));
         assert!(view.contains(".task { _ = try? await JSBridge.callAsync(__script.ex(\"mounted\"), []) }"));
         let module = std::fs::read_to_string(out.join("JSM_script_Pick.swift")).unwrap();
@@ -400,6 +486,23 @@ mod tests {
         assert!(r.failed.is_empty(), "bản web bị bỏ qua khi có cặp native: {:?}", r.failed);
         assert_eq!(r.written, vec!["ComponentsEditor.swift"]);
         assert!(std::fs::read_to_string(out.join("ComponentsEditor.swift")).unwrap().contains("bản native"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn android_variant_wins_for_compose_and_is_ignored_elsewhere() {
+        let d = tmp("android-pair");
+        let views = d.join("views");
+        std::fs::create_dir_all(&views).unwrap();
+        std::fs::write(views.join("chat.sao"), "<template>\n<canvas></canvas>\n</template>").unwrap();
+        std::fs::write(views.join("chat.native.sao"), "<template>\n<p>bản native</p>\n</template>").unwrap();
+        std::fs::write(views.join("chat.android.sao"), "<template>\n<p>bản android</p>\n</template>").unwrap();
+        for (compose_package, file, text) in [(None, "Chat.swift", "bản native"), (Some("app.gen"), "Chat.kt", "bản android")] {
+            let out = d.join(file);
+            let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[], runtime: None, compose_package, desktop: None }).unwrap();
+            assert!(r.failed.is_empty(), "{:?}", r.failed);
+            assert!(std::fs::read_to_string(out.join(file)).unwrap().contains(text), "{file}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

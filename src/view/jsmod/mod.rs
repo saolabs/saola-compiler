@@ -1,4 +1,5 @@
-//! Dịch một module TypeScript/JavaScript của app sang Swift chạy trên runtime JS của SaolaNative (`JSRuntime.swift`).
+//! Dịch một module TypeScript/JavaScript của app sang Swift (`JSRuntime.swift`) hoặc Kotlin (`JsRuntime.kt`) chạy trên runtime JS của
+//! SaolaNative. Một bộ phát cho cả hai: khác biệt cấu trúc rẽ nhánh theo `Em::kt`, khác biệt từ vựng nằm ở `kotlin::lexical`.
 //!
 //! Khác `ts.rs` (tập con "portable" cho `<script setup>`): ở đây nhận TS thông thường — hàm, class, closure, async/await,
 //! destructuring, spread, template, optional chaining, try/catch/finally, switch, for/while… Mọi giá trị là `JSVal`; phép toán đi qua
@@ -13,6 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod bridge;
 mod expr;
+mod kotlin;
 pub mod project;
 mod stmt;
 pub use expr::num_key;
@@ -72,6 +74,8 @@ struct FnCtx {
 
 pub(super) struct Em<'s> {
     src: &'s str,
+    /// Đích là Kotlin (mặc định Swift).
+    pub(super) kt: bool,
     file: String,
     ident: String,
     out: Vec<String>,
@@ -131,6 +135,15 @@ pub fn translate(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&str) -> I
 
 /// Như `translate`, nhưng các tên trong `scope` (tên của view) được đọc từ tham số `__scope` thay vì biến toàn cục.
 pub fn translate_scoped(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&str) -> Import, scope: &[String]) -> R<ModuleOut> {
+    translate_to(src, file, ident, resolve, scope, None)
+}
+
+/// Dịch `src` thành tệp Kotlin định nghĩa `object <ident>` trong gói `package`.
+pub fn translate_kotlin(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&str) -> Import, package: &str) -> R<ModuleOut> {
+    translate_to(src, file, ident, resolve, &[], Some(package))
+}
+
+fn translate_to(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&str) -> Import, scope: &[String], package: Option<&str>) -> R<ModuleOut> {
     let allocator = Allocator::default();
     let st = if file.ends_with(".tsx") { SourceType::tsx() } else { SourceType::ts() };
     let ret = Parser::new(&allocator, src, st).parse();
@@ -139,6 +152,7 @@ pub fn translate_scoped(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&st
     }
     let mut em = Em {
         src,
+        kt: package.is_some(),
         file: file.to_string(),
         ident: ident.to_string(),
         out: Vec::new(),
@@ -317,10 +331,19 @@ pub fn translate_scoped(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&st
     }
 
     // 3) ghép
-    let mut code = header;
     let mut statics: Vec<String> = Vec::new();
     let mut names: Vec<(String, Bind)> = em.binds.iter().filter(|(n, b)| matches!(b, Bind::Top) && !em.export_exprs.contains_key(*n)).map(|(n, b)| (n.clone(), b.clone())).collect();
     names.sort_by(|a, b| a.0.cmp(&b.0));
+    if let Some(package) = package {
+        let names: Vec<String> = names.iter().map(|n| swift_ident(&n.0)).collect();
+        let pairs: Vec<(String, String)> = em.exports.iter().map(|n| (swift_str(n), em.export_exprs.get(n).cloned().unwrap_or_else(|| format!("g_{}", swift_ident(n))))).collect();
+        out.code = kotlin::module(package, file, &em.ident, &names, &pairs, &deps, &em.out, &em.tail, &em.mutated);
+        out.exports = em.exports.clone();
+        out.async_exports = em.exports.iter().filter(|n| em.async_names.contains(*n)).cloned().collect();
+        out.warnings = std::mem::take(&mut em.warnings);
+        return Ok(out);
+    }
+    let mut code = header;
     for (n, _) in &names {
         statics.push(format!("    nonisolated(unsafe) static var g_{}: JSVal = .undefined", swift_ident(n)));
     }
@@ -468,7 +491,42 @@ impl<'s> Em<'s> {
     /// Dòng cuối đã phát (cùng mức thụt) là `return`/`throw`: không cần `return .undefined` cuối hàm.
     pub(super) fn ends_flow(&self) -> bool {
         let pad = "    ".repeat(self.ind);
-        self.out.last().is_some_and(|l| l.starts_with(&pad) && !l[pad.len()..].starts_with(' ') && (l[pad.len()..].starts_with("return ") || l[pad.len()..].starts_with("throw ")))
+        self.out.last().is_some_and(|l| l.starts_with(&pad) && !l[pad.len()..].starts_with(' ') && (l[pad.len()..].starts_with("return ") || l[pad.len()..].starts_with("return@") || l[pad.len()..].starts_with("throw ")))
+    }
+
+    /// Điều kiện của `if`/`while`: Kotlin bắt buộc có ngoặc.
+    pub(super) fn paren(&self, c: impl std::fmt::Display) -> String {
+        if self.kt { format!("({c})") } else { c.to_string() }
+    }
+
+    /// `c ? a : b`.
+    pub(super) fn tern(&self, c: &str, a: &str, b: &str) -> String {
+        if self.kt { format!("if ({c}) {a} else {b}") } else { format!("{c} ? {a} : {b}") }
+    }
+
+    /// `return` của hàm đang phát; trong Kotlin, thân hàm `async` là một lambda nên phải ghi nhãn.
+    pub(super) fn ret(&self) -> &'static str {
+        if self.kt && self.fns.last().is_some_and(|f| f.is_async) { "return@async" } else { "return" }
+    }
+
+    /// Nhãn đặt trước vòng lặp.
+    pub(super) fn labeled(&self, label: &str) -> String {
+        if self.kt { format!("{label}@") } else { format!("{label}:") }
+    }
+
+    /// Mở/đóng một khối có nhãn để `break` ra được (Kotlin không có khối nhãn: dùng vòng chạy đúng một lần).
+    pub(super) fn open_block(&mut self, label: &str) {
+        let head = self.labeled(label);
+        self.push(format!("{head} do {{"));
+    }
+
+    pub(super) fn close_block(&mut self) {
+        self.push(if self.kt { "} while (false)" } else { "}" });
+    }
+
+    /// Khối trần `{ … }` (tạo phạm vi biến).
+    pub(super) fn open_scope(&mut self) {
+        self.push(if self.kt { "if (true) {" } else { "do {" });
     }
 
     /// Tiền tố suy từ chính mã đã dựng (dùng khi mã được ghép từ nhiều phần không đếm riêng).
@@ -500,6 +558,10 @@ impl<'s> Em<'s> {
         let pad = "    ".repeat(self.ind);
         let body = lines.join("\n");
         let inner_pad = "    ".repeat(self.ind + 1);
+        if self.kt {
+            // `run` là inline: `await` bên trong vẫn chạy trong hàm async
+            return Ok(format!("(run {{\n{body}\n{inner_pad}{result}\n{pad}}})"));
+        }
         let pre_ret = {
             let p = if is_async { "try await " } else { "try " };
             if result.contains("JS2.") || result.contains("}()") { p } else { "" }

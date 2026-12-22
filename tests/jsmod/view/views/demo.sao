@@ -1,0 +1,21 @@
+@import { total, Counter } from './lib'
+
+@state items: number[] = [1, 2]
+@state label: string = ''
+<script setup lang="ts">
+    const counter = new Counter();
+    function add(): void {
+        setItems([...items, counter.next()]);
+        setLabel(total(items));
+    }
+    function mounted(): void {
+        add();
+    }
+</script>
+<template>
+    <div>
+        <p>{{ label }}</p>
+        <p>{{ total(items) }}</p>
+        <button type="button" @click(add())>Thêm</button>
+    </div>
+</template>

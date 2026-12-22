@@ -130,6 +130,103 @@ function misc() {
     };
 }
 
+enum Kind { A, B = 5, C, D = 'd' }
+
+class Box {
+    items: number[] = [];
+    constructor(public name: string, readonly size = 2) {}
+    fill() { [1, 2, 3].forEach(x => this.items.push(x * this.size)); return this; }
+    get total() { return this.items.reduce((s, x) => s + x, 0); }
+}
+
+function extra() {
+    const log: any[] = [];
+    log.push(Kind.A, Kind.B, Kind.C, Kind.D, Kind[0], Kind[6]);
+    found: { if (log.length) break found; log.push('unreachable'); }
+    const fact = function f(n: number): number { return n <= 1 ? 1 : n * f(n - 1); };
+    log.push(fact(5));
+    let hidden = 1;
+    const o = { get v() { return hidden; }, set v(x: number) { hidden = x * 2; } };
+    o.v = 5; o.v += 1;
+    log.push(o.v, hidden);
+    const b = new Box('b').fill();
+    log.push(b.name, b.size, b.total);
+    const m: any = { k: 1 };
+    m['k'] += 2; m['k']++; --m.k; m.z ||= 'z'; m.k &&= m.k * 10;
+    log.push(m.k, m.z);
+    log.push('a1b22'.replace(/\d+/g, d => `[${d.length}]`), 'x$y'.replace('$', '$$'), '2024-05-06'.replace(/(\d+)-(\d+)-(\d+)/, '$3/$2/$1'));
+    function early() { try { return 'try'; } finally { log.push('finally'); } }
+    log.push(early());
+    for (let i = 0; i < 4; i++) { switch (i) { case 1: continue; case 3: break; default: log.push('i' + i); } }
+    try { (null as any).go(); } catch ({ name }: any) { log.push(name); }
+    return log;
+}
+
+async function extraAsync() {
+    const yes = async (v: any) => v;
+    const r: any[] = [true && await yes('and'), null ?? await yes('nullish'), 0 || await yes('or')];
+    let n = 0;
+    while (n < 3) { n += await yes(1); }
+    for (const x of [1, 2]) r.push(await yes(x * n));
+    const box = { base: 10, async add(v: number) { const inner = async () => this.base + await yes(v); return inner(); } };
+    r.push(await box.add(5));
+    try { await yes(1); throw new RangeError('deep'); } catch (e: any) { r.push(e instanceof RangeError, e.message, e instanceof Error); }
+    return r;
+}
+
+function webData() {
+    const params = new URLSearchParams('?q=a+b&q=2&x=%C4%91');
+    params.append('s', 'hai từ & dấu');
+    params.set('q', 'một');
+    params.delete('x');
+    const form = new FormData();
+    form.append('a', '1');
+    form.append('a', '2');
+    form.set('b', '3');
+    const seen: any[] = [];
+    form.forEach((v, k) => seen.push(k + '=' + v));
+    return [
+        params.toString(), params.get('q'), params.getAll('q'), params.has('x'), params.get('none'),
+        new URLSearchParams([['k', 'v w'], ['k', '*-._~!']]).toString(), new URLSearchParams({ n: 'x/y' }).toString(),
+        form.get('a'), form.has('b'), seen, form instanceof FormData,
+    ];
+}
+
+function builtins() {
+    const d = /(?<y>\d{4})-(?<m>\d\d)/;
+    const a = [1, 2, 3, 4, 5];
+    const cut = a.splice(-2, 1, 9, 8);
+    const seen: any[] = [];
+    new Map([['a', 1], ['b', 2]]).forEach((v, k) => seen.push(k + v));
+    new Set([3, 3, 4]).forEach(v => seen.push(v));
+    return {
+        groups: '2024-05'.match(d)?.groups, named: '2024-05'.replace(d, '$<m>/$<y>'), split: 'a,b;c'.split(/([,;])/), cls: /[[a]+/.exec('x[a[')?.[0],
+        a, cut, seen, num: [(255).toString(2), (255).toString(16), (123.456).toPrecision(4), (0.00001234).toPrecision(2), (-1.5).toFixed(0), 1e-7 + '', 100 / 3],
+        intl: [(1234567.5).toLocaleString('vi-VN'), (0.25).toLocaleString('en-US', { style: 'percent' }), (5).toLocaleString('en-US', { minimumFractionDigits: 2 })],
+        order: Object.keys({ b: 1, 10: 2, 2: 3, a: 4 }), json: JSON.stringify({ a: 1, b: 2, c: { a: 3, d: 4 } }, ['a', 'c']),
+        str: ['  x  '.trimStart(), '  x  '.trimEnd(), 'ab'.padEnd(5, '12'), 'abc'.at(-1), 'abcabc'.lastIndexOf('b'), 'héllo'.substring(3, 1), 'AB'.charCodeAt(1), String.fromCharCode(72, 105), 'ab'.repeat(3), 'Đà Nẵng'.normalize('NFD').length],
+        arr: [a.findLast(x => x > 2), a.findLastIndex(x => x > 100), a.indexOf(9), a.lastIndexOf(100), a.at(-1), [3, 1, 2].toSorted(), Array.from(new Set('aab')), [1, [2, [3, [4]]]].flat(2), Array(3).fill(0), a.reduceRight((s, x) => s + ',' + x, '')],
+        time: [new Date('2024-03-05T10:20:30.400Z').getTime(), new Date(Date.UTC(2024, 11, 31, 23, 0)).getUTCDay(), new Date(2024, 0, 31).getMonth()],
+        web: webData(),
+        codec: [btoa('saola'), atob('c2FvbGE='), decodeURIComponent('a%20b%2Fc'), encodeURI('a b/c?d=é'), Math.hypot(3, 4), Math.sign(-2), Math.cbrt(27), 2 ** -1, -7 % -3, ~~'3.9'],
+    };
+}
+
+async function timers() {
+    const out: any[] = [];
+    const t = setTimeout(() => out.push('cancelled'), 1);
+    clearTimeout(t);
+    const slow = new Promise(res => setTimeout(() => res('slow'), 15));
+    const fast = new Promise(res => setTimeout(() => res('fast'), 2));
+    out.push(await Promise.race([slow, fast]), await Promise.any([Promise.reject(1), slow]));
+    let n = 0;
+    await new Promise<void>(res => { const id = setInterval(() => { if (++n === 3) { clearInterval(id); res(); } }, 1); });
+    queueMicrotask(() => out.push('micro'));
+    out.push(n);
+    await null;
+    return out;
+}
+
 export function run() {
     const out: Record<string, any> = {};
     out.pure = { twice: twice(4), bump: [bump(), bump()], classify: [classify(-1), classify(0), classify(3)], sw: [sw(1), sw(2), sw('a'), sw(9)], fmt: fmt(1234567.891), money: money('1234567'), m2: money('x') };
@@ -144,6 +241,8 @@ export function run() {
     out.arrays = arrays();
     out.misc = misc();
     out.prefix = PREFIX;
+    out.extra = extra();
+    out.builtins = builtins();
     return out;
 }
 
@@ -162,6 +261,8 @@ export async function runAsync() {
     log.push(await p, order);
     const chain = await Promise.resolve(1).then(v => v + 1).then(v => { throw new Error('x' + v); }).catch(e => e.message).finally(() => order.push('fin'));
     log.push(chain);
+    log.push(await extraAsync());
+    log.push(await timers());
     class Svc { n = 0; async load() { this.n++; await sleep(1, 0); this.n++; return this.n; } }
     const s = new Svc();
     const pr = s.load();

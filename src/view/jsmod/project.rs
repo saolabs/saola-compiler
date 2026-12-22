@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct Project {
     pub root: PathBuf,
+    /// Đặt thì module được dịch sang Kotlin trong gói này; mặc định Swift.
+    pub kotlin: Option<String>,
     /// (tiền tố trước dấu `*`, các thư mục thay thế đã nối với root); xếp dài trước.
     paths: Vec<(String, Vec<PathBuf>)>,
 }
@@ -72,7 +74,7 @@ impl Project {
             }
         }
         paths.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-        Project { root, paths }
+        Project { root, paths, kotlin: None }
     }
 
     /// Tệp thật ứng với một đường dẫn không đuôi: thử `.native.ts` trước (cặp dành cho native), rồi `.ts/.tsx/.js/.mjs`, rồi `/index.*`.
@@ -201,7 +203,12 @@ impl Project {
         }
         let ident = self.ident(file);
         let name = file.strip_prefix(&self.root).unwrap_or(file).to_string_lossy().to_string();
-        match translate(&src, &name, &ident, &|s| resolved.get(s).cloned().unwrap_or_else(|| Import::Missing(format!("`{s}` không phân giải được")))) {
+        let lookup = |s: &str| resolved.get(s).cloned().unwrap_or_else(|| Import::Missing(format!("`{s}` không phân giải được")));
+        let translated = match &self.kotlin {
+            Some(package) => translate_kotlin(&src, &name, &ident, &lookup, package),
+            None => translate(&src, &name, &ident, &lookup),
+        };
+        match translated {
             Ok(m) => {
                 graph.modules.insert(file.to_path_buf(), (ident, m));
             }
@@ -225,7 +232,7 @@ impl Project {
             }
             resolved.insert(sp, imp);
         }
-        translate_scoped(src, label, ident, &|s| resolved.get(s).cloned().unwrap_or_else(|| Import::Missing(format!("`{s}` không phân giải được"))), scope)
+        super::translate_to(src, label, ident, &|s| resolved.get(s).cloned().unwrap_or_else(|| Import::Missing(format!("`{s}` không phân giải được"))), scope, self.kotlin.as_deref())
     }
 
     pub fn module_file(&self, from: &Path, spec: &str) -> Option<PathBuf> {
