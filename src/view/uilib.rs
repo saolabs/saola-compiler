@@ -1,8 +1,8 @@
-//! Thư viện component (`@use saolaui::actions::Button`): nạp manifest `resources/<lib>.json` của một crate có
+//! Thư viện component (`@use saolaui::actions::Button`): nạp manifest `saola-ui.json` của một crate có
 //! `[package.metadata.saola].ui`, tra component theo đường `nhóm::Tên` hoặc tên xuất ở gốc, kiểm prop theo spec.
 //!
 //! Nguồn đăng ký (theo thứ tự): `register()` (cờ `--ui-lib=tên=gốc` của rust-saoc), rồi biến môi trường
-//! `SAOLA_UI_LIBS` trỏ tới `storage/saola/ui-libraries.json` do saola-kit ghi (`{ "saolaui": { "root": "…/resources" } }`).
+//! `SAOLA_UI_LIBS` trỏ tới `storage/saola/ui-libraries.json` do saola-kit ghi (`{ "saolaui": { "root": "…" } }`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,7 @@ pub struct Component {
     pub name: String,
     /// Tên view `.sao` của bản web (`saolaui.actions.Button`), cũng là đường dẫn trong `@include`.
     pub view: String,
+    /// Ký hiệu bản cài native; rỗng khi thư viện không có bản cho đích đó.
     pub swift: String,
     pub kotlin: String,
     pub rust: String,
@@ -63,6 +64,8 @@ impl Component {
 #[derive(Debug)]
 pub struct Library {
     pub name: String,
+    /// Tiền tố gốc trong manifest: view của chính thư viện vẫn `@use` tên này khi dự án đổi tên nó (`sao.config.json` `ui`).
+    declared: String,
     pub root: PathBuf,
     /// `nhóm::Tên` → component
     components: HashMap<String, Arc<Component>>,
@@ -114,7 +117,7 @@ impl Library {
         let layout_props = m["layoutProps"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
         let space = m["space"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect()).unwrap_or_default();
         let text = |k: &str| m[k].as_str().map(String::from);
-        Ok(Library { name: name.to_string(), root: root.to_path_buf(), components, exports, layout_props, space, swift_module: text("swiftModule"), kotlin_package: text("kotlinPackage") })
+        Ok(Library { name: name.to_string(), declared: text("library").unwrap_or_else(|| name.to_string()), root: root.to_path_buf(), components, exports, layout_props, space, swift_module: text("swiftModule"), kotlin_package: text("kotlinPackage") })
     }
 }
 
@@ -133,6 +136,7 @@ fn prop_ty(t: &str) -> PropTy {
 }
 
 fn component(lib: &str, key: &str, entry: &Value, spec: &Value) -> Result<Component, String> {
+    let symbol = |target: &str| entry["targets"][target]["symbol"].as_str().unwrap_or_default().to_string();
     let s = |v: &Value, what: &str| v.as_str().map(String::from).ok_or_else(|| format!("{key}: thiếu `{what}`"));
     let mut props = Vec::new();
     if let Some(o) = spec["props"].as_object() {
@@ -149,10 +153,11 @@ fn component(lib: &str, key: &str, entry: &Value, spec: &Value) -> Result<Compon
         library: lib.to_string(),
         path: key.to_string(),
         name: s(&entry["name"], "name")?,
-        view: s(&entry["saoView"], "saoView")?,
-        swift: s(&entry["targets"]["swift"]["symbol"], "targets.swift.symbol")?,
-        kotlin: s(&entry["targets"]["kotlin"]["symbol"], "targets.kotlin.symbol")?,
-        rust: s(&entry["targets"]["rust"]["symbol"], "targets.rust.symbol")?,
+        // theo tên trong dự án, không theo `saoView` của manifest: saola-kit và builder đặt view thư viện dưới tên đó
+        view: format!("{lib}.{}", key.replace("::", ".")),
+        swift: symbol("swift"),
+        kotlin: symbol("kotlin"),
+        rust: symbol("rust"),
         props,
         events,
         slots,
@@ -204,7 +209,8 @@ fn env_loaded() {
 
 pub fn library(name: &str) -> Option<Arc<Library>> {
     env_loaded();
-    registry().read().unwrap().get(name).cloned()
+    let libs = registry().read().unwrap();
+    libs.get(name).or_else(|| libs.values().find(|l| l.declared == name)).cloned()
 }
 
 thread_local! {
@@ -239,7 +245,7 @@ pub fn by_view(view: &str) -> Option<(Arc<Library>, Arc<Component>)> {
 pub fn resolve(lib: &str, path: &str) -> Result<Arc<Component>, String> {
     let Some(l) = library(lib) else {
         return Err(format!(
-            "không biết thư viện `{lib}` (@use {lib}::{path}): thêm crate vào Cargo.toml rồi build qua saola-kit, hoặc truyền --ui-lib={lib}=<thư mục resources>"
+            "không biết thư viện `{lib}` (@use {lib}::{path}): thêm crate vào Cargo.toml rồi build qua saola-kit, hoặc truyền --ui-lib={lib}=<thư mục chứa saola-ui.json>"
         ));
     };
     l.component(path).ok_or_else(|| {
@@ -258,9 +264,9 @@ pub fn space_px(lib: &Library, v: &str) -> Option<f64> {
 #[cfg(test)]
 pub(crate) fn test_library() {
     // dùng thư viện thật trong workspace nếu có, để test bám đúng manifest đang phát hành
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../saola-ui/resources");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../saola-ui");
     if library("saolaui").is_none() {
-        register("saolaui", &root).expect("saola-ui/resources");
+        register("saolaui", &root).expect("saola-ui");
     }
 }
 
@@ -282,5 +288,29 @@ mod tests {
         assert!(e.contains("Button") && e.contains("Link"), "{e}");
         assert!(resolve("nope", "X").unwrap_err().contains("--ui-lib"));
         assert_eq!(by_view("saolaui.layout.Stack").unwrap().1.name, "Stack");
+    }
+
+    /// Thư viện của người dùng: chỉ có bản web, và dự án đặt tên khác (`sao.config.json` `{ "ui": { "kit": "acme-ui" } }`).
+    #[test]
+    fn third_party_library_web_only_and_renamed() {
+        let root = std::env::temp_dir().join(format!("saoc-uilib-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("spec")).unwrap();
+        std::fs::write(root.join("spec/Tag.json"), r#"{"name":"Tag","role":"text","props":{"label":{"type":"string"}},"layoutProps":false}"#).unwrap();
+        std::fs::write(
+            root.join("saola-ui.json"),
+            r#"{"specVersion":1,"library":"acmeui","exports":{"Tag":"data::Tag"},"components":{"data::Tag":{"name":"Tag","group":"data","saoView":"acmeui.data.Tag","spec":"spec/Tag.json","targets":{"web":{"sao":"sao/data/Tag.sao"}}}}}"#,
+        )
+        .unwrap();
+        register("acmekit", &root).unwrap();
+        let c = resolve("acmekit", "Tag").unwrap();
+        assert_eq!((c.view.as_str(), c.swift.as_str()), ("acmekit.data.Tag", ""));
+        assert!(by_view("acmekit.data.Tag").is_some());
+        // view của chính thư viện gọi nhau bằng tiền tố gốc
+        assert_eq!(resolve("acmeui", "data::Tag").unwrap().view, "acmekit.data.Tag");
+        let src = "@use acmekit::Tag\n<template><div><Tag label=\"x\" /></div></template>";
+        let parts = crate::source::SourceSplitter::default().split(src).unwrap();
+        let e = crate::view::swift::compile_swiftui(&parts, "Demo", "demo.sao", None).unwrap_err().to_string();
+        assert!(e.contains("acmekit::data::Tag") && e.contains("SwiftUI"), "{e}");
+        std::fs::remove_dir_all(&root).ok();
     }
 }

@@ -2535,6 +2535,9 @@ impl Emit<'_> {
         use super::uilib::PropTy;
         let p = pad(ind);
         let (eq, k) = if kt() { (" = ", true) } else { (": ", false) };
+        if (if k { &c.kotlin } else { &c.swift }).is_empty() {
+            return unsupported(format!("<{}> ({}::{}): thư viện không có bản {}", c.name, c.library, c.path, if k { "Compose" } else { "SwiftUI" }));
+        }
         let ty_of = |t: PropTy| match t {
             PropTy::Str => Ty::Str,
             PropTy::Bool => Ty::Bool,
