@@ -89,6 +89,12 @@ impl<'a> Emitter<'a> {
         self.symbols.get(name).is_some_and(|s| s.ty == SymbolType::State)
     }
 
+    /// Tên đưa vào descriptor. Client tìm nó trong method của view và bỏ qua tên lạ, nên hàm `import` được đánh dấu để bị từ chối.
+    fn descriptor_name(&self, name: &str) -> String {
+        let imported = self.symbols.get(name).is_some_and(|s| s.ty == SymbolType::Import);
+        format!("{}{name}", if imported { crate::expr::lower_js::IMPORTED_CALL } else { "" })
+    }
+
     /// Hàm bao ngoài của một mục handler dạng biểu thức: `(event) =>` nếu có tham chiếu `event`, không thì `() =>`.
     fn arrow_for(&self, e: &Expr, body: &str) -> String {
         if mentions_event(e) {
@@ -121,14 +127,14 @@ impl<'a> Emitter<'a> {
                 for a in args {
                     params.push(self.descriptor_param(a)?);
                 }
-                Ok(format!("{{\"handler\":\"{name}\",\"params\":[{}]}}", params.join(",")))
+                Ok(format!("{{\"handler\":\"{}\",\"params\":[{}]}}", self.descriptor_name(name), params.join(",")))
             }
             // `name` trần: tham chiếu hàm, gọi với event
             Expr::Ident(name) => {
                 if self.is_state_name(name) || self.is_setter(name) {
                     return unsupported(&format!("`{name}` trần (PHP hiểu là `setX(x)`)"));
                 }
-                Ok(format!("{{\"handler\":\"{name}\"}}"))
+                Ok(format!("{{\"handler\":\"{}\"}}", self.descriptor_name(name)))
             }
             // gọi qua đối tượng / chuỗi tuỳ chọn / biểu thức: arrow
             Expr::Call { .. } => {

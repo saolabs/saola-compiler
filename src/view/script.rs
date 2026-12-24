@@ -344,6 +344,22 @@ fn split_top_level_commas(s: &str) -> Vec<String> {
     out
 }
 
+/// Tên giá trị mà các dòng `import` của script đưa vào (mặc định, `{ a, b as c }`, `* as ns`); bỏ import kiểu.
+pub fn imported_names(setup: &str) -> Vec<String> {
+    let re = regex::Regex::new(r#"(?m)^[ \t]*import\s+([^;'"]+?)\s*\bfrom\s*['"]"#).expect("regex hợp lệ");
+    let mut out = Vec::new();
+    for c in re.captures_iter(setup) {
+        let clause = c[1].trim();
+        if clause.starts_with("type ") || clause.starts_with("type{") {
+            continue;
+        }
+        for item in clause.split(['{', '}', ',']).map(str::trim).filter(|i| !i.is_empty() && !i.starts_with("type ")) {
+            out.extend(item.split_whitespace().last().map(String::from));
+        }
+    }
+    out
+}
+
 /// `MainCompiler::splitSetupScript`: `(imports, thân)`. Bỏ `export default {…}`; `import`, `export …`, `type/interface` thành import.
 pub fn split_setup_script(setup: &str) -> (String, String) {
     if setup.trim().is_empty() {

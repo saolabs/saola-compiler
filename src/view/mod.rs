@@ -400,7 +400,25 @@ pub fn compile_file(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, leg
         }
     }
     let script = c.script.fragments(&format!("{}\n{}", c.render, c.meta.prerender));
-    Ok(shell::compose(names, &decls, &c.meta, &script, &c.render, ts, &c.script.scripts, &c.script.styles))
+    let out = shell::compose(names, &decls, &c.meta, &script, &c.render, ts, &c.script.scripts, &c.script.styles);
+    reject_imported_calls(&out)?; // giá trị khai báo: `@computed x = f(vm)`
+    Ok(out)
+}
+
+/// Template hay khai báo gọi hàm lấy từ `import`: biểu thức chỉ thấy hàm của script và `App.Helper`, nên mã sinh ra sẽ gọi một helper
+/// không tồn tại và view dừng giữa chừng lúc chạy; `@click(f())` thì client tìm method `f` của view, không thấy và bỏ qua.
+/// Lời gọi nằm sâu trong handler (`@click(client()?.save(f(x)))`) là mã JS thường nên vẫn chạy.
+fn reject_imported_calls(js: &str) -> Result<(), ViewError> {
+    let names: std::collections::BTreeSet<&str> = js
+        .split(crate::expr::lower_js::IMPORTED_CALL)
+        .skip(1)
+        .map(|r| &r[..r.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').unwrap_or(r.len())])
+        .collect();
+    let Some(first) = names.first() else { return Ok(()) };
+    let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+    Err(ViewError::Structure(format!(
+        "template hoặc khai báo gọi hàm import {list}; ở đó chỉ gọi được hàm của view và helper. Bọc trong một hàm của <script setup> rồi gọi hàm đó, ví dụ `function tênKhác(…) {{ return {first}(…); }}`"
+    )))
 }
 
 fn compile_render_opts(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<String, ViewError> {
@@ -531,6 +549,11 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
             table.add(name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Func, "<script setup>"));
         }
     }
+    for name in script::imported_names(&script_data.setup_content.join("\n\n")) {
+        if table.get(&name).is_none() {
+            table.add(&name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Import, "import"));
+        }
+    }
     let (blade, cache) = strip_cache(&strip_viewtype(&parts.blade)?)?;
     let (blade, has_await) = strip_await(&blade);
     let mut view = parse_view(&blade)?;
@@ -582,6 +605,7 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
         let lines: String = heads.iter().map(|l| format!("            {l}\n")).collect();
         prerender_function(true).replacen("            return this.wrapper(", &format!("{lines}            return this.wrapper("), 1)
     };
+    reject_imported_calls(&format!("{render}\n{prerender}"))?;
     let super_view = match view.extends.as_ref().map(|e| &e.layout) {
         None => "null".to_string(),
         Some(Layout::Literal(v)) => format!("'{v}'"),
@@ -1278,5 +1302,59 @@ mod ssr_shell_tests {
         assert!(out.contains("__loopIdentity2: any)"), "{out}");
         assert!(out.contains("${__loopIdentity}-${__loopIdentity2}"), "{out}");
         assert!(!out.contains("${__loopIdentity}-${__loopIdentity}"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod imported_call_tests {
+    use super::*;
+
+    fn file(src: &str) -> Result<String, String> {
+        let parts = crate::source::SourceSplitter::default().split(src).unwrap();
+        let names = FileNames { view_path: "web.x", component: "X", factory: "X", format: ViewFormat::Class };
+        compile_file(&parts, "/assets/", Whitespace::Php, false, &names).map_err(|e| e.to_string())
+    }
+
+    const IMPORT: &str = "@import({ money, go as open } from '@web/lib/format')\n@state n: number = 1\n";
+
+    #[test]
+    fn calls_in_the_template_are_refused_by_name() {
+        for t in [
+            "<p>{{ money(n) }}</p>",
+            "<p #if=\"money(n)\">x</p>",
+            "<p #foreach=\"money(n) as x\">{{ x }}</p>",
+            "<p title=\"{{ n + money(n) }}\">x</p>",
+            "<p @class({ on: money(n) })>x</p>",
+            "<p @click(money(n))>x</p>",
+            "<p @click(money)>x</p>",
+        ] {
+            let e = file(&format!("{IMPORT}<template>{t}</template>")).unwrap_err();
+            assert!(e.contains("`money`") && !e.contains("__SAO"), "{t}: {e}");
+        }
+        let e = file(&format!("{IMPORT}<template><p>{{{{ open(1) }}}}{{{{ money(1) }}}}</p></template>")).unwrap_err();
+        assert!(e.contains("`money`, `open`"), "{e}");
+    }
+
+    #[test]
+    fn calls_in_declarations_and_old_style_imports_are_refused() {
+        let e = file(&format!("{IMPORT}@computed total: string = money(n)\n<template><p>{{{{ total }}}}</p></template>")).unwrap_err();
+        assert!(e.contains("`money`"), "{e}");
+        let e = file("<script setup lang=\"ts\">\nimport money from './money';\n</script>\n<template><p>{{ money(1) }}</p></template>").unwrap_err();
+        assert!(e.contains("`money`"), "{e}");
+    }
+
+    #[test]
+    fn wrappers_nested_handler_calls_and_built_in_helpers_still_compile() {
+        let out = file(&format!("{IMPORT}<script setup lang=\"ts\">\nfunction label(v: number): string {{\n    return money(v);\n}}\n</script>\n<template><p @click(label(n)) @input(App.Http.post(open(n)))>{{{{ label(n) }}}}</p></template>")).unwrap();
+        assert!(out.contains("App.Http.post(open(n))") && out.contains("label(n)"), "{out}");
+        // `text()` của template luôn là helper, kể cả khi view import một tên trùng cho script; import kiểu không phải hàm
+        assert!(file("@import({ text } from './x')\n<template><p>{{ text('a') }}</p></template>").is_ok());
+        assert!(file("@import(type { Row } from './x')\n<template><p>{{ Row(1) }}</p></template>").is_ok());
+    }
+
+    #[test]
+    fn imported_names_of_every_form() {
+        let n = script::imported_names("import a, { b, c as d, type T } from 'x';\nimport * as ns from \"y\";\nimport type { U } from 'z';\nimport './css';\nimport {\n  e,\n  f\n} from 'w';");
+        assert_eq!(n, ["a", "b", "d", "ns", "e", "f"]);
     }
 }

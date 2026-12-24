@@ -12,6 +12,8 @@ pub enum SymbolType {
     Asset,
     /// `@computed(tên = biểu_thức)`: đọc thành `get$tên()`; tính như state ở `stateKeys`.
     Computed,
+    /// Tên lấy từ `import` JS/TS: template và khai báo không gọi trực tiếp được.
+    Import,
 }
 
 impl SymbolType {
@@ -24,6 +26,7 @@ impl SymbolType {
             Self::Constant => "constant",
             Self::Func => "function",
             Self::LoopVar => "loop_var",
+            Self::Import => "import",
             Self::Asset => "asset",
             Self::Computed => "computed",
         }

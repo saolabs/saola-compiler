@@ -79,7 +79,7 @@ fn compile_src(src: &str) -> serde_json::Value {
 
 #[test]
 fn use_and_import_from_outside_script() {
-    let v = compile_src("@import(type { Row } from './types')\n@import({ money } from '@web/lib/format')\n@use(__module__ + 'roster.item' as RosterItem)\n@props(rows: Row[] = [])\n<RosterItem :row=\"rows\" />\n<p>{{ money(1) }}</p>\n");
+    let v = compile_src("@import(type { Row } from './types')\n@import({ money } from '@web/lib/format')\n@use(__module__ + 'roster.item' as RosterItem)\n@props(rows: Row[] = [])\n<RosterItem :row=\"rows\" />\n<p @click(App.Http.post(money(1)))>x</p>\n");
     let js = v["js"].as_str().unwrap();
     assert!(js.contains("import type { Row } from './types';"), "{js}");
     assert!(js.contains("import { money } from '@web/lib/format';"), "{js}");
@@ -89,7 +89,7 @@ fn use_and_import_from_outside_script() {
 
 #[test]
 fn bare_declarations_without_parens() {
-    let v = compile_src("@state title: string = 'Việc'\n@props {\n    name: string = 'abc',\n    id: number = 0\n}\n@vars { rows: any[] = [] }\n@use __base__ + 'x.card' as Card\n@import { money } from '@web/lib/format'\n@const [a, b] = useState(0), c = 1;\n<Card :n=\"a\" /><p>{{ title }} {{ name }} {{ money(c) }}</p>\n");
+    let v = compile_src("@state title: string = 'Việc'\n@props {\n    name: string = 'abc',\n    id: number = 0\n}\n@vars { rows: any[] = [] }\n@use __base__ + 'x.card' as Card\n@import { money } from '@web/lib/format'\n@const [a, b] = useState(0), c = 1;\n<Card :n=\"a\" /><p>{{ title }} {{ name }} {{ c }}</p>\n");
     let js = v["js"].as_str().unwrap();
     assert_eq!(v["lang"], "ts");
     assert!(js.contains("import { money } from '@web/lib/format';"), "{js}");

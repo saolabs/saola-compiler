@@ -31,6 +31,9 @@ pub(crate) const JS_BUILTINS: &[&str] = &[
     "updateStateByKey",
 ];
 
+/// Tiền tố của lời gọi hàm `import` trong biểu thức; không bao giờ có mặt trong đầu ra hợp lệ.
+pub(crate) const IMPORTED_CALL: &str = "__SAO_IMPORTED_CALL__";
+
 pub struct LowerCtx<'a> {
     pub symbols: &'a SymbolTable,
     /// Tên method khai trong `<script setup>` của view đang biên dịch.
@@ -158,6 +161,10 @@ fn lower_callee(name: &str, args: &mut Vec<Expr>, cx: &LowerCtx) -> Expr {
     }
     if name == "emit" {
         return ns(&["this", "view", "emit"]);
+    }
+    // Hàm `import` của view: ở đây nó sẽ thành `App.Helper.f` không tồn tại. Đánh dấu để `view` từ chối biên dịch.
+    if !matches!(name, "__" | "text") && !VIEW_FUNCS.contains(&name) && cx.symbols.get(name).is_some_and(|s| s.ty == SymbolType::Import) {
+        return ident(&format!("{IMPORTED_CALL}{name}"));
     }
     let base = if VIEW_FUNCS.contains(&name) { "View" } else { "Helper" };
     ns(&["App", base, if name == "__" { "text" } else { name }])

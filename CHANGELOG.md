@@ -1,5 +1,9 @@
 # Changelog
 
+## Chưa phát hành
+
+- Template và khai báo (`@computed`, `@state`…) gọi thẳng hàm lấy từ `import` nay là lỗi biên dịch kèm tên hàm. Trước đây `{{ f(x) }}` thành `App.Helper.f` không tồn tại, view dừng giữa chừng lúc chạy; `@click(f())` thì bấm không có tác dụng. Cách sửa: bọc trong một hàm của `<script setup>`.
+
 ## 0.0.13 - 2026-12-24
 
 - Thư viện UI (`@use <thư viện>::…`) của bên thứ ba: gốc truyền qua `--ui-lib` / `SAOLA_UI_LIBS` là thư mục chứa manifest, kể cả gốc crate (`saola-ui` 0.3 bỏ `resources/`).
