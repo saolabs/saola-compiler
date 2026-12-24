@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.13 - 2026-12-24
+
+- Thư viện UI (`@use <thư viện>::…`) của bên thứ ba: gốc truyền qua `--ui-lib` / `SAOLA_UI_LIBS` là thư mục chứa manifest, kể cả gốc crate (`saola-ui` 0.3 bỏ `resources/`).
+- Thư viện chỉ có bản web dùng được trên web; view dùng nó báo lỗi rõ khi build SwiftUI/Compose thay vì không nạp được manifest.
+- Dự án đặt tên khác cho thư viện (`sao.config.json` `ui`): view trong thư viện vẫn `@use` tên gốc, và tên view theo tên trong dự án.
+
 ## 0.0.12 - 2026-12-22
 
 - Sửa (iOS): `<a>` trong một đoạn chữ lấy màu và gạch chân từ CSS (`.legal a { color: inherit; text-decoration: none }`) và nhận CSS theo thẻ cha (`.legal a`); trước đây luôn xanh hệ thống có gạch chân. Cần `saola-native` mới (`saolaLinkText(color:underline:)`).
