@@ -1,6 +1,6 @@
 [package]
 name = "saola-compiler"
-version = "0.0.13"
+version = "0.0.14"
 edition = "2024"
 rust-version = "1.99"
 description = "Saola .sao compiler in Rust: emits JS/TS, Jinja, Blade, SwiftUI, Compose and native desktop Rust from one AST"

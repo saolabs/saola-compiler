@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## 0.0.14 - 2026-12-25
 
 - Template và khai báo (`@computed`, `@state`…) gọi thẳng hàm lấy từ `import` nay là lỗi biên dịch kèm tên hàm. Trước đây `{{ f(x) }}` thành `App.Helper.f` không tồn tại, view dừng giữa chừng lúc chạy; `@click(f())` thì bấm không có tác dụng. Cách sửa: bọc trong một hàm của `<script setup>`.
 
