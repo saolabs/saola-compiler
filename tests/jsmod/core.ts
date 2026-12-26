@@ -1,5 +1,6 @@
 import greet, { twice, Counter, Loud, VERSION } from './lib.ts';
 import * as lib from './lib.ts';
+import { twice as relayed, version, hit, count } from './relay.ts';
 
 const PREFIX = 'p-';
 let counter = 0;
@@ -240,6 +241,7 @@ export function run() {
     out.operators = operators();
     out.arrays = arrays();
     out.misc = misc();
+    out.relay = [relayed(5), version, hit(), hit(), count];
     out.prefix = PREFIX;
     out.extra = extra();
     out.builtins = builtins();

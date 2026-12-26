@@ -63,8 +63,22 @@ fn missing_npm_import_fails_only_where_used_at_runtime() {
 #[test]
 fn reexport_of_an_import_points_at_its_source() {
     let m = tr("import { a } from './other';\nexport { a };");
-    assert!(m.code.contains("(\"a\", JSM_other.g_a)"), "{}", m.code);
+    // module khác đọc `JSM_t.g_a`, không qua `namespace`
+    assert!(m.code.contains("static var g_a: JSVal { JSM_other.g_a }"), "{}", m.code);
+    assert!(m.code.contains("(\"a\", g_a)"));
     assert!(m.code.contains("try JSM_other.load()"));
+    let k = translate_kotlin("import { a } from './other';\nexport { a };", "t.ts", "JSM_t", &|_| Import::Module { ident: "JSM_other".into(), exports: vec!["a".into()] }, "app.x").unwrap();
+    assert!(k.code.contains("val g_a: JSVal get() = JSM_other.g_a"), "{}", k.code);
+}
+
+#[test]
+fn renamed_exports_have_a_name_of_their_own() {
+    let m = tr("import { App } from '@saolabs/client';\nlet n = 1;\nexport { n as count, App };");
+    assert!(m.code.contains("static var g_count: JSVal { g_n }"), "{}", m.code);
+    assert!(m.code.contains("static var g_App: JSVal { (try? JS2.global(\"App\")) ?? .undefined }"), "{}", m.code);
+    // tên export trùng một khai báo khác: phải báo, không trỏ nhầm
+    let clash = tr("const a = 1;\nconst b = 2;\nexport { a as b };");
+    assert!(clash.unsupported.contains_key("b"), "{:?}", clash.unsupported);
 }
 
 #[test]

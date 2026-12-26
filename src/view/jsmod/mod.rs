@@ -97,8 +97,8 @@ pub(super) struct Em<'s> {
     parent: Vec<Option<String>>,
     exports: Vec<String>,
     pub(super) async_names: HashSet<String>,
-    /// export có biểu thức riêng (`export { importedName }`, đổi tên).
-    pub(super) export_exprs: HashMap<String, String>,
+    /// (tên, biểu thức) của export trỏ tới binding khác (`export { importedName }`, đổi tên).
+    pub(super) aliases: Vec<(String, String)>,
     /// Phần cuối của `load()` (alias export…).
     tail: Vec<String>,
 }
@@ -171,7 +171,7 @@ fn translate_to(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&str) -> Im
         parent: vec![],
         exports: Vec::new(),
         async_names: HashSet::new(),
-        export_exprs: HashMap::new(),
+        aliases: Vec::new(),
         tail: Vec::new(),
     };
     for n in scope {
@@ -323,7 +323,7 @@ fn translate_to(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&str) -> Im
                 }
             }
             js::Statement::ExportDeclaration(e) => em.export_decl(e, &mut out),
-            js::Statement::ExportNamedDeclaration(e) => em.export_named(e),
+            js::Statement::ExportNamedDeclaration(e) => em.export_named(e, &mut out),
             js::Statement::ExportFromDeclaration(e) => em.export_from(e, resolve, &mut deps, &mut out),
             js::Statement::ExportDefaultDeclaration(e) => em.export_default(e, &mut out),
             other => em.top_stmt(other, &mut out),
@@ -332,12 +332,12 @@ fn translate_to(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&str) -> Im
 
     // 3) ghép
     let mut statics: Vec<String> = Vec::new();
-    let mut names: Vec<(String, Bind)> = em.binds.iter().filter(|(n, b)| matches!(b, Bind::Top) && !em.export_exprs.contains_key(*n)).map(|(n, b)| (n.clone(), b.clone())).collect();
+    let mut names: Vec<(String, Bind)> = em.binds.iter().filter(|(n, b)| matches!(b, Bind::Top)).map(|(n, b)| (n.clone(), b.clone())).collect();
     names.sort_by(|a, b| a.0.cmp(&b.0));
     if let Some(package) = package {
         let names: Vec<String> = names.iter().map(|n| swift_ident(&n.0)).collect();
-        let pairs: Vec<(String, String)> = em.exports.iter().map(|n| (swift_str(n), em.export_exprs.get(n).cloned().unwrap_or_else(|| format!("g_{}", swift_ident(n))))).collect();
-        out.code = kotlin::module(package, file, &em.ident, &names, &pairs, &deps, &em.out, &em.tail, &em.mutated);
+        let pairs: Vec<(String, String)> = em.exports.iter().map(|n| (swift_str(n), format!("g_{}", swift_ident(n)))).collect();
+        out.code = kotlin::module(package, file, &em.ident, &names, &em.aliases, &pairs, &deps, &em.out, &em.tail, &em.mutated);
         out.exports = em.exports.clone();
         out.async_exports = em.exports.iter().filter(|n| em.async_names.contains(*n)).cloned().collect();
         out.warnings = std::mem::take(&mut em.warnings);
@@ -347,7 +347,10 @@ fn translate_to(src: &str, file: &str, ident: &str, resolve: &dyn Fn(&str) -> Im
     for (n, _) in &names {
         statics.push(format!("    nonisolated(unsafe) static var g_{}: JSVal = .undefined", swift_ident(n)));
     }
-    let export_pairs: Vec<String> = em.exports.iter().map(|n| format!("({}, {})", swift_str(n), em.export_exprs.get(n).cloned().unwrap_or_else(|| format!("g_{}", swift_ident(n))))).collect();
+    for (n, target) in &em.aliases {
+        statics.push(format!("    static var g_{n}: JSVal {{ {target} }}"));
+    }
+    let export_pairs: Vec<String> = em.exports.iter().map(|n| format!("({}, g_{})", swift_str(n), swift_ident(n))).collect();
     code.push_str(&format!("enum {} {{\n", em.ident));
     code.push_str(&statics.join("\n"));
     code.push_str("\n    nonisolated(unsafe) static var __state = 0\n");

@@ -1,5 +1,9 @@
 # Changelog
 
+## Chưa phát hành
+
+- Sửa (native): `import { x } from '…'; export { x };` và `export { a as b }` sinh thiếu `g_<tên>`, nên module khác nhập tên đó thì Swift/Kotlin không biên dịch được mà không có cảnh báo nào. Tên export trùng một khai báo khác trong tệp nay được báo.
+
 ## 0.0.15 - 2026-12-26
 
 - Sửa (iOS): `<input>`, `<textarea>` và `contenteditable` có `data-native-model` không còn mất ký tự khi gõ nhanh; ô chữ đi qua `SaolaTextInput`. Cần `saola-native` 0.4.5.

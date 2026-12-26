@@ -8,6 +8,7 @@ pub(super) fn module(
     file: &str,
     ident: &str,
     names: &[String],
+    aliases: &[(String, String)],
     exports: &[(String, String)],
     deps: &[String],
     body: &[String],
@@ -17,6 +18,9 @@ pub(super) fn module(
     let mut code = format!("object {ident} {{\n");
     for n in names {
         code.push_str(&format!("    var g_{n}: JSVal = .undefined\n"));
+    }
+    for (n, target) in aliases {
+        code.push_str(&format!("    val g_{n}: JSVal get() = {target}\n"));
     }
     let pairs: Vec<String> = exports.iter().map(|(name, value)| format!("{name} to {value}")).collect();
     code.push_str("    var __state = 0\n");

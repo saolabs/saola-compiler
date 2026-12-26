@@ -140,7 +140,7 @@ impl<'s> Em<'s> {
     }
 
     /// `export { a, b as c }` (không có `from`).
-    pub(super) fn export_named(&mut self, e: &js::ExportNamedDeclaration) {
+    pub(super) fn export_named(&mut self, e: &js::ExportNamedDeclaration, out: &mut ModuleOut) {
         if e.export_kind.is_type() {
             return;
         }
@@ -150,10 +150,20 @@ impl<'s> Em<'s> {
             }
             let local = sp.local.name().to_string();
             let exported = sp.exported.name().to_string();
-            // `export { x }` của binding import (hoặc đổi tên): export trỏ tới biểu thức của binding gốc, không tạo biến mới
+            // `export { x }` của binding import (hoặc đổi tên): `g_<tên export>` là thuộc tính tính toán trỏ tới binding gốc.
+            // Module khác đọc thẳng `JSM_x.g_<tên>`, nên thiếu nó thì mã sinh ra không biên dịch được.
             if exported != local || !matches!(self.binds.get(&local), Some(Bind::Top)) {
-                let target = self.name_ref(&local);
-                self.export_exprs.insert(exported.clone(), target);
+                if exported != local && matches!(self.binds.get(&exported), Some(Bind::Top)) {
+                    out.unsupported.insert(exported.clone(), format!("`export {{ {local} as {exported} }}` trùng tên với một khai báo khác trong tệp: đổi tên khai báo đó"));
+                } else {
+                    let before = self.thr;
+                    let mut target = self.name_ref(&local);
+                    if self.thr != before && !self.kt {
+                        target = format!("(try? {target}) ?? .undefined");
+                    }
+                    self.thr = before;
+                    self.aliases.push((swift_ident(&exported), target));
+                }
             }
             self.exports.push(exported);
         }
