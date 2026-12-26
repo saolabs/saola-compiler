@@ -1,8 +1,8 @@
 # Changelog
 
-## Chưa phát hành
+## 0.0.15 - 2026-12-26
 
-- Sửa (iOS): `<input>`, `<textarea>` và `contenteditable` có `data-native-model` không còn mất ký tự khi gõ nhanh; ô chữ đi qua `SaolaTextInput`. Cần `saola-native` mới.
+- Sửa (iOS): `<input>`, `<textarea>` và `contenteditable` có `data-native-model` không còn mất ký tự khi gõ nhanh; ô chữ đi qua `SaolaTextInput`. Cần `saola-native` 0.4.5.
 
 ## 0.0.14 - 2026-12-25
 
