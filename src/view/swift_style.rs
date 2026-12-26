@@ -695,6 +695,8 @@ impl Styler {
             boxed.insert(0, ".fixedSize(horizontal: false, vertical: true)".into());
         }
         let mut frame: Vec<String> = Vec::new();
+        // phần tử ôm nội dung (con của hàng flex…): `max-width` chỉ là trần, `.frame(maxWidth:)` lại giãn ra hết trần
+        let ceiling = max_w.filter(|_| w.is_none() && !fill_x);
         match (w, max_w) {
             (Some(w), _) => {
                 frame.push(format!("minWidth: {}", tf(min_w.unwrap_or(w))));
@@ -708,7 +710,7 @@ impl Styler {
                     frame.push("minWidth: 0".into());
                 }
                 match (mw, fill_x) {
-                    (Some(v), _) => frame.push(format!("maxWidth: {}", tf(v))),
+                    (Some(v), _) if ceiling.is_none() => frame.push(format!("maxWidth: {}", tf(v))),
                     (None, true) => frame.push("maxWidth: .infinity".into()),
                     _ => {}
                 }
@@ -747,6 +749,9 @@ impl Styler {
             if max_h.is_some() && h.is_none() && !fill_y {
                 boxed.push(".fixedSize(horizontal: false, vertical: true)".into());
             }
+        }
+        if let Some(v) = ceiling {
+            boxed.push(format!(".saolaMaxWidth({})", tf(v)));
         }
         }
 

@@ -2108,6 +2108,17 @@ fn text_input(p: &str, field: &str, placeholder: &str, binding: &str, rest: &str
     format!("{p}SaolaTextInput({binding}) {{ __text in {field}({placeholder}, text: __text{rest}) }}")
 }
 
+/// Có gì cho VoiceOver đọc riêng bên trong: chữ, ô nhập, nút, ảnh, component. Chỉ có `<svg>` thì không.
+fn speaks(n: &Node) -> bool {
+    match n {
+        Node::Text(t) => !t.trim().is_empty(),
+        Node::Element(e) => e.tag != "svg" && (matches!(e.tag.as_str(), "button" | "a" | "input" | "select" | "textarea" | "img") || e.children.iter().any(speaks)),
+        Node::If(b) => b.branches.iter().any(|(_, body)| body.iter().any(speaks)),
+        Node::Foreach(f) => f.children.iter().any(speaks),
+        _ => true,
+    }
+}
+
 fn stack_head(l: &Look) -> String {
     if let Some(cols) = &l.grid {
         return format!("LazyVGrid(columns: [{}], alignment: .center, spacing: {})", cols.join(", "), trim_f(l.gap));
@@ -3780,6 +3791,14 @@ impl Emit<'_> {
         if project_css && tag == "button" {
             unreachable!("nhánh button có CSS đã trả về");
         }
+        // `aria-label` của khối chứa là tên của khối; thiếu `.contain` thì SwiftUI đặt nhãn đó đè lên từng phần tử con
+        if let Some(i) = mods.iter().position(|m| m.starts_with(".accessibilityLabel("))
+            && lines.len() > 1
+            && !matches!(tag, "button" | "a" | "input" | "select" | "textarea" | "img")
+            && e.children.iter().any(speaks)
+        {
+            mods.insert(i, ".accessibilityElement(children: .contain)".into());
+        }
         // thứ tự: kiểu chữ → hộp → margin → modifier hành vi
         let mut all = style_mods(&look, true, true, true);
         if let Some(i) = mods.iter().position(|m| m == ".saolaScrollX()") {
@@ -4314,6 +4333,31 @@ mod tests {
         assert!(!out.contains("width: 100,"), "{out}");
         let out = styled(page, ".m { max-width: min(620px, 100%) }").code;
         assert!(out.contains("maxWidth: 620"), "{out}");
+    }
+
+    #[test]
+    fn max_width_of_a_hugging_box_is_only_a_ceiling() {
+        // bong bóng chat: ôm chữ, sát phải; không giãn hết trần
+        let page = "<template><div class=\"r\"><div class=\"b\">Chào</div></div></template>";
+        let row = ".r { display: flex; justify-content: flex-end } ";
+        let out = styled(page, &format!("{row}.b {{ max-width: min(620px, 100%); background: #eee }}")).code;
+        assert!(out.contains(".saolaMaxWidth(620)") && !out.contains("maxWidth: 620"), "{out}");
+        assert!(out.find(".saolaMaxWidth(620)") < out.find(".background("), "{out}");
+        // chia phần còn lại của hàng thì vẫn giãn tới trần
+        let out = styled(page, &format!("{row}.b {{ flex: 1; max-width: 620px }}")).code;
+        assert!(out.contains("maxWidth: 620") && !out.contains("saolaMaxWidth"), "{out}");
+    }
+
+    #[test]
+    fn a_label_on_a_container_does_not_replace_its_childrens() {
+        let contain = ".accessibilityElement(children: .contain)";
+        let label = "<template><section aria-label=\"Hội thoại\">BODY</section></template>";
+        let out = swift(&label.replace("BODY", "<p>Chào</p><button aria-label=\"Chép\"><svg></svg></button>")).unwrap().code;
+        assert_eq!(out.matches(contain).count(), 1, "{out}");
+        assert!(out.find(contain) < out.find("Text(\"Hội thoại\")"), "{out}");
+        // chỉ có biểu tượng: nhãn vẫn phải nằm trên chính nó
+        let out = swift(&label.replace("BODY", "<span><svg></svg></span>")).unwrap().code;
+        assert!(out.contains("Hội thoại") && !out.contains(contain), "{out}");
     }
 
     #[test]

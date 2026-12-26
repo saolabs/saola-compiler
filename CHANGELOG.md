@@ -1,5 +1,10 @@
 # Changelog
 
+## Chưa phát hành
+
+- Sửa (iOS/macOS): `max-width` của phần tử ôm nội dung (con của hàng flex, cột không kéo giãn) chỉ còn là trần như CSS; trước đây hộp giãn ra hết trần nên mất căn phải. Cần `saola-native` 0.4.7.
+- Sửa (iOS/macOS): `aria-label` trên khối chứa không còn đè lên nhãn của từng phần tử con; VoiceOver đọc được nội dung bên trong.
+
 ## 0.0.16 - 2026-12-27
 
 - Sửa (native): `import { x } from '…'; export { x };` và `export { a as b }` sinh thiếu `g_<tên>`, nên module khác nhập tên đó thì Swift/Kotlin không biên dịch được mà không có cảnh báo nào. Tên export trùng một khai báo khác trong tệp nay được báo.
