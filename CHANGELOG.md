@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## 0.0.17 - 2026-12-27
 
 - Sửa (iOS/macOS): `max-width` của phần tử ôm nội dung (con của hàng flex, cột không kéo giãn) chỉ còn là trần như CSS; trước đây hộp giãn ra hết trần nên mất căn phải. Cần `saola-native` 0.4.7.
 - Sửa (iOS/macOS): `aria-label` trên khối chứa không còn đè lên nhãn của từng phần tử con; VoiceOver đọc được nội dung bên trong.
