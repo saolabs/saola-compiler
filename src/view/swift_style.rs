@@ -104,7 +104,7 @@ pub struct Look {
     pub styled: bool,
     pub grow: bool,
     pub marker: Option<String>,
-    /// lời gọi theo `position`: `saolaFixed(…)` (ra khỏi luồng, neo theo mép màn hình) hoặc `saolaSticky(…)`
+    /// lời gọi theo `position`: `saolaFixed(…)`/`SaolaFixed(…)` (ra khỏi luồng, neo theo mép màn hình) hoặc `saolaSticky(…)`
     pub fixed: Option<String>,
     /// `display: grid` với `grid-template-columns` biết được: các `GridItem` của `LazyVGrid`
     pub grid: Option<Vec<String>>,
@@ -451,43 +451,61 @@ impl Styler {
         self.px(n, "stroke-width")
     }
 
-    /// `position: fixed` → `.saolaFixed(…)`: bên nào có `top/right/bottom/left` thì neo bên đó, có cả hai bên thì giãn.
-    fn fixed(&self, n: &StyleNode) -> Option<String> {
-        let position = self.word(n, "position");
-        let sticky = position.as_deref() == Some("sticky");
-        if !sticky && (super::swift::kt() || position.as_deref() != Some("fixed")) {
-            return None;
-        }
-        let side = |p: &str| -> Option<f64> {
-            let raw = n.comp.base(p, Scheme::Light)?;
-            let raw = n.comp.resolve_vars(&raw, Scheme::Light)?;
-            if raw.trim() == "auto" {
-                return None;
-            }
-            Some(len_px(&raw, self.em(n)).unwrap_or_else(|| first_px(&raw)))
-        };
-        let (t, r, b, l) = (side("top"), side("right"), side("bottom"), side("left"));
-        if sticky {
-            if super::swift::kt() {
+    /// `position: fixed` → `.saolaFixed(…)` (Compose: `SaolaFixed(…) { }` bọc ngoài): bên nào có `top/right/bottom/left` thì neo bên
+    /// đó, có cả hai bên thì giãn. Class có điều kiện (`{{ inline ? 'a' : 'modal-backdrop' }}`) thì kèm điều kiện (`enabled`).
+    /// Phần thứ hai: điều kiện để hộp cao hết màn (`"true"` = luôn).
+    fn fixed(&self, n: &StyleNode) -> Option<(String, Option<String>)> {
+        let kt = super::swift::kt();
+        if self.word(n, "position").as_deref() == Some("sticky") {
+            if kt {
                 self.warns.add("CSS: position:sticky chưa có trên Android, phần tử cuộn theo trang");
                 return None;
             }
-            if t.is_none() {
+            let top = self.edge(n, "top", &[]);
+            if top.is_none() {
                 self.warns.add("CSS: position:sticky trên native chỉ neo theo `top`, phần tử cuộn theo trang");
             }
-            return t.map(|t| format!("saolaSticky(top: {})", num(t)));
+            return top.map(|t| (format!("saolaSticky(top: {})", num(t)), None));
         }
-        let h = match (l, r) {
-            (Some(_), Some(_)) => ".leading", (None, Some(_)) => ".trailing", _ => ".leading",
+        let (mut when, mut rule): (Option<String>, Vec<String>) = (None, vec![]);
+        for (conds, raw) in n.comp.layers("position", Scheme::Light) {
+            let on = n.comp.resolve_vars(&raw, Scheme::Light).is_some_and(|v| kw(&v) == "fixed");
+            when = fold_hidden(when, &conds, on);
+            if on {
+                rule = conds;
+            }
+        }
+        let when = when.filter(|w| w != "false")?;
+        let (t, r, b, l) = (self.edge(n, "top", &rule), self.edge(n, "right", &rule), self.edge(n, "bottom", &rule), self.edge(n, "left", &rule));
+        // không khai mép nào: CSS giữ chỗ đứng trong luồng (menu do JS đặt toạ độ)
+        if kt && [t, r, b, l].iter().all(Option::is_none) {
+            self.warns.add("CSS: position:fixed không có top/right/bottom/left: phần tử nằm trong luồng trên Android");
+            return None;
+        }
+        let (fill_w, fill_h) = (l.is_some() && r.is_some(), t.is_some() && b.is_some());
+        let (end, low) = (l.is_none() && r.is_some(), t.is_none() && b.is_some());
+        let [t, l, b, r] = [t, l, b, r].map(|v| v.unwrap_or(0.0));
+        let call = if kt {
+            let enabled = if when == "true" { String::new() } else { format!(", enabled = {when}") };
+            format!(
+                "SaolaFixed(alignment = Alignment.{}{}, top = {}.dp, start = {}.dp, bottom = {}.dp, end = {}.dp, fillWidth = {fill_w}, fillHeight = {fill_h}{enabled})",
+                if low { "Bottom" } else { "Top" }, if end { "End" } else { "Start" }, kn(t), kn(l), kn(b), kn(r),
+            )
+        } else {
+            let enabled = if when == "true" { String::new() } else { format!(", enabled: {when}") };
+            format!(
+                "saolaFixed(alignment: Alignment(horizontal: {}, vertical: {}), top: {}, leading: {}, bottom: {}, trailing: {}, fillWidth: {fill_w}, fillHeight: {fill_h}{enabled})",
+                if end { ".trailing" } else { ".leading" }, if low { ".bottom" } else { ".top" }, num(t), num(l), num(b), num(r),
+            )
         };
-        let v = match (t, b) {
-            (None, Some(_)) => ".bottom", _ => ".top",
-        };
-        Some(format!(
-            "saolaFixed(alignment: Alignment(horizontal: {}, vertical: {}), top: {}, leading: {}, bottom: {}, trailing: {}, fillWidth: {}, fillHeight: {})",
-            h, v, num(t.unwrap_or(0.0)), num(l.unwrap_or(0.0)), num(b.unwrap_or(0.0)), num(r.unwrap_or(0.0)),
-            l.is_some() && r.is_some(), t.is_some() && b.is_some()
-        ))
+        Some((call, fill_h.then_some(when)))
+    }
+
+    /// `top/right/bottom/left` (px) của phần tử neo: giá trị nền hoặc của chính quy tắc `rule` khai `position`; `auto` = không có.
+    fn edge(&self, n: &StyleNode, side: &str, rule: &[String]) -> Option<f64> {
+        let raw = n.comp.layers(side, Scheme::Light).into_iter().rev().find(|(c, _)| c.is_empty() || c == rule)?.1;
+        let raw = n.comp.resolve_vars(&raw, Scheme::Light)?;
+        (raw.trim() != "auto").then(|| len_px(&raw, self.em(n)).unwrap_or_else(|| first_px(&raw)))
     }
 
     pub fn look(&self, n: &StyleNode, parent: Parent, prev_margin_bottom: Option<f64>, tag: &str) -> Look {
@@ -541,13 +559,21 @@ impl Styler {
             Some("baseline") => Align::Baseline,
             _ => Align::Stretch,
         };
-        let justify = match self.word(n, "justify-content").or_else(|| centering.then(|| "center".into())).as_deref() {
+        let justify_of = |v: Option<&str>| match v {
             Some("center") => Justify::Center,
             Some("flex-end") | Some("end") => Justify::End,
             Some("space-between") => Justify::Between,
             Some("space-around") | Some("space-evenly") => Justify::Around,
             _ => Justify::Start,
         };
+        let justify = justify_of(self.word(n, "justify-content").or_else(|| centering.then(|| "center".into())).as_deref());
+        let (fixed, fixed_tall) = self.fixed(n).map_or((None, None), |(call, tall)| (Some(call), tall));
+        // lớp phủ có class theo điều kiện (nền hộp thoại): `justify-content` đi cùng quy tắc đó. SwiftUI canh bằng khung phủ màn
+        // chứ không bằng `Spacer`, vì `Spacer` chia bớt bề ngang của hộp có `max-width`
+        let overlay = fixed_tall.as_ref().filter(|w| *w != "true" && justify == Justify::Start).and_then(|_| {
+            n.comp.layers("justify-content", Scheme::Light).last().and_then(|(_, raw)| n.comp.resolve_vars(raw, Scheme::Light)).map(|v| justify_of(Some(&kw(&v))))
+        });
+        let justify = overlay.filter(|_| kt()).unwrap_or(justify);
         let wrap = if flow == Flow::Row && self.word(n, "flex-wrap").is_some_and(|w| w == "wrap") {
             Some(self.px(n, "row-gap").unwrap_or(0.0))
         } else {
@@ -556,7 +582,7 @@ impl Styler {
 
         let grow_by = self.word(n, "flex-grow").and_then(|g| g.parse::<f64>().ok()).filter(|g| *g > 0.0).unwrap_or(0.0);
         let grow = grow_by > 0.0;
-        let own_decls: Vec<&String> = n.comp.own.keys().collect();
+        let own_decls: Vec<&String> = n.comp.own.keys().filter(|k| fixed.is_none() || *k != "position").collect();
         self.warn_unsupported(&own_decls);
 
         let styled = n.info.tag == tag && self.has_user_css && n.comp.own.keys().any(|k| !k.starts_with("--"))
@@ -632,7 +658,7 @@ impl Styler {
             _ if flow == Flow::Col && cross == Align::Center => ".center",
             _ if flow == Flow::Col && cross == Align::End => ".trailing",
             // hàng flex: khung phải căn nội dung theo `justify-content` (vd badge số `.step-num`)
-            _ if flow == Flow::Row && justify == Justify::Center => ".center",
+            _ if flow == Flow::Row && (justify == Justify::Center || overlay == Some(Justify::Center)) => ".center",
             _ if flow == Flow::Row && justify == Justify::End => ".trailing",
             _ => ".leading",
         };
@@ -680,7 +706,8 @@ impl Styler {
             }
             if grow && parent.flow == Flow::Col {
                 boxed.retain(|m| m != ".fillMaxHeight()");
-                boxed.push(".weight(1f)".into());
+                let loose = n.comp.parent.as_deref().is_some_and(content_height);
+                boxed.push(if loose { ".weight(1f, fill = false)" } else { ".weight(1f)" }.into());
             }
         } else {
         // hộp CSS bề ngang cố định, `overflow: visible`: hàng con tràn ra ngoài thay vì bị ép (SwiftUI sẽ gãy "VI" thành từng chữ)
@@ -730,7 +757,12 @@ impl Styler {
                 match (mh, fill_y) {
                     (Some(v), _) => frame.push(format!("maxHeight: {}", tf(v))),
                     (None, true) => frame.push("maxHeight: .infinity".into()),
-                    _ => {}
+                    // neo cả trên lẫn dưới: khung giãn trước khi tô nền, nền mới phủ hết màn
+                    _ => match fixed_tall.as_deref() {
+                        Some("true") => frame.push("maxHeight: .infinity".into()),
+                        Some(when) => frame.push(format!("maxHeight: {when} ? .infinity : nil")),
+                        None => {}
+                    },
                 }
             }
         }
@@ -809,7 +841,6 @@ impl Styler {
         }
 
         let marker = self.marker(n);
-        let fixed = self.fixed(n);
         let scroll_x = ["overflow", "overflow-x"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("auto" | "scroll")));
         let scroll_y = grow && parent.flow != Flow::Row && ["overflow", "overflow-y"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("auto" | "scroll")));
         Look { scroll_x, scroll_y, hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker, fixed, grid, wrap }
@@ -1288,6 +1319,19 @@ fn fold_hidden(hidden: Option<String>, conds: &[String], hides: bool) -> Option<
         (false, Some(h)) => format!("(!({c}) && {h})"),
         (false, None) => "false".into(),
     })
+}
+
+/// Hộp cao theo nội dung, chỉ có trần (`max-height`, không có `height`), hoặc phần giãn của một hộp như vậy:
+/// `flex: 1` bên trong không có chỗ thừa để lấp.
+fn content_height(c: &Computed) -> bool {
+    let set = |prop: &str, none: &str| c.base(prop, Scheme::Light).is_some_and(|v| v.trim() != none);
+    if set("height", "auto") {
+        return false;
+    }
+    if c.base("flex-grow", Scheme::Light).and_then(|g| g.trim().parse::<f64>().ok()).is_some_and(|g| g > 0.0) {
+        return c.parent.as_deref().is_some_and(content_height);
+    }
+    set("max-height", "none")
 }
 
 /// Dịch chuyển ≥ 100% (hoặc ≥ 100vh) theo một trục: phần tử nằm ngoài màn hình.

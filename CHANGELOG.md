@@ -4,6 +4,12 @@
 
 - Sửa (iOS/macOS): `max-width` của phần tử ôm nội dung (con của hàng flex, cột không kéo giãn) chỉ còn là trần như CSS; trước đây hộp giãn ra hết trần nên mất căn phải. Cần `saola-native` 0.4.7.
 - Sửa (iOS/macOS): `aria-label` trên khối chứa không còn đè lên nhãn của từng phần tử con; VoiceOver đọc được nội dung bên trong.
+- Sửa (Android): `position: fixed` nay phủ lên màn như web. Trước đây bị bỏ qua, nên hộp thoại nằm trong luồng trang và không thấy được. Không khai `top`/`right`/`bottom`/`left` thì phần tử ở lại trong luồng kèm cảnh báo. Cần `saola-native` 0.4.7.
+- Sửa (native): `position: fixed` nằm trong class có điều kiện (`class="{{ inline ? 'a' : 'modal-backdrop' }}"`) giữ đúng điều kiện đó; trước đây bị bỏ trên cả iOS lẫn Android.
+- Sửa (Android): `<textarea>` nhận nhiều dòng, phím Enter xuống dòng thay vì gửi form.
+- Sửa (Android): `<button>` không ghi `type` nằm trong form là nút gửi, như HTML và bản iOS; trước đây bấm không có tác dụng.
+- Sửa (Android): `<input type="checkbox">` của dự án có CSS là ô vuông theo cỡ CSS; trước đây là công tắc 52dp đè lên chữ.
+- Sửa (Android): `flex: 1` trong hộp chỉ có `max-height` cao theo nội dung; trước đây kéo hộp tới hết trần.
 
 ## 0.0.16 - 2026-12-27
 

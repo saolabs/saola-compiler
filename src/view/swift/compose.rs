@@ -818,9 +818,7 @@ impl Emit<'_> {
             if !ta.is_empty() {
                 a.push(format!("textStyle = TextStyle({})", ta.join(", ")));
             }
-            if let Some(submit) = &self.form_submit {
-                a.push(format!("onSubmit = {{ {submit} }}"));
-            }
+            a.extend(self.enter_kt(e));
             a
         };
         if let Some(d) = disabled {
@@ -830,8 +828,16 @@ impl Emit<'_> {
         if !m.is_empty() {
             args.push(format!("modifier = {m}"));
         }
-        let call = if toggle { "Switch" } else { "SaolaTextField" };
+        let call = if toggle { toggle_kt(&kind, project_css) } else { "SaolaTextField" };
         Ok(vec![format!("{p}{call}({})", args.join(", "))])
+    }
+
+    /// Phím Enter: `<textarea>` xuống dòng, ô một dòng thì gửi form chứa nó.
+    fn enter_kt(&self, e: &Element) -> Option<String> {
+        if e.tag == "textarea" {
+            return Some("multiline = true".into());
+        }
+        self.form_submit.as_ref().map(|submit| format!("onSubmit = {{ {submit} }}"))
     }
 
     fn change_kt(&self, e: &Element, event: &str) -> R<String> {
@@ -894,14 +900,14 @@ impl Emit<'_> {
             style_mods.extend(l.outer.iter().cloned());
         }
         let tag = e.tag.as_str();
-        let hidden = look.as_ref().and_then(|l| l.hidden.clone());
         let lines: Vec<String> = match tag {
             "button" | "a" => {
                 let action = match self.handler(e, "click")? {
                     None if tag == "a" => self.link_action(e)?,
                     Some(_) if tag == "a" && self.link_follows(e)? => self.link_click(e)?,
                     Some(a) => a,
-                    None if self.attr(e, "type")?.as_deref() == Some("\"submit\"") => self.form_submit.clone().unwrap_or_default(),
+                    // như HTML: `<button>` không ghi `type` là nút gửi của form đang mở
+                    None if self.attr(e, "type")?.is_none_or(|t| t == "\"submit\"") => self.form_submit.clone().unwrap_or_default(),
                     None => String::new(),
                 };
                 let enabled = disabled.as_ref().map(|d| format!("!{d}")).unwrap_or_else(|| "true".into());
@@ -950,7 +956,7 @@ impl Emit<'_> {
                     let mut v = vec![format!("{p}Box(modifier = {}, contentAlignment = {anchor}) {{", chain(&all))];
                     v.extend(label);
                     v.push(format!("{p}}}"));
-                    return Ok(wrap_hidden(v, &hidden, ind));
+                    return Ok(placed(v, &look, ind));
                 }
                 let mut head = format!("{p}TextButton(onClick = {{ {action} }}");
                 if disabled.is_some() {
@@ -985,7 +991,7 @@ impl Emit<'_> {
                         return unsupported(format!("@bind({bound}) với checkbox cần @state kiểu boolean"));
                     }
                     args = vec![format!("checked = m.{b}"), format!("onCheckedChange = {{ m.{b} = it }}")];
-                    "Switch"
+                    toggle_kt(&kind, project_css)
                 } else {
                     if self.cx.state_ty(bound) != Some(Ty::Str) {
                         return unsupported(format!("@bind({bound}) cần @state kiểu string"));
@@ -1007,9 +1013,7 @@ impl Emit<'_> {
                     if !ta.is_empty() {
                         args.push(format!("textStyle = TextStyle({})", ta.join(", ")));
                     }
-                    if let Some(submit) = &self.form_submit {
-                        args.push(format!("onSubmit = {{ {submit} }}"));
-                    }
+                    args.extend(self.enter_kt(e));
                     "SaolaTextField"
                 };
                 if let Some(d) = &disabled {
@@ -1123,7 +1127,7 @@ impl Emit<'_> {
                     let mut mods = style_mods.clone();
                     mods.extend(behaviour.iter().cloned());
                     if let Some(spans) = spans {
-                        return Ok(wrap_hidden(rich_text_call(spans, &own_kv, &mods, ind), &hidden, ind));
+                        return Ok(placed(rich_text_call(spans, &own_kv, &mods, ind), &look, ind));
                     }
                     // chữ trộn thẻ con không gộp được (`<h1><span>…<svg/></span>…</h1>`): xếp con theo dòng/cột như bản SwiftUI
                     let v = match &look {
@@ -1136,7 +1140,7 @@ impl Emit<'_> {
                             v
                         }
                     };
-                    return Ok(wrap_hidden(v, &hidden, ind));
+                    return Ok(placed(v, &look, ind));
                 };
                 let mut kv = own_kv.clone();
                 if look.is_none() {
@@ -1227,8 +1231,28 @@ impl Emit<'_> {
             }
             other => return unsupported(format!("thẻ <{other}> chưa có ánh xạ Compose")),
         };
-        Ok(wrap_hidden(lines, &hidden, ind))
+        Ok(placed(lines, &look, ind))
     }
+}
+
+/// Lớp ngoài cùng của một phần tử: `position: fixed` rồi tới điều kiện ẩn.
+fn placed(lines: Vec<String>, look: &Option<Look>, ind: usize) -> Vec<String> {
+    let Some(l) = look else { return lines };
+    let lines = match &l.fixed {
+        Some(call) => {
+            let mut v = vec![format!("{}{call} {{", pad(ind))];
+            v.extend(super::indent(lines));
+            v.push(format!("{}}}", pad(ind)));
+            v
+        }
+        None => lines,
+    };
+    wrap_hidden(lines, &l.hidden, ind)
+}
+
+/// Ô tích của dự án có CSS giữ cỡ CSS đặt; công tắc Material rộng 52dp sẽ đè lên chữ bên cạnh.
+fn toggle_kt(kind: &str, project_css: bool) -> &'static str {
+    if project_css && kind == "\"checkbox\"" { "SaolaCheckbox" } else { "Switch" }
 }
 
 fn p_in(ind: usize) -> String {
@@ -1333,6 +1357,56 @@ mod tests {
         let c = kotlin("@props { title: string = 'x', seo: Record<string, any> = {} }\n<template>\n<p>{{ title }}</p>\n</template>", &[]).unwrap().code;
         assert!(c.contains("fun DemoPage(d: SaolaValue) {"), "{c}");
         assert!(c.contains("title = d[\"title\"].let { if (it is SaolaValue.Null) \"x\" else saolaText(it) }"), "{c}");
+    }
+
+    #[test]
+    fn position_fixed_wraps_the_element_outside_its_modifiers() {
+        let page = "@props { inline: boolean = false }\n<template>\n<div class=\"d\"><p>a</p></div>\n<div class=\"{{ inline ? 'pane' : 'backdrop' }}\"><p>b</p></div>\n</template>";
+        let css = ".d { position: fixed; bottom: 10px; left: 12px; right: 12px } .pane { padding: 4px } .backdrop { position: fixed; inset: 0; display: flex; justify-content: center }";
+        let c = kotlin(page, &[css]).unwrap().code;
+        assert!(c.contains("SaolaFixed(alignment = Alignment.BottomStart, top = 0.0.dp, start = 12.0.dp, bottom = 10.0.dp, end = 12.0.dp, fillWidth = true, fillHeight = false) {"), "{c}");
+        assert!(c.contains("fillWidth = true, fillHeight = true, enabled = "), "{c}");
+        assert!(c.contains("Spacer(Modifier.saolaFlex(1f))"), "{c}");
+        // không khai mép nào: giữ trong luồng và báo
+        let o = kotlin(page, &[".d { position: fixed }"]).unwrap();
+        assert!(!o.code.contains("SaolaFixed(") && o.warnings.iter().any(|w| w.contains("position:fixed")), "{:?}", o.warnings);
+    }
+
+    #[test]
+    fn a_button_without_type_submits_its_form() {
+        let c = kotlin("<template>\n<form @submit(send())><button>Gửi</button><button type=\"button\">Thôi</button></form>\n</template>\n<script setup>\nfunction send() { }\n</script>", &["button { color: red }"]).unwrap().code;
+        assert_eq!(c.matches("onClick = { m.send() }").count(), 1, "{c}");
+        assert!(c.contains("onClick = {  }"), "{c}");
+    }
+
+    #[test]
+    fn a_styled_checkbox_keeps_its_css_size() {
+        let src = "@state on: boolean = false\n<template>\n<label><input type=\"checkbox\" @bind(on)><span>a</span></label>\n</template>";
+        assert!(kotlin(src, &["input { width: 18px }"]).unwrap().code.contains("SaolaCheckbox(checked = m.on"));
+        assert!(kotlin(src, &[]).unwrap().code.contains("Switch(checked = m.on"));
+    }
+
+    #[test]
+    fn flex_grow_under_a_max_height_box_only_takes_its_content() {
+        // hộp thoại `max-height: 88dvh`: phần thân `flex: 1` cao theo nội dung, không kéo hộp tới trần
+        let page = "<template>\n<div class=\"modal\"><div class=\"pane\"><div class=\"body\"><p>a</p></div></div></div>\n</template>";
+        let css = |size: &str| format!(".modal {{ {size}; display: flex; flex-direction: column }} .pane {{ display: flex; flex-direction: column; flex: 1 }} .body {{ flex: 1; overflow-y: auto }}");
+        let c = kotlin(page, &[&css("max-height: 500px")]).unwrap().code;
+        assert_eq!(c.matches(".weight(1f, fill = false)").count(), 2, "{c}");
+        assert!(c.contains(".saolaScrollY("), "{c}");
+        let c = kotlin(page, &[&css("height: 500px; max-height: 500px")]).unwrap().code;
+        assert_eq!(c.matches(".weight(1f)").count(), 2, "{c}");
+    }
+
+    #[test]
+    fn a_textarea_is_multiline_and_enter_does_not_submit() {
+        let c = kotlin("@state a: string = ''\n@state b: string = ''\n<template>\n<form @submit(send())><textarea @bind(a)></textarea><input @bind(b)><textarea value=\"x\"></textarea></form>\n</template>\n<script setup>\nfunction send() { a = ''; }\n</script>", &[]).unwrap().code;
+        let fields: Vec<&str> = c.lines().filter(|l| l.contains("SaolaTextField(")).collect();
+        assert_eq!(fields.len(), 3, "{c}");
+        for (i, multi) in [(0, true), (1, false), (2, true)] {
+            assert_eq!(fields[i].contains("multiline = true"), multi, "{}", fields[i]);
+            assert_eq!(fields[i].contains("onSubmit = "), !multi, "{}", fields[i]);
+        }
     }
 
     #[test]
