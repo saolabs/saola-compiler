@@ -4437,6 +4437,9 @@ mod tests {
         assert!(out.contains(".saolaFixed(alignment: Alignment(horizontal: .leading, vertical: .bottom), top: 0, leading: 12, bottom: 10, trailing: 12, fillWidth: true, fillHeight: false)"), "{out}");
         let out = styled(page, ".d { inset: 0 auto 0 72px; position: fixed }").code;
         assert!(out.contains("leading: 72") && out.contains("fillHeight: true") && out.contains("fillWidth: false"), "{out}");
+        // neo cả trên lẫn dưới: khung phải giãn trước khi tô nền
+        let out = styled(page, ".d { position: fixed; inset: 0; background: #000 }").code;
+        assert!(out.find("maxHeight: .infinity").expect(&out) < out.find(".background(").expect(&out), "{out}");
         let out = styled(page, ".d { transform: translateX(calc(-100% - 72px)) }").code;
         assert!(out.contains("if !(true) {"), "{out}");
         let open = "<script setup lang=\"ts\">\n    @vars(on: boolean = false)\n</script>\n<template>\n<div class=\"d {{ on ? 'open' : '' }}\"><p>a</p></div>\n</template>";
@@ -4672,6 +4675,16 @@ mod tests {
         assert_eq!(out.warnings.iter().filter(|w| w.contains("HTML thô")).count(), 1, "{:?}", out.warnings);
         let escaped = swift("<script setup lang=\"ts\">\n    @vars(html: string = '')\n</script>\n<template>\n<p>{{ html }}</p>\n</template>").unwrap();
         assert!(!escaped.warnings.iter().any(|w| w.contains("HTML thô")), "{:?}", escaped.warnings);
+    }
+
+    #[test]
+    fn conditional_fixed_keeps_its_condition() {
+        // nền hộp thoại: `fixed` chỉ khi không nhúng trong trang; bỏ điều kiện thì hộp nằm trong luồng, khuất dưới đáy màn
+        let page = "@props { inline: boolean = false }\n<template>\n<div class=\"{{ inline ? 'pane' : 'backdrop' }}\"><p>a</p></div>\n</template>";
+        let css = ".pane { padding: 4px } .backdrop { position: fixed; inset: 0; display: flex; justify-content: center; background: rgba(0, 0, 0, .4) }";
+        let out = styled(page, css).code;
+        assert!(out.contains("fillWidth: true, fillHeight: true, enabled: "), "{out}");
+        assert!(out.contains("? .infinity : nil, alignment: .center)") && !out.contains("Spacer("), "{out}");
     }
 
     #[test]

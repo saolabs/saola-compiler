@@ -1,5 +1,14 @@
 # Changelog
 
+## Chưa phát hành
+
+- Sửa (Android): `position: fixed` nay phủ lên màn như web. Trước đây bị bỏ qua, nên hộp thoại nằm trong luồng trang và không thấy được. Không khai `top`/`right`/`bottom`/`left` thì phần tử ở lại trong luồng kèm cảnh báo. Cần `saola-native` 0.4.7.
+- Sửa (native): `position: fixed` nằm trong class có điều kiện (`class="{{ inline ? 'a' : 'modal-backdrop' }}"`) giữ đúng điều kiện đó; trước đây bị bỏ trên cả iOS lẫn Android.
+- Sửa (Android): `<textarea>` nhận nhiều dòng, phím Enter xuống dòng thay vì gửi form.
+- Sửa (Android): `<button>` không ghi `type` nằm trong form là nút gửi, như HTML và bản iOS; trước đây bấm không có tác dụng.
+- Sửa (Android): `<input type="checkbox">` của dự án có CSS là ô vuông theo cỡ CSS; trước đây là công tắc 52dp đè lên chữ.
+- Sửa (Android): `flex: 1` trong hộp chỉ có `max-height` cao theo nội dung; trước đây kéo hộp tới hết trần.
+
 ## 0.0.16 - 2026-12-27
 
 - Sửa (native): `import { x } from '…'; export { x };` và `export { a as b }` sinh thiếu `g_<tên>`, nên module khác nhập tên đó thì Swift/Kotlin không biên dịch được mà không có cảnh báo nào. Tên export trùng một khai báo khác trong tệp nay được báo.
