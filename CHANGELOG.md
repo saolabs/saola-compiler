@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## 0.0.16 - 2026-12-27
 
 - Sửa (native): `import { x } from '…'; export { x };` và `export { a as b }` sinh thiếu `g_<tên>`, nên module khác nhập tên đó thì Swift/Kotlin không biên dịch được mà không có cảnh báo nào. Tên export trùng một khai báo khác trong tệp nay được báo.
 
