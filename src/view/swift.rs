@@ -2103,6 +2103,11 @@ fn hug_row_text(l: Option<&Look>, lines: &[String]) -> Option<&'static str> {
         .then_some(".environment(\\.suiTextHug, true)")
 }
 
+/// Ô chữ đi qua `SaolaTextInput` của saola-native: SwiftUI bỏ sót phím tới giữa lúc đang vẽ.
+fn text_input(p: &str, field: &str, placeholder: &str, binding: &str, rest: &str) -> String {
+    format!("{p}SaolaTextInput({binding}) {{ __text in {field}({placeholder}, text: __text{rest}) }}")
+}
+
 fn stack_head(l: &Look) -> String {
     if let Some(cols) = &l.grid {
         return format!("LazyVGrid(columns: [{}], alignment: .center, spacing: {})", cols.join(", "), trim_f(l.gap));
@@ -3031,7 +3036,7 @@ impl Emit<'_> {
         let placeholder = self.attr(e, "placeholder")?.unwrap_or_else(|| "\"\"".into());
         let field = if kind == "\"password\"" { "SecureField" } else { "TextField" };
         let axis = if e.tag == "textarea" { ", axis: .vertical" } else { "" };
-        let mut v = vec![format!("{p}{field}({placeholder}, text: Binding(get: {{ {value} }}, set: {{ __v in {set} }}){axis})")];
+        let mut v = vec![text_input(p, field, &placeholder, &format!("Binding(get: {{ {value} }}, set: {{ __v in {set} }})"), axis)];
         v.push(format!("{p}    .textFieldStyle({})", if project_css { ".plain" } else { ".roundedBorder" }));
         match kind.as_str() {
             "\"email\"" => v.extend([format!("{p}    #if os(iOS)"), format!("{p}    .keyboardType(.emailAddress)"), format!("{p}    .textInputAutocapitalization(.never)"), format!("{p}    #endif")]),
@@ -3563,7 +3568,7 @@ impl Emit<'_> {
                     .or_else(|| (hint != placeholder).then(|| format!(", prompt: Text({hint})")));
                     let first = if prompt.is_some() { "\"\"".to_string() } else { placeholder };
                     let axis = if e.tag == "textarea" { ", axis: .vertical" } else { "" };
-                    let mut v = vec![format!("{p}{field}({first}, text: ${b}{}{axis})", prompt.unwrap_or_default())];
+                    let mut v = vec![text_input(&p, field, &first, &format!("${b}"), &format!("{}{axis}", prompt.unwrap_or_default()))];
                     v.push(format!("{p}    .textFieldStyle({})", if project_css { ".plain" } else { ".roundedBorder" }));
                     match kind.as_str() {
                         "\"email\"" => {
@@ -4014,7 +4019,7 @@ mod tests {
             "_error = State(initialValue: \"\")",
             "_busy = State(initialValue: false)",
             "NativeShell(title: \"Việc cần làm\") {",
-                        "TextField(\"Ví dụ: Đọc tài liệu Saola\", text: $title)",
+                        "SaolaTextInput($title) { __text in TextField(\"Ví dụ: Đọc tài liệu Saola\", text: __text) }",
             ".onSubmit { Task { _ = try? await add() } }",
             "Button(action: { Task { _ = try? await toggle(item) } }) {",
             "ForEach(saolaRows(items, key: { item in saolaKey(item.id) })) { row in",
@@ -4082,7 +4087,7 @@ mod tests {
     fn controlled_inputs_and_selects_run_their_handlers_with_a_dom_like_event() {
         let src = "<script setup lang=\"ts\">\n    @state(q: string = '')\n    function pick(v: string) { setQ(v) }\n</script>\n<template>\n<input value=\"{{ q }}\" @input(pick(event.target.value))>\n<select value=\"{{ q }}\" @change(pick(event.target.value))><option value=\"a\">A</option></select>\n</template>";
         let out = swift(src).unwrap();
-        assert!(out.code.contains("TextField(\"\", text: Binding(get:"), "{}", out.code);
+        assert!(out.code.contains("SaolaTextInput(Binding(get:") && out.code.contains("{ __text in TextField(\"\", text: __text) }"), "{}", out.code);
         assert!(out.code.contains("JSBridge.event(value: __v)"));
         assert!(out.code.contains("Picker(\"\", selection: Binding(get:") && out.code.contains(".tag(\"a\")"));
     }
@@ -4464,7 +4469,7 @@ mod tests {
     fn contenteditable_with_native_model_becomes_text_field() {
         let page = "@state prompt: string = ''\n<template>\n<div class=\"box\" contenteditable=\"true\" role=\"textbox\" data-native-model=\"prompt\" data-placeholder=\"Hỏi gì\"></div>\n</template>";
         let out = swift(page).unwrap();
-        assert!(out.code.contains("TextField(") && out.code.contains("$prompt") && out.code.contains("Hỏi gì"), "{}", out.code);
+        assert!(out.code.contains("SaolaTextInput($prompt) { __text in TextField(") && out.code.contains("Hỏi gì"), "{}", out.code);
         let page = "<template>\n<div contenteditable=\"true\"></div>\n</template>";
         let out = swift(page).unwrap();
         assert!(out.warnings.iter().any(|w| w.contains("data-native-model")), "{:?}", out.warnings);
