@@ -834,7 +834,7 @@ impl Emit<'_> {
             if !ta.is_empty() {
                 a.push(format!("textStyle = TextStyle({})", ta.join(", ")));
             }
-            a.extend(self.enter_kt(e));
+            a.extend(self.enter_kt(e)?);
             a
         };
         if let Some(d) = disabled {
@@ -854,11 +854,11 @@ impl Emit<'_> {
     }
 
     /// Phím Enter: `<textarea>` xuống dòng, ô một dòng thì gửi form chứa nó.
-    fn enter_kt(&self, e: &Element) -> Option<String> {
-        if e.tag == "textarea" {
-            return Some("multiline = true".into());
-        }
-        self.form_submit.as_ref().map(|submit| format!("onSubmit = {{ {submit} }}"))
+    fn enter_kt(&self, e: &Element) -> R<Option<String>> {
+        let area = e.tag == "textarea";
+        let submit = if area { self.area_enter(e)? } else { self.form_submit.clone() }.map(|submit| format!("onSubmit = {{ {submit} }}"));
+        let args: Vec<String> = area.then(|| "multiline = true".to_string()).into_iter().chain(submit).collect();
+        Ok((!args.is_empty()).then(|| args.join(", ")))
     }
 
     fn change_kt(&self, e: &Element, event: &str) -> R<String> {
@@ -1037,7 +1037,7 @@ impl Emit<'_> {
                     if !ta.is_empty() {
                         args.push(format!("textStyle = TextStyle({})", ta.join(", ")));
                     }
-                    args.extend(self.enter_kt(e));
+                    args.extend(self.enter_kt(e)?);
                     "SaolaTextField"
                 };
                 if let Some(d) = &disabled {
@@ -1445,6 +1445,12 @@ mod tests {
             assert_eq!(fields[i].contains("multiline = true"), multi, "{}", fields[i]);
             assert_eq!(fields[i].contains("onSubmit = "), !multi, "{}", fields[i]);
         }
+    }
+
+    #[test]
+    fn data_native_enter_submits_the_form() {
+        let c = kotlin("@state a: string = ''\n<template>\n<form @submit(send())><textarea @bind(a) data-native-enter=\"submit\"></textarea></form>\n</template>\n<script setup>\nfunction send() { a = ''; }\n</script>", &[]).unwrap().code;
+        assert!(c.contains("multiline = true, onSubmit = {"), "{c}");
     }
 
     /// Cùng một view cho hai nền tảng; so từng dòng quan trọng.

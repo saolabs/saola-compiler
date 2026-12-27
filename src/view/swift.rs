@@ -2107,8 +2107,9 @@ fn hug_row_text(l: Option<&Look>, lines: &[String]) -> Option<&'static str> {
 }
 
 /// Ô chữ đi qua `SaolaTextInput` của saola-native: SwiftUI bỏ sót phím tới giữa lúc đang vẽ.
-fn text_input(p: &str, field: &str, placeholder: &str, binding: &str, rest: &str) -> String {
-    format!("{p}SaolaTextInput({binding}) {{ __text in {field}({placeholder}, text: __text{rest}) }}")
+fn text_input(p: &str, field: &str, placeholder: &str, binding: &str, rest: &str, enter: Option<String>) -> String {
+    let enter = enter.map(|submit| format!(", onEnter: {{ {submit} }}")).unwrap_or_default();
+    format!("{p}SaolaTextInput({binding}{enter}) {{ __text in {field}({placeholder}, text: __text{rest}) }}")
 }
 
 /// View của ô chữ và đối số cuối. `<textarea>` là `SaolaTextArea`: Return xuống dòng trên mọi bàn phím.
@@ -3047,6 +3048,16 @@ impl Emit<'_> {
         h
     }
 
+    /// `<textarea data-native-enter="submit">` (ô chat): lệnh gửi form khi bấm Enter ở bàn phím rời. Trên web việc này do script DOM làm.
+    fn area_enter(&self, e: &Element) -> R<Option<String>> {
+        let Some(on) = self.attr(e, "data-native-enter")?.filter(|_| e.tag == "textarea") else { return Ok(None) };
+        if on != "\"submit\"" || self.form_submit.is_none() {
+            self.cx.notes.borrow_mut().push("data-native-enter chỉ nhận \"submit\", trong <form @submit(…)>: Enter vẫn xuống dòng".into());
+            return Ok(None);
+        }
+        Ok(self.form_submit.clone())
+    }
+
     /// Bọc `<form>` bằng `SaolaFormScope` khi `@submit` cần đọc các ô.
     fn form_scope(&self, lines: Vec<String>, ind: usize) -> Vec<String> {
         if !self.in_form {
@@ -3107,12 +3118,13 @@ impl Emit<'_> {
         let value = value.unwrap_or_else(|| "\"\"".into());
         let placeholder = self.attr(e, "placeholder")?.unwrap_or_else(|| "\"\"".into());
         let (field, area) = input_view(e, &kind, project_css);
+        let enter = self.area_enter(e)?;
         let mut v = vec![if own {
             let name = self.attr(e, "name")?.map(|n| format!("name: {n}, ")).unwrap_or_default();
             let heard = if set.is_empty() { String::new() } else { format!(", onInput: {{ __v in {set} }}") };
-            format!("{p}SaolaField({name}value: {value}{heard}) {{ __field in {} }}", text_input("", field, &placeholder, "__field", area))
+            format!("{p}SaolaField({name}value: {value}{heard}) {{ __field in {} }}", text_input("", field, &placeholder, "__field", area, enter))
         } else {
-            text_input(p, field, &placeholder, &format!("Binding(get: {{ {value} }}, set: {{ __v in {set} }})"), area)
+            text_input(p, field, &placeholder, &format!("Binding(get: {{ {value} }}, set: {{ __v in {set} }})"), area, enter)
         }];
         v.push(format!("{p}    .textFieldStyle({})", if project_css { ".plain" } else { ".roundedBorder" }));
         if let Some((name, value)) = self.form_value(e, &value, None)?.filter(|_| !own) {
@@ -3680,7 +3692,7 @@ impl Emit<'_> {
                     }
                     .or_else(|| (hint != placeholder).then(|| format!(", prompt: Text({hint})")));
                     let first = if prompt.is_some() { "\"\"".to_string() } else { placeholder };
-                    let mut v = vec![text_input(&p, field, &first, &format!("${b}"), &format!("{}{area}", prompt.unwrap_or_default()))];
+                    let mut v = vec![text_input(&p, field, &first, &format!("${b}"), &format!("{}{area}", prompt.unwrap_or_default()), self.area_enter(e)?)];
                     v.push(format!("{p}    .textFieldStyle({})", if project_css { ".plain" } else { ".roundedBorder" }));
                     match kind.as_str() {
                         "\"email\"" => {
@@ -4713,6 +4725,16 @@ mod tests {
         let out = swift("@state a: string = ''\n@state b: string = ''\n<template>\n<form @submit(send())><textarea @bind(a)></textarea><textarea name=\"n\"></textarea><input @bind(b)><input name=\"m\"></form>\n</template>\n<script setup>\nfunction send() { a = ''; }\n</script>").unwrap().code;
         assert_eq!(out.matches("{ __text in SaolaTextArea(").count(), 2, "{out}");
         assert_eq!(out.matches(".onSubmit {").count(), 2, "chỉ hai ô một dòng: {out}");
+    }
+
+    /// Ô chat: Enter của bàn phím rời gửi form; thiếu form thì báo chứ không im lặng.
+    #[test]
+    fn data_native_enter_submits_the_form() {
+        let page = |open: &str, close: &str| format!("@state a: string = ''\n<template>\n{open}<div contenteditable=\"true\" data-native-model=\"a\" data-native-enter=\"submit\"></div>{close}\n</template>\n<script setup>\nfunction send() {{ a = ''; }}\n</script>");
+        let out = swift(&page("<form @submit(send())>", "</form>")).unwrap();
+        assert!(out.code.contains("SaolaTextInput($a, onEnter: {") && !out.code.contains(".onSubmit"), "{}", out.code);
+        let out = swift(&page("", "")).unwrap();
+        assert!(!out.code.contains("onEnter") && out.warnings.iter().any(|w| w.contains("data-native-enter")), "{:?}", out.warnings);
     }
 
     #[test]
