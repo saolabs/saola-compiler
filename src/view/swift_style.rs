@@ -79,6 +79,8 @@ pub struct Parent {
     pub flow: Flow,
     /// cha ép con giãn theo trục ngang (khối hoặc cột có `align-items: stretch`)
     pub stretch: bool,
+    /// con `position: absolute` đang được đặt vào lớp phủ của cha (xem `Emit::floats`)
+    pub overlay: bool,
 }
 
 pub struct Look {
@@ -501,6 +503,39 @@ impl Styler {
         Some((call, fill_h.then_some(when)))
     }
 
+    /// Có `position` khác `static`: làm mốc cho con `position: absolute`.
+    pub fn positioned(&self, n: &StyleNode) -> bool {
+        self.word(n, "position").is_some_and(|p| p != "static")
+    }
+
+    /// `position: absolute` neo được: `[top, right, bottom, left]`, ít nhất một mép có và mọi mép đều tính bằng px.
+    pub fn absolute(&self, n: &StyleNode) -> Option<[Option<f64>; 4]> {
+        if self.word(n, "position").as_deref() != Some("absolute") {
+            return None;
+        }
+        let sides = ["top", "right", "bottom", "left"];
+        let relative = |side: &&str| n.comp.base(side, Scheme::Light).and_then(|raw| n.comp.resolve_vars(&raw, Scheme::Light)).is_some_and(|v| v.contains('%'));
+        let edges = sides.map(|s| self.edge(n, s, &[]));
+        (edges.iter().any(Option::is_some) && !sides.iter().any(|s| relative(s))).then_some(edges)
+    }
+
+    /// Lời gọi neo phần tử vào mép hộp cha: modifier SwiftUI, hoặc `Box` bọc ngoài của Compose.
+    fn anchored([t, r, b, l]: [Option<f64>; 4]) -> String {
+        let (end, low) = (l.is_none() && r.is_some(), t.is_none() && b.is_some());
+        let [t, l, b, r] = [t, l, b, r].map(|v| v.unwrap_or(0.0));
+        if super::swift::kt() {
+            format!(
+                "Box(modifier = Modifier.matchParentSize().padding(top = {}.dp, start = {}.dp, bottom = {}.dp, end = {}.dp), contentAlignment = Alignment.{}{})",
+                kn(t), kn(l), kn(b), kn(r), if low { "Bottom" } else { "Top" }, if end { "End" } else { "Start" },
+            )
+        } else {
+            format!(
+                "padding(EdgeInsets(top: {}, leading: {}, bottom: {}, trailing: {})).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .{}{})",
+                num(t), num(l), num(b), num(r), if low { "bottom" } else { "top" }, if end { "Trailing" } else { "Leading" },
+            )
+        }
+    }
+
     /// `top/right/bottom/left` (px) của phần tử neo: giá trị nền hoặc của chính quy tắc `rule` khai `position`; `auto` = không có.
     fn edge(&self, n: &StyleNode, side: &str, rule: &[String]) -> Option<f64> {
         let raw = n.comp.layers(side, Scheme::Light).into_iter().rev().find(|(c, _)| c.is_empty() || c == rule)?.1;
@@ -567,7 +602,13 @@ impl Styler {
             _ => Justify::Start,
         };
         let justify = justify_of(self.word(n, "justify-content").or_else(|| centering.then(|| "center".into())).as_deref());
-        let (fixed, fixed_tall) = self.fixed(n).map_or((None, None), |(call, tall)| (Some(call), tall));
+        let anchor = if parent.overlay { self.absolute(n) } else { None };
+        let (fixed, fixed_tall) = match anchor {
+            Some(edges) => (Some(Self::anchored(edges)), None),
+            None => self.fixed(n).map_or((None, None), |(call, tall)| (Some(call), tall)),
+        };
+        // có cả hai mép đối nhau: hộp giãn theo trục đó, nền giãn theo
+        let (span_x, span_y) = anchor.map_or((false, false), |[t, r, b, l]| (l.is_some() && r.is_some(), t.is_some() && b.is_some()));
         // lớp phủ có class theo điều kiện (nền hộp thoại): `justify-content` đi cùng quy tắc đó. SwiftUI canh bằng khung phủ màn
         // chứ không bằng `Spacer`, vì `Spacer` chia bớt bề ngang của hộp có `max-width`
         let overlay = fixed_tall.as_ref().filter(|w| *w != "true" && justify == Justify::Start).and_then(|_| {
@@ -582,8 +623,17 @@ impl Styler {
 
         let grow_by = self.word(n, "flex-grow").and_then(|g| g.parse::<f64>().ok()).filter(|g| *g > 0.0).unwrap_or(0.0);
         let grow = grow_by > 0.0;
-        let own_decls: Vec<&String> = n.comp.own.keys().filter(|k| fixed.is_none() || *k != "position").collect();
+        // `static` và `relative` không khai mép nào thì phần tử không dời chỗ; `absolute` có cảnh báo riêng
+        let placed = fixed.is_some() || match self.word(n, "position").as_deref() {
+            Some("static" | "absolute") => true,
+            Some("relative") => ["top", "right", "bottom", "left"].iter().all(|s| self.edge(n, s, &[]).is_none_or(|v| v == 0.0)),
+            _ => false,
+        };
+        let own_decls: Vec<&String> = n.comp.own.keys().filter(|k| !placed || *k != "position").collect();
         self.warn_unsupported(&own_decls);
+        if fixed.is_none() && self.word(n, "position").as_deref() == Some("absolute") {
+            self.warns.add("CSS: position:absolute trên native cần cha trực tiếp là khối có `position` và mép top/right/bottom/left tính bằng px, nếu không phần tử nằm trong luồng");
+        }
 
         let styled = n.info.tag == tag && self.has_user_css && n.comp.own.keys().any(|k| !k.starts_with("--"))
             && n.comp.own.values().flatten().any(|l| l.key.2 >= self.ua_count);
@@ -649,8 +699,8 @@ impl Styler {
         let cell = matches!(tag, "td" | "th");
         // cột không kéo giãn (`align-items: center|flex-start`): con co theo nội dung, `max-width: 100%` chỉ là trần
         let hugs = parent.flow == Flow::Col && !parent.stretch;
-        let fill_x = cell || w_full || max_w_full && w.is_none() && !hugs || (parent.stretch && block_level && w.is_none() && !(parent.flow == Flow::Row)) || (grow && parent.flow == Flow::Row);
-        let fill_y = cell || h_full || (grow && parent.flow == Flow::Col);
+        let fill_x = cell || span_x || w_full || max_w_full && w.is_none() && !hugs || (parent.stretch && block_level && w.is_none() && !(parent.flow == Flow::Row)) || (grow && parent.flow == Flow::Row);
+        let fill_y = cell || span_y || h_full || (grow && parent.flow == Flow::Col);
         let align = match self.word(n, "text-align").as_deref() {
             Some("center") => ".center",
             Some("right") | Some("end") => ".trailing",

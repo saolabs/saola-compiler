@@ -1,5 +1,12 @@
 # Changelog
 
+## Chưa phát hành
+
+- Thêm (native): `position: absolute` neo theo mép hộp cha như web (nút đóng ở góc hộp thoại). Cần cha trực tiếp là khối có `position` và ít nhất một mép `top`/`right`/`bottom`/`left` tính bằng px; trường hợp khác phần tử ở lại trong luồng kèm cảnh báo nói rõ lý do.
+- Sửa (iOS/macOS): `<label>`, `<td>`, `<h2>`… chứa thẻ con xếp theo `display: flex`/`grid`, `gap` và `align-items` của CSS như Android; trước đây nhãn luôn xếp dọc, nên ô tích nằm trên chữ. Selector theo cha (`.modal label small`) cũng khớp cả bên trong các thẻ này.
+- Sửa (native): chạm vào chữ của `<label>` bọc ô tích thì ô đổi trạng thái như web, và trình đọc màn hình đọc chữ của nhãn làm tên ô (trước đây iOS đọc «Hình Vuông»). `aria-label` của ô vẫn thắng. Nhãn có `@click`, hoặc ô nằm trong `@if`/`@foreach` thì chưa nối và có cảnh báo. Mã Android sinh ra cần saola-native 0.4.11.
+- Sửa (Android): `disabled` và `disabled="{{ … }}"` khoá nút và ô nhập như `@disabled(…)`; trước đây bị bỏ qua nên nút vẫn bấm được.
+
 ## 0.0.18 - 2026-12-27
 
 - Sửa (native): `<input>`/`<textarea>` không có `@bind` nhận và giữ chữ người dùng gõ; trước đây gõ xong chữ mất. Ô có cả `value` lẫn

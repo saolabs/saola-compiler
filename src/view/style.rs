@@ -3,7 +3,7 @@
 //!
 //! Chỉ phân tích tĩnh nên phần phụ thuộc dữ liệu (thuộc tính ràng buộc `aria-pressed="{{ … }}"`, `@disabled(e)`, vị trí dòng của `#foreach`)
 //! thành ĐIỀU KIỆN mã Swift đi kèm từng lớp (`Layer::conds`); `swift_style.rs` biến chúng thành biểu thức `cond ? a : b`.
-//! Không có trên native và bị bỏ có cảnh báo: `:hover/:focus/:active`, `@keyframes`, `position`, `transform`, `grid`, `float`, ảnh nền.
+//! Không có trên native và bị bỏ có cảnh báo: `:hover/:focus/:active`, `@keyframes`, `position: relative` có dời chỗ, `transform`, `grid`, `float`, ảnh nền.
 //! Viewport giả định: iPhone dọc 390×844pt (dùng cho `vw/vh`, `clamp()`). `@media` theo chiều rộng được tính lại cho từng khoảng
 //! giữa các mốc (`Sheet::breaks`): mỗi khoảng ra một bố cục, app chọn theo bề ngang cửa sổ lúc chạy.
 use std::cell::RefCell;

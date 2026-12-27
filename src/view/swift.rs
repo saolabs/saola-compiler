@@ -343,20 +343,22 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
         let mut em = Emit {
             cx: &mut cx,
             form_submit: None,
+            label_name: None,
             in_form: false,
             sty: styler.as_ref(),
             stack: Vec::new(),
-            parent: Parent { flow: Flow::Block, stretch: true },
+            parent: Parent { flow: Flow::Block, stretch: true, overlay: false },
             sib: Sib::default(),
             last_info: None,
             last_mb: 0.0,
             pending_repeat: None,
+            floats: None,
             depth: 0,
         };
         let mut root_mods: Vec<String> = Vec::new();
         if let Some(st) = em.sty {
             em.stack = st.roots();
-            let root = Parent { flow: Flow::Block, stretch: true };
+            let root = Parent { flow: Flow::Block, stretch: true, overlay: false };
             let html = st.look(&em.stack[0], root, None, "html");
             let body = st.look(&em.stack[1], root, None, "body");
             // `body` (trong) đứng trước `html` (ngoài): thuộc tính môi trường của phần tử gần hơn thắng
@@ -2016,6 +2018,8 @@ struct Emit<'a> {
     cx: &'a mut Cx,
     /// Lệnh của `@submit` trên `<form>` đang mở: nút `type="submit"` và Enter trong ô nhập dùng nó.
     form_submit: Option<String>,
+    /// Đang dựng ruột của `<label>` bọc ô tích: tên cho ô đó, ô nhận thì lấy ra.
+    label_name: Option<String>,
     /// Đang ở trong `<form>` mà `@submit` nhận `event`: ô có `name` phải gửi giá trị theo form.
     in_form: bool,
     /// Bộ CSS; `None` = không có CSS dự án và view không có `<style>` (giữ ánh xạ mặc định cũ).
@@ -2030,6 +2034,8 @@ struct Emit<'a> {
     last_mb: f64,
     /// vòng `#foreach` của thân đang dịch: (mã chỉ số, mã số dòng)
     pending_repeat: Option<(String, String)>,
+    /// Hộp đang bày con nhận con `position: absolute`: dòng của chúng gom vào đây để hộp vẽ thành lớp phủ.
+    floats: Option<Vec<String>>,
     depth: usize,
 }
 
@@ -2130,6 +2136,37 @@ fn speaks(n: &Node) -> bool {
         Node::Foreach(f) => f.children.iter().any(speaks),
         _ => true,
     }
+}
+
+/// Ô mà `<label>` điều khiển theo HTML: ô nhập đầu tiên nằm trong nó. `true` khi ô nằm trong `@if`/`@foreach`.
+fn labelled_field(nodes: &[Node]) -> Option<(&Element, bool)> {
+    nodes.iter().find_map(|n| match n {
+        Node::Element(e) if matches!(e.tag.as_str(), "input" | "select" | "textarea" | "button") => Some((e, false)),
+        Node::Element(e) => labelled_field(&e.children),
+        Node::If(b) => b.branches.iter().find_map(|(_, body)| labelled_field(body)).map(|(f, _)| (f, true)),
+        Node::Foreach(f) => labelled_field(&f.children).map(|(f, _)| (f, true)),
+        _ => None,
+    })
+}
+
+/// Chữ của nhãn, làm tên cho ô tích bên trong.
+/// ponytail: bỏ chữ nằm trong `@if`/`@foreach` (vẫn đọc được ở phần tử của nó); cần thì ghép thành biểu thức điều kiện.
+fn label_words(nodes: &[Node], out: &mut Vec<Node>) {
+    for n in nodes {
+        match n {
+            Node::Text(_) | Node::Echo { .. } => out.push(n.clone()),
+            Node::Element(e) if !matches!(e.tag.as_str(), "svg" | "input" | "select" | "textarea" | "button") => {
+                out.push(Node::Text(" ".into()));
+                label_words(&e.children, out);
+                out.push(Node::Text(" ".into()));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_toggle(kind: &str, e: &Element) -> bool {
+    e.tag == "input" && matches!(kind, "\"checkbox\"" | "\"radio\"")
 }
 
 fn stack_head(l: &Look) -> String {
@@ -2267,6 +2304,8 @@ impl Emit<'_> {
     /// Như `groups` nhưng giữ `order` của từng nhóm; con `display: contents` được trải vào đây (vẫn có cha trong ngăn style).
     fn groups_ordered(&mut self, nodes: &[Node], ind: usize) -> R<Vec<(i64, Vec<String>)>> {
         let repeat = self.pending_repeat.take();
+        // chỉ con trực tiếp: cháu không thấy lớp phủ này
+        let mut floats = self.floats.take();
         let total = nodes.iter().filter(|n| matches!(n, Node::Element(_))).count();
         let (mut idx, mut prev, mut prev_mb) = (0usize, None::<Rc<ElemInfo>>, None::<f64>);
         let mut out = Vec::new();
@@ -2281,7 +2320,9 @@ impl Emit<'_> {
                 if st.is_contents(&n) {
                     self.last_info = Some(n.info.clone());
                     self.stack.push(StyleNode { info: n.info.clone(), comp: n.comp.clone() });
+                    self.floats = floats.take();
                     let inner = self.groups_ordered(&e.children, ind);
+                    floats = self.floats.take();
                     self.stack.pop();
                     out.extend(inner?);
                     prev = self.last_info.take();
@@ -2299,6 +2340,20 @@ impl Emit<'_> {
                     order = st.order(&n);
                 }
             }
+            if let Some(over) = floats.as_mut() {
+                let sib = Sib { idx, total, prev: prev.clone(), prev_mb, repeat: repeat.clone() };
+                if self.is_absolute(node, &sib)? {
+                    let parent = std::mem::replace(&mut self.parent, Parent { flow: Flow::Col, stretch: false, overlay: true });
+                    let lines = self.node(node, ind);
+                    self.parent = parent;
+                    over.extend(self.hoist(lines?, ind));
+                    if is_el {
+                        prev = self.last_info.take();
+                        idx += 1;
+                    }
+                    continue;
+                }
+            }
             let lines = self.node(node, ind)?;
             let lines = if matches!(node, Node::Element(_) | Node::If(_) | Node::Foreach(_)) { self.hoist(lines, ind) } else { lines };
             if is_el {
@@ -2310,7 +2365,41 @@ impl Emit<'_> {
                 out.push((order, lines));
             }
         }
+        self.floats = floats;
         Ok(out)
+    }
+
+    /// Nút neo được vào hộp cha: phần tử `position: absolute`, hoặc khối `#if` mà nhánh nào cũng chỉ có phần tử như thế.
+    fn is_absolute(&mut self, node: &Node, sib: &Sib) -> R<bool> {
+        let Some(st) = self.sty else { return Ok(false) };
+        Ok(match node {
+            Node::Element(e) => {
+                let saved = std::mem::replace(&mut self.sib, sib.clone());
+                let info = self.elem_info(e);
+                let n = st.node(&self.stack, info?);
+                self.sib = saved;
+                st.absolute(&n).is_some()
+            }
+            Node::If(b) => {
+                let mut any = false;
+                for c in b.branches.iter().flat_map(|(_, body)| body).filter(|c| !matches!(c, Node::Text(t) if t.trim().is_empty())) {
+                    if !self.is_absolute(c, sib)? {
+                        return Ok(false);
+                    }
+                    any = true;
+                }
+                any
+            }
+            _ => false,
+        })
+    }
+
+    /// Như `children_of`, thêm dòng của các con `position: absolute` khi hộp có `position` (hộp cuộn thì chúng cuộn theo, nên ở lại trong luồng).
+    fn children_and_floats(&mut self, e: &Element, node: Option<&StyleNode>, look: &Look, ind: usize) -> R<(Vec<String>, Vec<String>)> {
+        let holds = !look.scroll_x && !look.scroll_y && matches!((self.sty, node), (Some(st), Some(n)) if st.positioned(n));
+        self.floats = holds.then(Vec::new);
+        let inner = self.children_of(e, node, Some(look), ind)?;
+        Ok((inner, self.floats.take().unwrap_or_default()))
     }
 
     /// Cây con từ `HOIST_LINES` dòng: thành `__partN(biến bao quanh)`; chỉ tham số nào thật sự được nhắc tới mới truyền.
@@ -3070,35 +3159,73 @@ impl Emit<'_> {
         v
     }
 
+    /// Lệnh của `@input`/`@change`; `event` là mã dựng sự kiện từ giá trị mới `__v`.
+    fn change(&self, e: &Element, event: &str) -> R<String> {
+        *self.cx.event_code.borrow_mut() = Some(event.to_string());
+        let a = self.handler(e, "input");
+        let b = self.handler(e, "change");
+        *self.cx.event_code.borrow_mut() = None;
+        Ok([a?, b?].into_iter().flatten().collect::<Vec<_>>().join("; "))
+    }
+
+    /// Ô tích: (trạng thái, lệnh khi đổi với `__v` là trạng thái mới).
+    fn toggle_state(&self, e: &Element) -> R<(String, String)> {
+        if let Some(b) = &e.bind {
+            let b = ident(b);
+            return Ok((b.clone(), format!("{b} = __v")));
+        }
+        let checked = match e.props.iter().find(|x| x.name == "checked") {
+            Some(prop) => {
+                let (c, t) = self.cx.tx(&prop.expr)?;
+                truthy(&c, t)?
+            }
+            None => match e.attrs.iter().find(|a| a.name == "checked").map(|a| &a.value) {
+                Some(super::AttrValue::Binding(t)) => match t.parts.as_slice() {
+                    [TemplatePart::Expr(x)] => {
+                        let (c, t) = self.cx.tx(x)?;
+                        truthy(&c, t)?
+                    }
+                    _ => return unsupported("checked=\"…\" chỉ nhận một biểu thức {{ }}"),
+                },
+                Some(super::AttrValue::True) => "true".into(),
+                _ => "false".into(),
+            },
+        };
+        Ok((checked, self.change(e, "JSBridge.event(checked: __v)")?))
+    }
+
+    /// Ô tích/radio mà `<label>` này bọc; chưa nối được thì báo.
+    fn label_toggle<'a>(&self, label: &'a Element) -> R<Option<&'a Element>> {
+        let Some((field, nested)) = (label.tag == "label").then(|| labelled_field(&label.children)).flatten() else { return Ok(None) };
+        if !is_toggle(&self.attr(field, "type")?.unwrap_or_default(), field) {
+            return Ok(None);
+        }
+        if nested || label.events.iter().any(|x| x.name == "click") {
+            self.cx.notes.borrow_mut().push("<label> có @click, hoặc bọc ô tích nằm trong @if/@foreach: chạm vào chữ của nhãn không đổi ô tích trên native".into());
+            return Ok(None);
+        }
+        Ok(Some(field))
+    }
+
+    /// Tên ô tích đọc từ chữ của nhãn.
+    fn label_text(&self, label: &Element) -> R<Option<String>> {
+        let mut words = Vec::new();
+        label_words(&label.children, &mut words);
+        let blank = |n: &Node| matches!(n, Node::Text(t) if t.trim().is_empty());
+        words.truncate(words.iter().rposition(|n| !blank(n)).map_or(0, |i| i + 1));
+        words.drain(..words.iter().take_while(|n| blank(n)).count());
+        let name = self.text_of(&words)?.filter(|t| t != "\"\"");
+        if name.is_none() {
+            self.cx.notes.borrow_mut().push("<label> của ô tích không có chữ nào ngoài @if/@foreach: đặt aria-label cho ô để trình đọc màn hình đọc được".into());
+        }
+        Ok(name)
+    }
+
     /// Ô nhập "điều khiển" (không `@bind`): giá trị từ `value="{{ … }}"`/`@checked(…)`, thay đổi chạy `@input(…)`/`@change(…)` với `event.target.value`.
     fn controlled_field(&self, e: &Element, p: &str, project_css: bool) -> R<Vec<String>> {
-        let change = |me: &Self, v: &str| -> R<String> {
-            *me.cx.event_code.borrow_mut() = Some(v.to_string());
-            let a = me.handler(e, "input");
-            let b = me.handler(e, "change");
-            *me.cx.event_code.borrow_mut() = None;
-            Ok([a?, b?].into_iter().flatten().collect::<Vec<_>>().join("; "))
-        };
         let kind = self.attr(e, "type")?.unwrap_or_else(|| "\"text\"".into());
-        if e.tag == "input" && matches!(kind.as_str(), "\"checkbox\"" | "\"radio\"") {
-            let checked = match e.props.iter().find(|x| x.name == "checked") {
-                Some(prop) => {
-                    let (c, t) = self.cx.tx(&prop.expr)?;
-                    truthy(&c, t)?
-                }
-                None => match e.attrs.iter().find(|a| a.name == "checked").map(|a| &a.value) {
-                    Some(super::AttrValue::Binding(t)) => match t.parts.as_slice() {
-                        [TemplatePart::Expr(x)] => {
-                            let (c, t) = self.cx.tx(x)?;
-                            truthy(&c, t)?
-                        }
-                        _ => return unsupported("checked=\"…\" chỉ nhận một biểu thức {{ }}"),
-                    },
-                    Some(super::AttrValue::True) => "true".into(),
-                    _ => "false".into(),
-                },
-            };
-            let set = change(self, "JSBridge.event(checked: __v)")?;
+        if is_toggle(&kind, e) {
+            let (checked, set) = self.toggle_state(e)?;
             if set.is_empty() && !e.props.iter().any(|x| x.name == "checked") {
                 self.cx.notes.borrow_mut().push("checkbox/radio không có @bind hay sự kiện change: bấm trên native không đổi trạng thái, dùng @bind".into());
             }
@@ -3112,7 +3239,7 @@ impl Emit<'_> {
             return Ok(v);
         }
         let value = self.field_value(e)?;
-        let set = change(self, "JSBridge.event(value: __v)")?;
+        let set = self.change(e, "JSBridge.event(value: __v)")?;
         // view không giữ chữ người dùng gõ (không có `value`, hoặc không nghe `@input`/`@change`) thì ô tự giữ, như trình duyệt
         let own = value.is_none() || set.is_empty();
         let value = value.unwrap_or_else(|| "\"\"".into());
@@ -3379,7 +3506,7 @@ impl Emit<'_> {
     /// Trả các nhóm dòng (đã gồm `Spacer` của `justify-content`).
     fn children_of(&mut self, e: &Element, node: Option<&StyleNode>, look: Option<&Look>, ind: usize) -> R<Vec<String>> {
         let (Some(n), Some(l)) = (node, look) else { return self.nodes(&e.children, ind) };
-        let parent = Parent { flow: l.flow, stretch: l.flow != Flow::Row && l.cross == Align::Stretch };
+        let parent = Parent { flow: l.flow, stretch: l.flow != Flow::Row && l.cross == Align::Stretch, overlay: false };
         let before = self.pseudo_lines(n, "before", parent, ind);
         let after = self.pseudo_lines(n, "after", parent, ind);
         let saved = (std::mem::replace(&mut self.parent, parent), self.stack.len());
@@ -3522,7 +3649,8 @@ impl Emit<'_> {
         }
         // phần tử `display: none` vẫn phải được dịch (điều kiện có thể động), nhưng không ảnh hưởng gộp margin
         let mut mods: Vec<String> = Vec::new();
-        if let Some(label) = self.attr(e, "aria-label")? {
+        let named = if e.tag == "input" { self.label_name.take() } else { None };
+        if let Some(label) = self.attr(e, "aria-label")?.or(named) {
             mods.push(format!(".accessibilityLabel(Text({label}))"));
         }
         match e.disabled() {
@@ -3555,6 +3683,7 @@ impl Emit<'_> {
             v
         };
         let tag = e.tag.as_str();
+        let mut floats: Vec<String> = Vec::new();
         let mut lines = match tag {
             "button" | "a" => {
                 let action = match self.handler(e, "click")? {
@@ -3571,7 +3700,7 @@ impl Emit<'_> {
                         let inner = match text {
                             Some(t) if node.as_ref().is_none_or(|n| sty.is_some_and(|st| st.pseudo(&self.stack, n, "before").is_none() && st.pseudo(&self.stack, n, "after").is_none())) => vec![format!("{p}    Text({})", literal_text(&t))],
                             Some(t) => {
-                                let parent = Parent { flow: l.flow, stretch: false };
+                                let parent = Parent { flow: l.flow, stretch: false, overlay: false };
                                 let n = node.as_ref().unwrap();
                                 let mut g = Vec::new();
                                 let b = self.pseudo_lines(n, "before", parent, ind + 2);
@@ -3778,7 +3907,8 @@ impl Emit<'_> {
                         match text.filter(|_| node.as_ref().is_none_or(|n| sty.is_some_and(|st| st.pseudo(&self.stack, n, "before").is_none() && st.pseudo(&self.stack, n, "after").is_none()))) {
                             Some(t) => vec![format!("{p}Text({})", literal_text(&t))],
                             None => {
-                                let inner = self.children_of(e, node.as_ref(), look.as_ref(), ind + 1)?;
+                                let inner;
+                                (inner, floats) = self.children_and_floats(e, node.as_ref(), l, ind + 1)?;
                                 let head = table_head(tag).filter(|_| table_flow(tag, l)).map_or_else(|| stack_head(l), str::to_string);
                                 let mut v = vec![format!("{p}{head} {{")];
                                 v.extend(inner);
@@ -3818,6 +3948,20 @@ impl Emit<'_> {
                     mods.push(".contentShape(Rectangle())".into());
                     mods.push(format!(".onTapGesture {{ {action} }}"));
                     mods.push(".accessibilityAddTraits(.isButton)".into());
+                }
+                // như trình duyệt: chạm vào chữ của nhãn là chạm vào ô tích nó bọc (liên kết và nút bên trong vẫn nhận chạm của mình)
+                if let Some(field) = self.label_toggle(e)? {
+                    let (checked, set) = self.toggle_state(field)?;
+                    let flip = if set.contains("__v") { format!("let __v = !({checked}); {set}") } else { set.clone() };
+                    let flip = match field.disabled() {
+                        Some(Some(x)) => format!("if !saolaTruthy({}) {{ {flip} }}", self.cx.expr(x)?),
+                        _ => flip,
+                    };
+                    if !set.is_empty() && field.disabled() != Some(None) {
+                        mods.push(".contentShape(Rectangle())".into());
+                        mods.push(format!(".onTapGesture {{ {flip} }}"));
+                    }
+                    self.label_name = self.label_text(e)?;
                 }
                 if look.is_none() {
                     match tag {
@@ -3865,8 +4009,13 @@ impl Emit<'_> {
                         }
                     }
                     None => {
-                        let head = if matches!(tag, "label" | "legend") { "VStack(alignment: .leading, spacing: 4)" } else { "HStack(spacing: 4)" };
-                        let inner = self.nodes(&e.children, ind + 1)?;
+                        // CSS đặt flex/grid thì theo CSS; không thì nhãn xếp cột, thẻ chữ khác xếp hàng
+                        let head = match &look {
+                            Some(l) if l.flow != Flow::Block => stack_head(l),
+                            _ if matches!(tag, "label" | "legend") => "VStack(alignment: .leading, spacing: 4)".into(),
+                            _ => "HStack(spacing: 4)".into(),
+                        };
+                        let inner = self.children_of(e, node.as_ref(), look.as_ref(), ind + 1)?;
                         let mut v = vec![format!("{p}{head} {{")];
                         v.extend(inner);
                         v.push(format!("{p}}}"));
@@ -3919,6 +4068,17 @@ impl Emit<'_> {
         }
         // thứ tự: kiểu chữ → hộp → margin → modifier hành vi
         let mut all = style_mods(&look, true, true, true);
+        if let Some(l) = look.as_ref().filter(|_| !floats.is_empty()) {
+            // con `position: absolute`: phủ lên nền và viền của hộp, nằm trong phần cắt và độ mờ; kiểu chữ của hộp vẫn truyền xuống
+            let mut over = vec![".overlay {".to_string(), "    ZStack {".into()];
+            over.extend(floats.iter().map(|x| format!("        {}", x.strip_prefix(&pad(ind + 1)).unwrap_or(x))));
+            over.push("    }".into());
+            over.extend(l.text.iter().map(|m| format!("        {m}")));
+            over.push("}".into());
+            let at = l.boxed.iter().position(|m| [".clip", ".compositingGroup", ".shadow", ".opacity"].iter().any(|k| m.starts_with(k))).unwrap_or(l.boxed.len());
+            let at = l.text.len() + at;
+            all.splice(at..at, over);
+        }
         if let Some(i) = mods.iter().position(|m| m == ".saolaScrollX()") {
             all.insert(0, mods.remove(i));
         }
@@ -4590,6 +4750,72 @@ mod tests {
         assert!(out.contains("HStack(alignment: .center, spacing: 8)") || out.contains("HStack(alignment: .center, spacing: 8.0)"), "{out}");
         assert!(out.contains(".padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))"), "{out}");
         assert!(out.contains(".background(Color.sao(255, 255, 255), in: RoundedRectangle(cornerRadius: 10))"), "{out}");
+    }
+
+    #[test]
+    fn css_absolute_is_laid_over_its_positioned_parent() {
+        let page = "@state open: boolean = true\n<template>\n<section class=\"m\"><button #if=\"open\" class=\"x\">X</button><h2>a</h2><p>b</p></section>\n</template>";
+        let css = ".m { position: relative; padding: 8px; font-size: 20px; background: #fff; overflow: hidden; border-radius: 9px } .x { position: absolute; top: 16px; right: 12px }";
+        let o = styled(page, css);
+        let at = |w: &str| o.code.find(w).unwrap_or_else(|| panic!("thiếu `{w}`:\n{}", o.code));
+        // ra khỏi luồng: nội dung, đệm, nền của hộp rồi mới tới lớp phủ, và lớp phủ vẫn bị `overflow: hidden` cắt
+        assert!(at("Text(\"b\")") < at(".padding(EdgeInsets(top: 8") && at(".background(") < at(".overlay {") && at(".overlay {") < at("Text(\"X\")") && at("Text(\"X\")") < at(".clipShape("), "{}", o.code);
+        assert!(at("if saolaTruthy(open)") > at(".overlay {") || at("if open") > at(".overlay {"), "{}", o.code);
+        assert!(o.code.contains(".padding(EdgeInsets(top: 16, leading: 0, bottom: 0, trailing: 12)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)"), "{}", o.code);
+        // kiểu chữ của hộp vẫn truyền xuống phần tử nằm trong lớp phủ
+        assert_eq!(o.code.matches("size: 20").count(), 2, "{}", o.code);
+        assert!(!o.warnings.iter().any(|w| w.contains("position")), "{:?}", o.warnings);
+        // có cả hai mép đối nhau thì giãn, và nền phải giãn theo
+        let o = styled(page, ".m { position: relative } .x { position: absolute; inset: 4px; background: #000 }").code;
+        assert!(o.find("maxHeight: .infinity").expect(&o) < o.find(".background(").expect(&o) && o.contains("bottom: 4, trailing: 4)"), "{o}");
+    }
+
+    #[test]
+    fn css_absolute_that_cannot_be_anchored_stays_in_flow_and_warns() {
+        let page = "<template>\n<section class=\"m\"><button class=\"x\">X</button><p>b</p></section>\n</template>";
+        for css in [".x { position: absolute; top: 16px }", ".m { position: relative } .x { position: absolute; top: 50% }", ".m { position: relative } .x { position: absolute }"] {
+            let o = styled(page, css);
+            assert!(!o.code.contains(".overlay {") && o.warnings.iter().any(|w| w.contains("position:absolute")), "{css}: {:?}\n{}", o.warnings, o.code);
+        }
+        // `relative` chỉ làm mốc thì im lặng, có dời chỗ thì báo
+        let warns = |css: &str| styled(page, css).warnings.iter().any(|w| w.contains("`position`"));
+        assert!(!warns(".x { position: relative }") && warns(".x { position: relative; top: 3px }"));
+    }
+
+    #[test]
+    fn label_around_a_field_follows_its_css() {
+        let page = "@state ok: boolean = false\n<template>\n<label class=\"c\"><input type=\"checkbox\" @bind(ok)><span>đồng ý</span></label>\n</template>";
+        let o = styled(page, "label { display: flex; flex-direction: column } .c { flex-direction: row !important; align-items: flex-start; gap: 10px } .c input { margin-top: 2px }").code;
+        assert!(o.contains("HStack(alignment: .top, spacing: 10) {"), "{o}");
+        // selector theo cha khớp cả bên trong nhãn
+        assert!(o.contains(".padding(EdgeInsets(top: 2, leading: 0, bottom: 0, trailing: 0))"), "{o}");
+        // CSS không đặt cách xếp: giữ cột nhãn trên ô dưới
+        assert!(styled(page, ".c { color: red }").code.contains("VStack(alignment: .leading, spacing: 4) {"));
+    }
+
+    #[test]
+    fn label_text_toggles_and_names_its_checkbox() {
+        let page = |label: &str| format!("@state ok: boolean = false\n@props {{ rows: any = null }}\n<template>\n<form>{label}</form>\n</template>");
+        let o = styled(&page("<label><input type=\"checkbox\" @bind(ok)><span><b>Tôi</b> đồng ý {{ rows.ten }}</span></label>"), "label { display: flex }").code;
+        assert!(o.contains(".onTapGesture { let __v = !(ok); ok = __v }"), "{o}");
+        // tên ô là chữ của nhãn, đứng trên chính ô tích chứ không trên cả hàng
+        let toggle = &o[o.find("Toggle(").expect(&o)..o.find("Text(").expect(&o)];
+        assert!(o.contains(".accessibilityLabel(Text(\"Tôi đồng ý \\(saolaText(rows[\"ten\"]))\"))") || o.contains(".accessibilityLabel(Text(\"Tôi đồng ý \\(saolaText(rows.ten))\"))"), "{o}");
+        assert!(toggle.contains("SaolaCheckboxStyle"), "{toggle}");
+        // ô bị khoá thì chạm vào chữ cũng không đổi; `aria-label` của ô thắng chữ của nhãn
+        let o = styled(&page("<label><input type=\"checkbox\" aria-label=\"Tất cả\" checked=\"{{ rows.on }}\" disabled=\"{{ rows.khoa }}\" @change(setOk(!ok))>Chọn</label>"), "label { display: flex }").code;
+        assert!(o.contains(".onTapGesture { if !saolaTruthy(") && o.contains("Text(\"Tất cả\")") && !o.contains(".accessibilityLabel(Text(\"Chọn\"))"), "{o}");
+        // nhãn của ô chữ và nhãn không bọc ô: như cũ
+        let o = styled(&page("<label>Tên <input name=\"a\"></label><label>Chỉ chữ</label>"), "label { display: flex }").code;
+        assert!(!o.contains("onTapGesture"), "{o}");
+        // chữ ở hai thẻ cạnh nhau không đọc dính vào nhau
+        let o = styled(&page("<label><input type=\"checkbox\" @bind(ok)><span><b>Tệp</b><small>Đã đọc</small></span> </label>"), "label { display: flex }").code;
+        assert!(o.contains(".accessibilityLabel(Text(\"Tệp Đã đọc\"))"), "{o}");
+        let o = styled(&page("<label><input type=\"checkbox\" @bind(ok)><span>{{ rows.ten }}</span></label>"), "label { display: flex }").code;
+        assert!(o.contains(".accessibilityLabel(Text(\"\\(saolaText("), "{o}");
+        // chưa nối được thì phải báo
+        let out = styled(&page("<label>Chọn @if(ok)<input type=\"checkbox\" @bind(ok)>@endif</label>"), "label { display: flex }");
+        assert!(!out.code.contains("onTapGesture") && out.warnings.iter().any(|n| n.contains("<label>")), "{:?}", out.warnings);
     }
 
     #[test]

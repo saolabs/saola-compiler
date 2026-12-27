@@ -16,6 +16,7 @@ impl Drop for KtGuard {
 
 const IMPORTS: &str = "import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -344,21 +345,23 @@ fn compile_compose_inner(parts: &SourceParts, name: &str, source: &str, package:
         let mut em = Emit {
             cx: &mut cx,
             form_submit: None,
+            label_name: None,
             in_form: false,
             sty: styler.as_ref(),
             stack: Vec::new(),
-            parent: Parent { flow: Flow::Block, stretch: true },
+            parent: Parent { flow: Flow::Block, stretch: true, overlay: false },
             sib: Sib::default(),
             last_info: None,
             last_mb: 0.0,
             pending_repeat: None,
+            floats: None,
             depth: 0,
         };
         let mut root_mods: Vec<String> = Vec::new();
         let mut root_kv: Vec<String> = Vec::new();
         if let Some(st) = em.sty {
             em.stack = st.roots();
-            let root = Parent { flow: Flow::Block, stretch: true };
+            let root = Parent { flow: Flow::Block, stretch: true, overlay: false };
             let html = st.look(&em.stack[0], root, None, "html");
             let body = st.look(&em.stack[1], root, None, "body");
             root_kv.extend(html.text.iter().cloned());
@@ -704,10 +707,23 @@ impl Emit<'_> {
 
     /// Ngăn xếp (Column/Row) chứa con của `e`, kèm môi trường chữ của nó.
     fn stack_kt(&mut self, e: &Element, node: Option<&StyleNode>, look: &Look, mods: &[String], ind: usize) -> R<Vec<String>> {
-        let inner = self.children_of(e, node, Some(look), ind + 1)?;
-        let mut v = vec![format!("{}{} {{", pad(ind), stack_head_kt(look, &chain(mods)))];
+        // nhãn nút đi qua đây không kèm hộp (`clone_layout`): không có mép để neo
+        let boxed = !mods.is_empty() || look.styled;
+        let (inner, floats) = if boxed { self.children_and_floats(e, node, look, ind + 1)? } else { (self.children_of(e, node, Some(look), ind + 1)?, vec![]) };
+        // con `position: absolute` phủ lên hộp: đệm của hộp thuộc về cột nội dung, vì mép neo tính từ mép hộp
+        let own = look.boxed.first().filter(|m| !floats.is_empty() && m.starts_with(".padding(") && mods.first() == Some(m)).map_or(0, |_| 1);
+        let column = if floats.is_empty() { mods } else { &mods[..own] };
+        let mut v = vec![format!("{}{} {{", pad(ind), stack_head_kt(look, &chain(column)))];
         v.extend(inner);
         v.push(format!("{}}}", pad(ind)));
+        if !floats.is_empty() {
+            let m = chain(&mods[own..]);
+            let m = if m.is_empty() { String::new() } else { format!("modifier = {m}, ") };
+            v = super::indent(v);
+            v.insert(0, format!("{}Box({m}propagateMinConstraints = true) {{", pad(ind)));
+            v.extend(floats);
+            v.push(format!("{}}}", pad(ind)));
+        }
         Ok(wrap_text_at(&TextKv::parse(&look.text), v, ind))
     }
 
@@ -787,27 +803,16 @@ impl Emit<'_> {
     }
 
     /// Ô nhập không `@bind`: giá trị từ `value="{{ … }}"`/`@checked(…)`, thay đổi chạy `@input`/`@change` với `event.target`.
-    fn controlled_field_kt(&self, e: &Element, p: &str, kv: &TextKv, mods: &[String], disabled: Option<&str>, project_css: bool) -> R<Vec<String>> {
+    fn controlled_field_kt(&self, e: &Element, p: &str, kv: &TextKv, mods: &[String], disabled: Option<&str>, project_css: bool, labelled: bool) -> R<Vec<String>> {
         let kind = self.attr(e, "type")?.unwrap_or_else(|| "\"text\"".into());
-        let toggle = e.tag == "input" && matches!(kind.as_str(), "\"checkbox\"" | "\"radio\"");
+        let toggle = is_toggle(&kind, e);
         let mut entry = None;
         // đầu dòng của ô tự giữ chữ (`SaolaField`): view không khai `value` hoặc không nghe `@input`/`@change`
         let mut own = None;
         let mut args = if toggle {
-            let checked = match e.props.iter().find(|x| x.name == "checked") {
-                Some(prop) => format!("saolaTruthy({})", self.cx.expr(&prop.expr)?),
-                None => match e.attrs.iter().find(|a| a.name == "checked").map(|a| &a.value) {
-                    Some(crate::view::AttrValue::Binding(t)) => match t.parts.as_slice() {
-                        [TemplatePart::Expr(x)] => format!("saolaTruthy({})", self.cx.expr(x)?),
-                        _ => return unsupported("checked=\"…\" chỉ nhận một biểu thức {{ }}"),
-                    },
-                    Some(crate::view::AttrValue::True) => "true".into(),
-                    _ => "false".into(),
-                },
-            };
-            let set = self.change_kt(e, "JSBridge.event(checked = __v)")?;
+            let (checked, set) = self.toggle_state_kt(e)?;
             entry = self.form_value(e, "", Some(&checked))?;
-            vec![format!("checked = {checked}"), format!("onCheckedChange = {{ __v -> {set} }}")]
+            vec![format!("checked = {checked}"), if labelled { "onCheckedChange = null".into() } else { format!("onCheckedChange = {{ __v -> {set} }}") }]
         } else {
             let given = self.field_value(e)?;
             let set = self.change_kt(e, "JSBridge.event(value = __v)")?;
@@ -851,6 +856,43 @@ impl Emit<'_> {
             None => format!("{p}{call}({})", args.join(", ")),
         });
         Ok(v)
+    }
+
+    /// Ô tích: (trạng thái, lệnh khi đổi với `__v` là trạng thái mới).
+    fn toggle_state_kt(&self, e: &Element) -> R<(String, String)> {
+        if let Some(b) = &e.bind {
+            let b = ident(b);
+            return Ok((format!("m.{b}"), format!("m.{b} = __v")));
+        }
+        let checked = match e.props.iter().find(|x| x.name == "checked") {
+            Some(prop) => format!("saolaTruthy({})", self.cx.expr(&prop.expr)?),
+            None => match e.attrs.iter().find(|a| a.name == "checked").map(|a| &a.value) {
+                Some(crate::view::AttrValue::Binding(t)) => match t.parts.as_slice() {
+                    [TemplatePart::Expr(x)] => format!("saolaTruthy({})", self.cx.expr(x)?),
+                    _ => return unsupported("checked=\"…\" chỉ nhận một biểu thức {{ }}"),
+                },
+                Some(crate::view::AttrValue::True) => "true".into(),
+                _ => "false".into(),
+            },
+        };
+        Ok((checked, self.change_kt(e, "JSBridge.event(checked = __v)")?))
+    }
+
+    /// `<label>` bọc ô tích: cả nhãn là một ô tích, như trình duyệt; trình đọc màn hình đọc chữ của nhãn cùng trạng thái.
+    fn label_toggle_kt(&self, label: &Element) -> R<Option<String>> {
+        let Some(field) = self.label_toggle(label)? else { return Ok(None) };
+        let (checked, set) = self.toggle_state_kt(field)?;
+        let enabled = self.disabled_kt(field)?.map_or("true".into(), |d| format!("!{d}"));
+        let role = if self.attr(field, "type")?.as_deref() == Some("\"radio\"") { "RadioButton" } else { "Checkbox" };
+        Ok(Some(format!(".toggleable(value = {checked}, enabled = {enabled}, role = Role.{role}, onValueChange = {{ __v -> {set} }})")))
+    }
+
+    fn disabled_kt(&self, e: &Element) -> R<Option<String>> {
+        Ok(match e.disabled() {
+            Some(Some(x)) => Some(format!("saolaTruthy({})", self.cx.expr(x)?)),
+            Some(None) => Some("true".into()),
+            None => None,
+        })
     }
 
     /// Phím Enter: `<textarea>` xuống dòng, ô một dòng thì gửi form chứa nó.
@@ -901,13 +943,14 @@ impl Emit<'_> {
             _ => false,
         };
         let mut behaviour: Vec<String> = Vec::new();
-        let mut disabled: Option<String> = None;
+        let disabled = self.disabled_kt(e)?;
+        let labelled = e.tag == "input" && self.label_name.take().is_some();
         if let Some(label) = self.attr(e, "aria-label")? {
             behaviour.push(format!(".semantics {{ contentDescription = {label} }}"));
         }
         for prop in &e.props {
             match prop.name.as_str() {
-                "disabled" => disabled = Some(format!("saolaTruthy({})", self.cx.expr(&prop.expr)?)),
+                "disabled" => {}
                 // ô nhập điều khiển đọc `@checked` ở nhánh riêng; `<select>` chọn theo `value` nên `@selected` thừa
                 "checked" if e.tag == "input" => {}
                 "selected" if e.tag == "option" => {}
@@ -939,7 +982,7 @@ impl Emit<'_> {
                     (Some(l), text) => {
                         if let (Some(t), true) = (text.as_ref(), has_pseudo) {
                             // chữ + pseudo: dựng nhóm tay để pseudo đứng trước/sau chữ
-                            let parent = Parent { flow: l.flow, stretch: false };
+                            let parent = Parent { flow: l.flow, stretch: false, overlay: false };
                             let n = node.as_ref().unwrap();
                             let mut g = self.pseudo_lines_kt(n, "before", parent, ind + 2);
                             g.push(text_call(t, &TextKv::default(), &[], &p_in(ind + 2)));
@@ -995,7 +1038,7 @@ impl Emit<'_> {
             "input" | "textarea" if e.bind.is_none() => {
                 let mut all = style_mods.clone();
                 all.extend(behaviour.iter().cloned());
-                self.controlled_field_kt(e, &p, &own_kv, &all, disabled.as_deref(), project_css)?
+                self.controlled_field_kt(e, &p, &own_kv, &all, disabled.as_deref(), project_css, labelled)?
             }
             "input" | "textarea" => {
                 let Some(bound) = &e.bind else { return unsupported("<input> không có @bind") };
@@ -1013,7 +1056,7 @@ impl Emit<'_> {
                         return unsupported(format!("@bind({bound}) với checkbox cần @state kiểu boolean"));
                     }
                     entry = self.form_value(e, "", Some(&format!("m.{b}")))?;
-                    args = vec![format!("checked = m.{b}"), format!("onCheckedChange = {{ m.{b} = it }}")];
+                    args = vec![format!("checked = m.{b}"), if labelled { "onCheckedChange = null".into() } else { format!("onCheckedChange = {{ m.{b} = it }}") }];
                     toggle_kt(&kind, project_css)
                 } else {
                     if self.cx.state_ty(bound) != Some(Ty::Str) {
@@ -1153,6 +1196,11 @@ impl Emit<'_> {
                 let Some(text) = self.text_of(&e.children)? else {
                     let spans = if Self::inline_only(&e.children) { self.rich_kt(node.as_ref(), &e.children, ind + 2)? } else { None };
                     let mut mods = style_mods.clone();
+                    if let Some(toggle) = self.label_toggle_kt(e)? {
+                        // giữa hộp và margin, như `.clickable` của nút
+                        mods.insert(look.as_ref().map_or(0, |l| l.boxed.len()), toggle);
+                        self.label_name = Some(String::new());
+                    }
                     mods.extend(behaviour.iter().cloned());
                     if let Some(spans) = spans {
                         return Ok(placed(rich_text_call(spans, &own_kv, &mods, ind), &look, ind));
@@ -1161,7 +1209,9 @@ impl Emit<'_> {
                     let v = match &look {
                         Some(l) => self.stack_kt(e, node.as_ref(), l, &mods, ind)?,
                         None => {
-                            let head = if matches!(tag, "label" | "legend") { "Column(verticalArrangement = Arrangement.spacedBy(4.dp))" } else { "Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically)" };
+                            let m = chain(&mods);
+                            let modifier = if m.is_empty() { String::new() } else { format!("modifier = {m}, ") };
+                            let head = if matches!(tag, "label" | "legend") { format!("Column({modifier}verticalArrangement = Arrangement.spacedBy(4.dp))") } else { format!("Row({modifier}horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically)") };
                             let mut v = vec![format!("{p}{head} {{")];
                             v.extend(self.nodes(&e.children, ind + 1)?);
                             v.push(format!("{p}}}"));
@@ -1268,7 +1318,7 @@ impl Emit<'_> {
     }
 }
 
-/// Lớp ngoài cùng của một phần tử: `position: fixed` rồi tới điều kiện ẩn.
+/// Lớp ngoài cùng của một phần tử: `position: fixed`/`absolute` rồi tới điều kiện ẩn.
 fn placed(lines: Vec<String>, look: &Option<Look>, ind: usize) -> Vec<String> {
     let Some(l) = look else { return lines };
     let lines = match &l.fixed {
@@ -1398,6 +1448,20 @@ mod tests {
     }
 
     #[test]
+    fn position_absolute_is_laid_over_its_positioned_parent() {
+        let page = "@state open: boolean = true\n<template>\n<section class=\"m\"><button #if=\"open\" class=\"x\">X</button><h2>a</h2><p>b</p></section>\n</template>";
+        let css = ".m { position: relative; padding: 9px; background: #fff } .x { position: absolute; top: 16px; right: 12px }";
+        let o = kotlin(page, &[css]).unwrap();
+        let at = |w: &str| o.code.find(w).unwrap_or_else(|| panic!("thiếu `{w}`:\n{}", o.code));
+        // đệm thuộc cột nội dung, không thuộc hộp: mép neo tính từ mép hộp như CSS
+        assert!(at("propagateMinConstraints = true) {") < at("Column(modifier = Modifier.padding(top = 9.0.dp") && at("\"b\"") < at("matchParentSize()"), "{}", o.code);
+        assert!(o.code.contains("Box(modifier = Modifier.matchParentSize().padding(top = 16.0.dp, start = 0.0.dp, bottom = 0.0.dp, end = 12.0.dp), contentAlignment = Alignment.TopEnd) {"), "{}", o.code);
+        assert!(!o.warnings.iter().any(|w| w.contains("position")), "{:?}", o.warnings);
+        let o = kotlin(page, &[".x { position: absolute; top: 16px }"]).unwrap();
+        assert!(!o.code.contains("matchParentSize") && o.warnings.iter().any(|w| w.contains("position:absolute")), "{:?}", o.warnings);
+    }
+
+    #[test]
     fn position_fixed_wraps_the_element_outside_its_modifiers() {
         let page = "@props { inline: boolean = false }\n<template>\n<div class=\"d\"><p>a</p></div>\n<div class=\"{{ inline ? 'pane' : 'backdrop' }}\"><p>b</p></div>\n</template>";
         let css = ".d { position: fixed; bottom: 10px; left: 12px; right: 12px } .pane { padding: 4px } .backdrop { position: fixed; inset: 0; display: flex; justify-content: center }";
@@ -1422,6 +1486,37 @@ mod tests {
         let src = "@state on: boolean = false\n<template>\n<label><input type=\"checkbox\" @bind(on)><span>a</span></label>\n</template>";
         assert!(kotlin(src, &["input { width: 18px }"]).unwrap().code.contains("SaolaCheckbox(checked = m.on"));
         assert!(kotlin(src, &[]).unwrap().code.contains("Switch(checked = m.on"));
+    }
+
+    #[test]
+    fn label_text_toggles_its_checkbox() {
+        let page = |label: &str| format!("@state ok: boolean = false\n@props {{ rows: any = null }}\n<template>\n<div>{label}</div>\n</template>");
+        let css: &[&str] = &["label { display: flex; margin: 9px }"];
+        let label = "<label><input type=\"checkbox\" @bind(ok)><span>Đồng ý</span></label>";
+        for css in [css, &[]] {
+            // cả nhãn là một ô tích: trình đọc màn hình gộp chữ với trạng thái, ô bên trong chỉ còn để vẽ
+            let k = kotlin(&page(label), css).unwrap().code;
+            assert!(k.contains(".toggleable(value = m.ok, enabled = true, role = Role.Checkbox, onValueChange = { __v -> m.ok = __v })"), "{k}");
+            assert!(k.contains("checked = m.ok, onCheckedChange = null"), "{k}");
+        }
+        // vùng chạm không gồm margin
+        let k = kotlin(&page(label), css).unwrap().code;
+        assert!(k.find(".padding(9").or(k.find(".padding(top = 9")).expect(&k) < k.find(".toggleable(").expect(&k), "{k}");
+        let k = kotlin(&page("<label><input type=\"checkbox\" checked=\"{{ rows.on }}\" disabled=\"{{ rows.khoa }}\" @change(setOk(!ok))>Chọn</label>"), css).unwrap().code;
+        assert!(k.contains(".toggleable(value = saolaTruthy(") && k.contains("enabled = !saolaTruthy("), "{k}");
+        // nhãn của ô chữ: như cũ
+        assert!(!kotlin(&page("<label>Tên <input name=\"a\"></label>"), css).unwrap().code.contains("toggleable"));
+    }
+
+    #[test]
+    fn disabled_attribute_disables_like_the_directive() {
+        let page = |d: &str| format!("@props {{ rows: any = null }}\n<template>\n<button type=\"button\" {d} @click(App.Router.go('web.home'))>a</button>\n</template>");
+        for css in [&["button { color: red }"] as &[&str], &[]] {
+            let same = kotlin(&page("@disabled(rows.khoa)"), css).unwrap().code;
+            assert!(same.contains("enabled = !saolaTruthy("), "{same}");
+            assert_eq!(kotlin(&page("disabled=\"{{ rows.khoa }}\""), css).unwrap().code, same);
+            assert!(kotlin(&page("disabled"), css).unwrap().code.contains("enabled = !true"));
+        }
     }
 
     #[test]
