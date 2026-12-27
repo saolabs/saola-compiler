@@ -344,6 +344,7 @@ fn compile_compose_inner(parts: &SourceParts, name: &str, source: &str, package:
         let mut em = Emit {
             cx: &mut cx,
             form_submit: None,
+            in_form: false,
             sty: styler.as_ref(),
             stack: Vec::new(),
             parent: Parent { flow: Flow::Block, stretch: true },
@@ -789,6 +790,9 @@ impl Emit<'_> {
     fn controlled_field_kt(&self, e: &Element, p: &str, kv: &TextKv, mods: &[String], disabled: Option<&str>, project_css: bool) -> R<Vec<String>> {
         let kind = self.attr(e, "type")?.unwrap_or_else(|| "\"text\"".into());
         let toggle = e.tag == "input" && matches!(kind.as_str(), "\"checkbox\"" | "\"radio\"");
+        let mut entry = None;
+        // đầu dòng của ô tự giữ chữ (`SaolaField`): view không khai `value` hoặc không nghe `@input`/`@change`
+        let mut own = None;
         let mut args = if toggle {
             let checked = match e.props.iter().find(|x| x.name == "checked") {
                 Some(prop) => format!("saolaTruthy({})", self.cx.expr(&prop.expr)?),
@@ -802,12 +806,24 @@ impl Emit<'_> {
                 },
             };
             let set = self.change_kt(e, "JSBridge.event(checked = __v)")?;
+            entry = self.form_value(e, "", Some(&checked))?;
             vec![format!("checked = {checked}"), format!("onCheckedChange = {{ __v -> {set} }}")]
         } else {
-            let value = self.attr(e, "value")?.unwrap_or_else(|| "\"\"".into());
+            let given = self.field_value(e)?;
             let set = self.change_kt(e, "JSBridge.event(value = __v)")?;
             let placeholder = self.attr(e, "placeholder")?.unwrap_or_else(|| "\"\"".into());
-            let mut a = vec![format!("value = {value}"), format!("onValueChange = {{ __v -> {set} }}"), format!("placeholder = {placeholder}")];
+            let keep = given.is_none() || set.is_empty();
+            let value = given.unwrap_or_else(|| "\"\"".into());
+            let mut a = if keep {
+                let name = self.attr(e, "name")?.map(|n| format!(", name = {n}")).unwrap_or_default();
+                let heard = if set.is_empty() { String::new() } else { format!(", onInput = {{ __v -> {set} }}") };
+                own = Some(format!("SaolaField(value = {value}{name}{heard}) {{ __text, __type -> "));
+                vec!["value = __text".into(), "onValueChange = __type".into()]
+            } else {
+                entry = self.form_value(e, &value, None)?;
+                vec![format!("value = {value}"), format!("onValueChange = {{ __v -> {set} }}")]
+            };
+            a.push(format!("placeholder = {placeholder}"));
             if kind == "\"password\"" {
                 a.push("password = true".into());
             } else if matches!(kind.as_str(), "\"email\"" | "\"url\"" | "\"number\"" | "\"tel\"") {
@@ -829,7 +845,12 @@ impl Emit<'_> {
             args.push(format!("modifier = {m}"));
         }
         let call = if toggle { toggle_kt(&kind, project_css) } else { "SaolaTextField" };
-        Ok(vec![format!("{p}{call}({})", args.join(", "))])
+        let mut v = form_value_kt(p, entry);
+        v.push(match own {
+            Some(head) => format!("{p}{head}{call}({}) }}", args.join(", ")),
+            None => format!("{p}{call}({})", args.join(", ")),
+        });
+        Ok(v)
     }
 
     /// Phím Enter: `<textarea>` xuống dòng, ô một dòng thì gửi form chứa nó.
@@ -986,10 +1007,12 @@ impl Emit<'_> {
                 let mut all = style_mods.clone();
                 all.extend(behaviour.iter().cloned());
                 let mut args: Vec<String>;
+                let entry;
                 let call = if kind == "\"checkbox\"" {
                     if self.cx.state_ty(bound) != Some(Ty::Bool) {
                         return unsupported(format!("@bind({bound}) với checkbox cần @state kiểu boolean"));
                     }
+                    entry = self.form_value(e, "", Some(&format!("m.{b}")))?;
                     args = vec![format!("checked = m.{b}"), format!("onCheckedChange = {{ m.{b} = it }}")];
                     toggle_kt(&kind, project_css)
                 } else {
@@ -997,6 +1020,7 @@ impl Emit<'_> {
                         return unsupported(format!("@bind({bound}) cần @state kiểu string"));
                     }
                     let placeholder = self.attr(e, "placeholder")?.unwrap_or_else(|| "\"\"".into());
+                    entry = self.form_value(e, &format!("m.{b}"), None)?;
                     args = vec![format!("value = m.{b}"), format!("onValueChange = {{ m.{b} = it }}"), format!("placeholder = {placeholder}")];
                     if let (Some(st), Some(n)) = (sty, &node) {
                         if let Some(c) = st.pseudo(&self.stack, n, "placeholder").and_then(|pn| st.color_of(&pn)) {
@@ -1023,11 +1047,14 @@ impl Emit<'_> {
                 if !m.is_empty() {
                     args.push(format!("modifier = {m}"));
                 }
-                vec![format!("{p}{call}({})", args.join(", "))]
+                let mut v = form_value_kt(&p, entry);
+                v.push(format!("{p}{call}({})", args.join(", ")));
+                v
             }
             "form" => {
-                let saved = self.form_submit.clone();
-                self.form_submit = self.handler(e, "submit")?;
+                let saved = (self.form_submit.clone(), self.in_form);
+                self.form_submit = self.submit_handler(e)?;
+                self.in_form = self.form_submit.as_ref().is_some_and(|s| s.contains("form = __form"));
                 let r = match (&look, &node) {
                     (Some(l), n) => {
                         let mut mods = style_mods.clone();
@@ -1041,7 +1068,8 @@ impl Emit<'_> {
                         v
                     }),
                 };
-                self.form_submit = saved;
+                let r = r.map(|lines| self.form_scope(lines, ind));
+                (self.form_submit, self.in_form) = saved;
                 r?
             }
             _ if matches!(tag, "main" | "div" | "section" | "header" | "footer" | "nav" | "article" | "aside" | "ul" | "ol" | "fieldset" | "li" | "dl" | "details" | "figure" | "blockquote" | "hgroup" | "table" | "thead" | "tbody" | "tfoot" | "tr")
@@ -1182,7 +1210,11 @@ impl Emit<'_> {
                 let (value, set) = match &e.bind {
                     Some(b) if self.cx.state_ty(b) == Some(Ty::Str) => (format!("m.{}", ident(b)), format!("m.{} = __v", ident(b))),
                     Some(b) => return unsupported(format!("@bind({b}) trên <select> cần @state kiểu string")),
-                    None => (self.attr(e, "value")?.unwrap_or_else(|| "\"\"".into()), self.change_kt(e, "JSBridge.event(value = __v)")?),
+                    None => {
+                        let given = self.attr(e, "value")?;
+                        self.select_notes(e, given.is_some());
+                        (given.unwrap_or_else(|| "\"\"".into()), self.change_kt(e, "JSBridge.event(value = __v)")?)
+                    }
                 };
                 let mut all = style_mods.clone();
                 all.extend(behaviour.iter().cloned());
@@ -1194,7 +1226,8 @@ impl Emit<'_> {
                 if !m.is_empty() {
                     args.push(format!("modifier = {m}"));
                 }
-                let mut v = vec![format!("{p}SaolaSelect({}) {{", args.join(", "))];
+                let mut v = form_value_kt(&p, self.form_value(e, &value, None)?);
+                v.push(format!("{p}SaolaSelect({}) {{", args.join(", ")));
                 v.extend(self.nodes(&e.children, ind + 1)?);
                 v.push(format!("{p}}}"));
                 v
@@ -1248,6 +1281,11 @@ fn placed(lines: Vec<String>, look: &Option<Look>, ind: usize) -> Vec<String> {
         None => lines,
     };
     wrap_hidden(lines, &l.hidden, ind)
+}
+
+/// Dòng khai giá trị mà ô gửi theo form, đứng ngay trước ô.
+pub(super) fn form_value_kt(p: &str, entry: Option<(String, String)>) -> Vec<String> {
+    entry.map(|(name, value)| format!("{p}SaolaFormValue(name = {name}) {{ {value} }}")).into_iter().collect()
 }
 
 /// Ô tích của dự án có CSS giữ cỡ CSS đặt; công tắc Material rộng 52dp sẽ đè lên chữ bên cạnh.
@@ -1406,6 +1444,53 @@ mod tests {
         for (i, multi) in [(0, true), (1, false), (2, true)] {
             assert_eq!(fields[i].contains("multiline = true"), multi, "{}", fields[i]);
             assert_eq!(fields[i].contains("onSubmit = "), !multi, "{}", fields[i]);
+        }
+    }
+
+    /// Cùng một view cho hai nền tảng; so từng dòng quan trọng.
+    fn both(src: &str) -> (SwiftOutput, SwiftOutput) {
+        let ios = compile_swiftui_css(&SourceSplitter::default().split(src).unwrap(), "Demo", "demo.sao", None, &[]).unwrap();
+        (ios, kotlin(src, &[]).unwrap())
+    }
+
+    #[test]
+    fn a_field_without_bind_keeps_what_the_user_types() {
+        let (ios, android) = both("@state q: string = 'a'\n<template>\n<div><input name=\"title\" value=\"{{ q }}\"><textarea>x {{ q }}</textarea><input @input(pick(event.target.value))><input value=\"{{ q }}\" @input(pick(event.target.value))></div>\n</template>\n<script setup lang=\"ts\">\nfunction pick(v: string) { q = v; }\n</script>");
+        // không ai nghe, hoặc view không khai giá trị: ô tự giữ chữ
+        for x in ["SaolaField(name: \"title\", value: ", "SaolaField(value: \"x \\(saolaText(q))\") {", "SaolaField(value: \"\", onInput: { __v in ", "text: __text"] {
+            assert!(ios.code.contains(x), "{x}\n{}", ios.code);
+        }
+        for x in [", name = \"title\") { __text, __type -> SaolaTextField(value = __text, onValueChange = __type", "SaolaField(value = \"x ${saolaText(", "SaolaField(value = \"\", onInput = { __v -> "] {
+            assert!(android.code.contains(x), "{x}\n{}", android.code);
+        }
+        // có cả giá trị lẫn hàm nghe: view điều khiển, như trước
+        assert_eq!(ios.code.matches("SaolaField(").count(), 3, "{}", ios.code);
+        assert_eq!(android.code.matches("SaolaField(").count(), 3, "{}", android.code);
+        assert!(!ios.code.contains("SaolaFormScope") && !android.code.contains("SaolaFormValue"));
+    }
+
+    #[test]
+    fn a_form_that_reads_event_gets_every_named_field() {
+        let form = |submit: &str| format!("@state a: string = ''\n@state on: boolean = false\n<template>\n<form @submit({submit})><input name=\"t\" value=\"1\"><input type=\"hidden\" name=\"id\" value=\"7\"><input name=\"a\" @bind(a)><input type=\"checkbox\" name=\"on\" @bind(on)><input type=\"checkbox\" name=\"k\" value=\"yes\" checked><select name=\"s\"><option value=\"1\">1</option></select><button>ok</button></form>\n</template>\n<script setup lang=\"ts\">\nfunction save(e: any) {{ a = ''; }}\nfunction plain() {{ a = ''; }}\n</script>");
+        let (ios, android) = both(&form("save(event)"));
+        for x in ["SaolaFormScope { __form in", "JSBridge.event(form: __form)", "SaolaField(name: \"t\"", "SaolaFormValue(name: \"id\", value: \"7\")", ".saolaFormValue(\"a\", a)", ".saolaFormValue(\"on\", (on) ? \"on\" : nil)", "\"yes\" : nil)", ".saolaFormValue(\"s\", "] {
+            assert!(ios.code.contains(x), "{x}\n{}", ios.code);
+        }
+        for x in ["SaolaFormScope { __form ->", "JSBridge.event(form = __form)", ", name = \"t\")", "SaolaFormValue(name = \"id\") { \"7\" }", "SaolaFormValue(name = \"a\") { m.a }", "SaolaFormValue(name = \"on\") { if (m.on) \"on\" else null }", "\"yes\" else null }", "SaolaFormValue(name = \"s\") {"] {
+            assert!(android.code.contains(x), "{x}\n{}", android.code);
+        }
+        // ô ẩn không vẽ ra ô chữ; `<select>` không khai giá trị thì báo
+        assert_eq!(android.code.matches("SaolaTextField(").count(), 2, "{}", android.code);
+        for o in [&ios, &android] {
+            assert!(o.warnings.iter().any(|w| w.contains("<select name>")), "{:?}", o.warnings);
+        }
+        // form dài: phần thân tách thành hàm riêng vẫn thấy `__form`
+        let (ios, _) = both(&form("save(event)").replace("<button>", &format!("<div>{}<input name=\"z\"></div><button>", "<p>x</p>".repeat(90))));
+        assert!(ios.code.contains("(_ __form: SaolaForm) -> AnyView") && ios.code.contains("(__form)"), "{}", ios.code);
+        // `@submit` không đọc form: không thêm gì quanh form
+        let (ios, android) = both(&form("plain()"));
+        for c in [&ios.code, &android.code] {
+            assert!(!c.contains("SaolaFormScope") && !c.contains("aolaFormValue(") && !c.contains("__form"), "{c}");
         }
     }
 

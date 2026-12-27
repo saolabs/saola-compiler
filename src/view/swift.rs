@@ -343,6 +343,7 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
         let mut em = Emit {
             cx: &mut cx,
             form_submit: None,
+            in_form: false,
             sty: styler.as_ref(),
             stack: Vec::new(),
             parent: Parent { flow: Flow::Block, stretch: true },
@@ -892,7 +893,7 @@ struct Cx {
     counters: RefCell<std::collections::HashSet<String>>,
     /// cây con lớn tách thành hàm `@ViewBuilder` riêng: Swift giải cả `body` thành một hệ ràng buộc kiểu, thời gian tăng phi tuyến theo cỡ body
     hoisted: RefCell<Vec<String>>,
-    /// biến vòng lặp đang mở: (tên, kiểu Swift)
+    /// biến vòng lặp và `__form` đang mở: (tên, kiểu Swift)
     loops: RefCell<Vec<(String, &'static str)>>,
     hoist_names: RefCell<HashMap<String, String>>,
     /// biến `@vars` của layout đã trải phẳng vào view: giá trị cố định từ `@extends(layout, {…})` hoặc mặc định của layout
@@ -2015,6 +2016,8 @@ struct Emit<'a> {
     cx: &'a mut Cx,
     /// Lệnh của `@submit` trên `<form>` đang mở: nút `type="submit"` và Enter trong ô nhập dùng nó.
     form_submit: Option<String>,
+    /// Đang ở trong `<form>` mà `@submit` nhận `event`: ô có `name` phải gửi giá trị theo form.
+    in_form: bool,
     /// Bộ CSS; `None` = không có CSS dự án và view không có `<style>` (giữ ánh xạ mặc định cũ).
     sty: Option<&'a Styler>,
     /// tổ tiên đã tính style, từ `html` tới cha của phần tử đang dịch
@@ -3004,6 +3007,49 @@ impl Emit<'_> {
         Ok(None)
     }
 
+    /// Giá trị ban đầu của ô chữ không `@bind`: `value="…"`, riêng `<textarea>` là nội dung của thẻ. `None`: view không khai.
+    fn field_value(&self, e: &Element) -> R<Option<String>> {
+        use super::Content;
+        let Some(content) = &e.content else { return self.attr(e, "value") };
+        let parts = content.iter().enumerate().map(|(i, c)| Ok(match c {
+            // HTML bỏ dấu xuống dòng ngay sau thẻ mở
+            Content::Text(t) => TemplatePart::Text(decode_entities(t.strip_prefix('\n').filter(|_| i == 0).unwrap_or(t))?),
+            Content::Echo { expr, .. } => TemplatePart::Expr(expr.clone()),
+        })).collect::<R<Vec<_>>>()?;
+        if parts.iter().all(|p| matches!(p, TemplatePart::Text(t) if t.trim().is_empty())) {
+            return self.attr(e, "value");
+        }
+        template(&parts, |x| self.cx.expr(x)).map(Some)
+    }
+
+    /// `(name, giá trị)` mà ô gửi theo form; `checked`: ô tích/chọn chỉ gửi khi điều kiện đúng. `None`: không cần gửi.
+    fn form_value(&self, e: &Element, value: &str, checked: Option<&str>) -> R<Option<(String, String)>> {
+        let Some(name) = self.attr(e, "name")?.filter(|_| self.in_form) else { return Ok(None) };
+        let Some(c) = checked else { return Ok(Some((name, value.into()))) };
+        let on = self.attr(e, "value")?.unwrap_or_else(|| "\"on\"".into());
+        Ok(Some((name, if kt() { format!("if ({c}) {on} else null") } else { format!("({c}) ? {on} : nil") })))
+    }
+
+    /// Lệnh của `@submit`; có dùng `event` thì `event.currentTarget` là form (`__form` do `form_scope` khai).
+    fn submit_handler(&self, e: &Element) -> R<Option<String>> {
+        *self.cx.event_code.borrow_mut() = Some(if kt() { "JSBridge.event(form = __form)" } else { "JSBridge.event(form: __form)" }.into());
+        let h = self.handler(e, "submit");
+        *self.cx.event_code.borrow_mut() = None;
+        h
+    }
+
+    /// Bọc `<form>` bằng `SaolaFormScope` khi `@submit` cần đọc các ô.
+    fn form_scope(&self, lines: Vec<String>, ind: usize) -> Vec<String> {
+        if !self.in_form {
+            return lines;
+        }
+        let p = pad(ind);
+        let mut v = vec![format!("{p}SaolaFormScope {{ __form {}", if kt() { "->" } else { "in" })];
+        v.extend(indent(lines));
+        v.push(format!("{p}}}"));
+        v
+    }
+
     /// Ô nhập "điều khiển" (không `@bind`): giá trị từ `value="{{ … }}"`/`@checked(…)`, thay đổi chạy `@input(…)`/`@change(…)` với `event.target.value`.
     fn controlled_field(&self, e: &Element, p: &str, project_css: bool) -> R<Vec<String>> {
         let change = |me: &Self, v: &str| -> R<String> {
@@ -3040,15 +3086,30 @@ impl Emit<'_> {
             if kind == "\"checkbox\"" && !kt() {
                 v.push(format!("{p}    .toggleStyle(SaolaCheckboxStyle())"));
             }
+            if let Some((name, on)) = self.form_value(e, "", Some(&checked))? {
+                v.push(format!("{p}    .saolaFormValue({name}, {on})"));
+            }
             return Ok(v);
         }
-        let value = self.attr(e, "value")?.unwrap_or_else(|| "\"\"".into());
+        let value = self.field_value(e)?;
         let set = change(self, "JSBridge.event(value: __v)")?;
+        // view không giữ chữ người dùng gõ (không có `value`, hoặc không nghe `@input`/`@change`) thì ô tự giữ, như trình duyệt
+        let own = value.is_none() || set.is_empty();
+        let value = value.unwrap_or_else(|| "\"\"".into());
         let placeholder = self.attr(e, "placeholder")?.unwrap_or_else(|| "\"\"".into());
         let field = if kind == "\"password\"" { "SecureField" } else { "TextField" };
         let axis = if e.tag == "textarea" { ", axis: .vertical" } else { "" };
-        let mut v = vec![text_input(p, field, &placeholder, &format!("Binding(get: {{ {value} }}, set: {{ __v in {set} }})"), axis)];
+        let mut v = vec![if own {
+            let name = self.attr(e, "name")?.map(|n| format!("name: {n}, ")).unwrap_or_default();
+            let heard = if set.is_empty() { String::new() } else { format!(", onInput: {{ __v in {set} }}") };
+            format!("{p}SaolaField({name}value: {value}{heard}) {{ __field in {} }}", text_input("", field, &placeholder, "__field", axis))
+        } else {
+            text_input(p, field, &placeholder, &format!("Binding(get: {{ {value} }}, set: {{ __v in {set} }})"), axis)
+        }];
         v.push(format!("{p}    .textFieldStyle({})", if project_css { ".plain" } else { ".roundedBorder" }));
+        if let Some((name, value)) = self.form_value(e, &value, None)?.filter(|_| !own) {
+            v.push(format!("{p}    .saolaFormValue({name}, {value})"));
+        }
         match kind.as_str() {
             "\"email\"" => v.extend([format!("{p}    #if os(iOS)"), format!("{p}    .keyboardType(.emailAddress)"), format!("{p}    .textInputAutocapitalization(.never)"), format!("{p}    #endif")]),
             "\"url\"" => v.extend([format!("{p}    #if os(iOS)"), format!("{p}    .keyboardType(.URL)"), format!("{p}    .textInputAutocapitalization(.never)"), format!("{p}    #endif")]),
@@ -3063,7 +3124,9 @@ impl Emit<'_> {
 
     /// `<select value="{{ x }}" @change(…)>` thành `Picker`; mỗi `<option>` là `Text(…).tag(giá trị)`.
     fn controlled_select(&mut self, e: &Element, p: &str, ind: usize) -> R<Vec<String>> {
-        let value = self.attr(e, "value")?.unwrap_or_else(|| "\"\"".into());
+        let given = self.attr(e, "value")?;
+        self.select_notes(e, given.is_some());
+        let value = given.unwrap_or_else(|| "\"\"".into());
         *self.cx.event_code.borrow_mut() = Some("JSBridge.event(value: __v)".into());
         let h = self.handler(e, "change");
         *self.cx.event_code.borrow_mut() = None;
@@ -3072,7 +3135,20 @@ impl Emit<'_> {
         let mut v = vec![format!("{p}Picker(\"\", selection: Binding(get: {{ {value} }}, set: {{ __v in {set} }})) {{")];
         v.extend(inner);
         v.push(format!("{p}}}"));
+        if let Some((name, value)) = self.form_value(e, &value, None)? {
+            v.push(format!("{p}    .saolaFormValue({name}, {value})"));
+        }
         Ok(v)
+    }
+
+    /// `<select>` chọn theo `value` và báo qua `@change`: thiếu thì nói, đừng để chọn xong mất im lặng.
+    fn select_notes(&self, e: &Element, has_value: bool) {
+        if !e.events.iter().any(|x| x.name == "change" || x.name == "input") {
+            self.cx.notes.borrow_mut().push("<select> không có @bind hay sự kiện change: chọn trên native không đổi, dùng @bind".into());
+        }
+        if !has_value && self.in_form && e.attrs.iter().any(|a| a.name == "name") {
+            self.cx.notes.borrow_mut().push("<select name> không có value=\"{{ … }}\": form trên native gửi giá trị rỗng cho ô này".into());
+        }
     }
 
     /// Mã của tên icon cho một `<svg>`: `<use href="#id">` tra bảng `<symbol>` của dự án (kể cả chọn lúc chạy),
@@ -3376,6 +3452,20 @@ impl Emit<'_> {
             self.cx.notes.borrow_mut().push("<input type=\"file\"> chưa có trên native: không chọn được tệp ở đây (cần cặp *.native.sao)".into());
             return Ok(Vec::new());
         }
+        // ô ẩn không vẽ gì, chỉ gửi giá trị theo form
+        if e.tag == "input" && self.attr(e, "type")?.as_deref() == Some("\"hidden\"") {
+            let value = match &e.bind {
+                Some(b) if kt() => format!("saolaText(SaolaValue.of(m.{}))", ident(b)),
+                Some(b) => format!("saolaText({})", ident(b)),
+                None => self.attr(e, "value")?.unwrap_or_else(|| "\"\"".into()),
+            };
+            let entry = self.form_value(e, &value, None)?;
+            return Ok(if kt() {
+                compose::form_value_kt(&pad(ind), entry)
+            } else {
+                entry.map(|(n, v)| format!("{}SaolaFormValue(name: {n}, value: {v})", pad(ind))).into_iter().collect()
+            });
+        }
         for ev in &e.events {
             match ev.name.as_str() {
                 "click" | "submit" => {}
@@ -3560,6 +3650,9 @@ impl Emit<'_> {
                     if !kt() {
                         v.push(format!("{p}    .toggleStyle(SaolaCheckboxStyle())"));
                     }
+                    if let Some((name, on)) = self.form_value(e, "", Some(&b))? {
+                        v.push(format!("{p}    .saolaFormValue({name}, {on})"));
+                    }
                     v
                 } else {
                     if self.cx.state_ty(bound) != Some(Ty::Str) {
@@ -3614,6 +3707,9 @@ impl Emit<'_> {
                         }
                         _ => {}
                     }
+                    if let Some((name, value)) = self.form_value(e, &b, None)? {
+                        v.push(format!("{p}    .saolaFormValue({name}, {value})"));
+                    }
                     v
                 };
                 if let Some(submit) = &self.form_submit {
@@ -3622,26 +3718,28 @@ impl Emit<'_> {
                 v
             }
             "form" => {
-                let saved = self.form_submit.clone();
-                self.form_submit = self.handler(e, "submit")?;
-                let inner = match &look {
-                    Some(l) => {
-                        let inner = self.children_of(e, node.as_ref(), look.as_ref(), ind + 1);
-                        let mut v = vec![format!("{p}{} {{", stack_head(l))];
-                        v.extend(inner.inspect_err(|_| self.form_submit = saved.clone())?);
-                        v.push(format!("{p}}}"));
-                        v
-                    }
-                    None => {
-                        let inner = self.nodes(&e.children, ind + 1);
-                        let mut v = vec![format!("{p}VStack(alignment: .leading, spacing: 12) {{")];
-                        v.extend(inner.inspect_err(|_| self.form_submit = saved.clone())?);
-                        v.push(format!("{p}}}"));
-                        v
-                    }
+                let saved = (self.form_submit.clone(), self.in_form);
+                self.form_submit = self.submit_handler(e)?;
+                self.in_form = self.form_submit.as_ref().is_some_and(|s| s.contains("form: __form"));
+                if self.in_form {
+                    // phần thân tách thành `__partN` cũng cần `__form`
+                    self.cx.loops.borrow_mut().push(("__form".into(), "SaolaForm"));
+                }
+                let (head, inner) = match &look {
+                    Some(l) => (stack_head(l), self.children_of(e, node.as_ref(), look.as_ref(), ind + 1)),
+                    None => ("VStack(alignment: .leading, spacing: 12)".into(), self.nodes(&e.children, ind + 1)),
                 };
-                self.form_submit = saved;
-                inner
+                if self.in_form {
+                    self.cx.loops.borrow_mut().pop();
+                }
+                let v = inner.map(|lines| {
+                    let mut v = vec![format!("{p}{head} {{")];
+                    v.extend(lines);
+                    v.push(format!("{p}}}"));
+                    self.form_scope(v, ind)
+                });
+                (self.form_submit, self.in_form) = saved;
+                v?
             }
             _ if matches!(tag, "main" | "div" | "section" | "header" | "footer" | "nav" | "article" | "aside" | "ul" | "ol" | "fieldset" | "li" | "dl" | "details" | "figure" | "blockquote" | "hgroup" | "table" | "thead" | "tbody" | "tfoot" | "tr")
                 || (matches!(tag, "span" | "p") && self.text_of(&e.children)?.is_none() && (kt() || !self.joins_as_text(e)?)) => {

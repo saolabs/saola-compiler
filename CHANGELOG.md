@@ -1,5 +1,14 @@
 # Changelog
 
+## Chưa phát hành
+
+- Sửa (native): `<input>`/`<textarea>` không có `@bind` nhận và giữ chữ người dùng gõ; trước đây gõ xong chữ mất. Ô có cả `value` lẫn
+  `@input`/`@change` vẫn do view điều khiển như cũ. Mã sinh ra cần saola-native sau 0.4.7.
+- Sửa (native): `<form @submit(f(event))>` gửi đủ các ô có `name` qua `new FormData(event.currentTarget)`, kể cả ô ẩn, ô tích và `<select>`.
+- Sửa (native): nội dung `<textarea>{{ … }}</textarea>` hiện trong ô; trước đây ô luôn trống.
+- Sửa (native): `<input type="hidden">` không còn vẽ thành một ô chữ.
+- Cảnh báo (native): `<select>` không có `@bind` hay `@change` (chọn không đổi), và `<select name>` không có `value` (form gửi giá trị rỗng).
+
 ## 0.0.17 - 2026-12-27
 
 - Sửa (iOS/macOS): `max-width` của phần tử ôm nội dung (con của hàng flex, cột không kéo giãn) chỉ còn là trần như CSS; trước đây hộp giãn ra hết trần nên mất căn phải. Cần `saola-native` 0.4.7.

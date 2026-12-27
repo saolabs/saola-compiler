@@ -374,7 +374,7 @@ mod tests {
         let script = std::fs::read_to_string(out.join("JSM_script_Home.kt")).unwrap();
         // sprite của dự án, vùng bấm không phải nút, `<select>` và sự kiện chỉ có trên web
         let sprite = std::fs::read_to_string(out.join("Sprite.kt")).unwrap();
-        assert!(["SaolaIcon(\"i-menu\"", ".clickable(", "SaolaSelect(value = \"a\"", "SaolaOption(\"a\")", "SaolaOption(\"b\")", "SaolaTextField(value = \"x\""].iter().all(|x| sprite.contains(x)), "{sprite}");
+        assert!(["SaolaIcon(\"i-menu\"", ".clickable(", "SaolaSelect(value = \"a\"", "SaolaOption(\"a\")", "SaolaOption(\"b\")", "SaolaField(value = \"x\")"].iter().all(|x| sprite.contains(x)), "{sprite}");
         assert!(["@keydown", "<dialog>", "`started()`"].iter().all(|x| r.warnings.iter().any(|(_, w)| w.contains(x))), "{:?}", r.warnings);
         assert!(script.contains("package a.b") && !script.contains("import SaolaNative"), "{script}");
         std::fs::remove_dir_all(d).unwrap();
