@@ -1072,9 +1072,9 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
         }
         "overflow" => {
             let p = split_values(value);
-            vec![("overflow".into(), p.first().cloned().unwrap_or_default())]
+            let x = p.first().cloned().unwrap_or_default();
+            vec![("overflow-y".into(), p.get(1).cloned().unwrap_or_else(|| x.clone())), ("overflow-x".into(), x)]
         }
-        "overflow-x" | "overflow-y" => one("overflow", value),
         _ => one(name, value),
     }
 }

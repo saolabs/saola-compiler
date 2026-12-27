@@ -2907,7 +2907,7 @@ impl Emit<'_> {
     const INLINE_TAGS: &'static [&'static str] = &["strong", "b", "em", "i", "code", "kbd", "samp", "span", "a", "small", "u", "s", "del", "ins", "mark", "sub", "sup", "abbr", "cite", "q", "time", "var"];
 
     /// Gộp con thành một `Text`: chỉ chữ và thẻ inline, và CSS không biến thẻ con nào thành khối
-    /// (`<small>` với `display: block|flex|-webkit-box` phải xuống dòng như web).
+    /// (`<small>` với `display: block|flex|-webkit-box`, hay mọi con của hộp flex/grid, phải tách ra như web).
     fn joins_as_text(&mut self, e: &Element) -> R<bool> {
         if !Self::inline_only(&e.children) {
             return Ok(false);
@@ -2916,7 +2916,7 @@ impl Emit<'_> {
         let saved = self.stack.len();
         let own = st.node(&self.stack, self.elem_info(e)?);
         self.stack.push(StyleNode { info: own.info.clone(), comp: own.comp.clone() });
-        let mut inline = true;
+        let mut inline = !st.blockifies(&own);
         for c in &e.children {
             if let Node::Element(c) = c {
                 inline &= st.is_inline(&st.node(&self.stack, self.elem_info(c)?));
@@ -3339,8 +3339,9 @@ impl Emit<'_> {
     }
 
     fn link_action(&self, e: &Element) -> R<String> {
-        if e.attrs.iter().any(|a| a.name == "download") {
-            self.cx.notes.borrow_mut().push("<a download> chỉ mở liên kết trên native, không tải tệp về".into());
+        // route `api.*`: runtime tải tệp về rồi mở (saola-native từ 0.4.12)
+        if e.attrs.iter().any(|a| a.name == "download") && !self.attr(e, "href")?.is_some_and(|h| h.contains("SaolaRoutes.href(\"api.")) {
+            self.cx.notes.borrow_mut().push("<a download> ngoài route `api.*` chỉ mở liên kết trên native, không tải tệp về".into());
         }
         if let Some(super::AttrValue::Binding(binding)) = e.attrs.iter().find(|a| a.name == "href").map(|a| &a.value) {
             if let [TemplatePart::Expr(Expr::Call { callee, args, .. })] = binding.parts.as_slice() {
@@ -3426,6 +3427,18 @@ impl Emit<'_> {
                         st.warns.add("class có {{ }} (vd class=\"a-{{ x }}\") không dùng để khớp CSS: dùng @class({ ten: dieu_kien })");
                     }
                 }
+            }
+        }
+        // component của thư viện UI vẽ bằng mã native riêng: CSS `.sui-…` của thư viện không theo sang, thẻ viết tay class đó mất kiểu
+        if let Some(st) = self.sty {
+            let in_css = |c: &String| st.sheet.rules.iter().any(|r| r.selectors.iter().any(|s| s.parts.iter().any(|(_, p)| p.classes.contains(c))));
+            // CSS dự án khai một class `sui-…` của thẻ (`.sui-icon-btn.send-button`) là đã tự lo kiểu cho thẻ đó
+            let sui: Vec<&String> = info.classes.iter().map(|(c, _)| c).filter(|c| c.starts_with("sui-")).collect();
+            if let Some(c) = sui.first().filter(|_| !sui.iter().any(|c| in_css(c))) {
+                self.cx.notes.borrow_mut().push(format!(
+                    "<{} class=\"{c}\">: class của thư viện UI không có kiểu trên native, dùng component của thư viện (vd <MenuItem href>, <Button>)",
+                    e.tag
+                ));
             }
         }
         for a in &e.attrs {
@@ -4239,6 +4252,11 @@ mod tests {
         // đường dẫn literal/từ dữ liệu: mở ngoài app (http…) hoặc điều hướng theo đường dẫn
         let external = swift(&src.replace("{{ route('home') }}", "https://example.org")).unwrap();
         assert!(external.code.contains(r#"SaolaRouter.open("https://example.org")"#), "{}", external.code);
+        // `download`: chỉ route api được runtime tải về, chỗ khác phải cảnh báo
+        let file = |href: &str| swift(&format!("<template>\n<a href=\"{href}\" download>Tải</a>\n</template>")).unwrap();
+        let warned = |href: &str| file(href).warnings.iter().any(|w| w.contains("<a download>"));
+        assert!(!warned("{{ href('api.files.download', {id: 1}) }}") && !warned("{{ href('api.files.export') + '?format=json' }}"));
+        assert!(warned("https://example.org/a.pdf") && warned("{{ href('web.brochure') }}"));
     }
 
     #[test]
@@ -4424,6 +4442,17 @@ mod tests {
         let out = swift(parent).unwrap();
         assert!(out.code.contains("ComponentsCard(title: saolaText(row[\"t\"]), n: 3)"), "{}", out.code);
         assert!(out.warnings.iter().any(|w| w.contains("extra")), "{:?}", out.warnings);
+    }
+
+    #[test]
+    fn a_library_class_on_a_plain_tag_is_warned_unless_the_project_styles_it() {
+        let parts = SourceSplitter::default().split("<template>\n<a class=\"sui-menu__item sui-menu__item--danger\" href=\"https://a.vn\">Xuất</a>\n</template>").unwrap();
+        let warned = |css: &str| {
+            [compile_swiftui_css(&parts, "D", "d.sao", None, &[css]).unwrap(), compile_compose_css(&parts, "D", "d.sao", "ai.example", None, &[css]).unwrap()]
+                .map(|o| o.warnings.iter().any(|w| w.contains("sui-menu__item")))
+        };
+        assert_eq!(warned("p { margin: 0 }"), [true, true]);
+        assert_eq!(warned(".x .sui-menu__item { padding: 4px }"), [false, false]);
     }
 
     #[test]
@@ -4998,6 +5027,21 @@ mod tests {
     }
 
     #[test]
+    fn vertical_scroller_does_not_scroll_sideways() {
+        // hộp chọn tệp của lamson: thân hộp cuộn dọc, trong có nút biểu tượng bề ngang cố định và nút chữ `nowrap`
+        let page = "<template>\n<div class=\"modal\"><div class=\"body\"><p>note</p><button class=\"icon\"><b>x</b></button><button class=\"small\">Restore</button></div></div>\n</template>";
+        let css = |over: &str| format!(".modal {{ display: flex; flex-direction: column }} .body {{ flex: 1 1 auto; min-height: 0; {over} }} .icon {{ display: grid; width: 28px }} .small {{ white-space: nowrap }}");
+        for over in ["overflow-y: auto", "overflow-x: hidden; overflow-y: auto", "overflow-y: auto; overflow-x: hidden", "overflow: hidden auto"] {
+            let out = styled(page, &css(over)).code;
+            assert!(out.contains("ScrollView {") && !out.contains(".saolaScrollX()"), "{over}: {out}");
+            assert!(out.contains(".fixedSize(horizontal: true"), "trang thử phải có con không co được: {out}");
+        }
+        for over in ["overflow-x: auto", "overflow: auto"] {
+            assert!(styled(page, &css(over)).code.contains(".saolaScrollX()"), "{over}");
+        }
+    }
+
+    #[test]
     fn lone_chip_in_a_cell_keeps_its_box() {
         let out = styled("<template>\n<table><tr><td><span class=\"chip\">{{ 'a' }}</span></td></tr></table>\n</template>", ".chip { background-color: red; padding: 2px }").code;
         assert!(out.contains("HStack(spacing: 0) {") && out.matches(".background(").count() == 1, "{out}");
@@ -5028,11 +5072,35 @@ mod tests {
     }
 
     #[test]
+    fn a_full_height_overflow_box_scrolls_inside_its_height() {
+        let page = "<template>\n<div class=\"side\"><p>a</p><p>b</p></div>\n</template>";
+        let both = |css: &str| {
+            let parts = SourceSplitter::default().split(page).unwrap();
+            (styled(page, css).code, compile_compose_css(&parts, "Home", "home.sao", "ai.example", None, &[css]).unwrap().code)
+        };
+        let (ios, android) = both(".side { overflow-y: auto; height: 100% }");
+        assert!(ios.contains("ScrollView {") && ios.contains("maxHeight: .infinity"), "{ios}");
+        assert!(android.contains("Modifier.fillMaxHeight().saolaScrollY(bottom = false)"), "{android}");
+        // không có chiều cao định sẵn thì hộp cao theo nội dung, trang ngoài cuộn
+        let (ios, android) = both(".side { overflow-y: auto }");
+        assert!(!ios.contains("ScrollView {") && !android.contains(".saolaScrollY("), "{ios}{android}");
+    }
+
+    #[test]
     fn blockified_inline_tags_stay_on_their_own_lines() {
         let page = "<template>\n<span class=\"c\"><strong>Ten</strong><small>Mo ta</small></span>\n</template>";
         assert!(styled(page, ".c { color: red }").code.contains(") + "), "còn inline thì gộp một Text");
         let out = styled(page, ".c strong, .c small { display: -webkit-box }").code;
         assert!(!out.contains(") + ") && out.contains("VStack"), "{out}");
+        // hộp flex/grid tự tách con: tên tệp ở trên, trạng thái ở dưới, tên dài cắt "…" chứ không xuống dòng
+        let out = styled(page, ".c { display: flex; flex-direction: column } .c strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }").code;
+        assert!(!out.contains(") + ") && out.contains("VStack(alignment: .leading, spacing: 0)") && out.contains(".lineLimit(1)"), "{out}");
+        let out = styled(page, ".c { display: inline-flex; gap: 6px }").code;
+        assert!(!out.contains(") + ") && out.contains("HStack(") && out.contains("spacing: 6"), "{out}");
+        for tag in ["label", "h2", "td"] {
+            let page = page.replace("span", tag);
+            assert!(!styled(&page, ".c { display: flex; flex-direction: column }").code.contains(") + "), "<{tag}>");
+        }
     }
 
     #[test]

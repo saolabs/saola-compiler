@@ -84,7 +84,7 @@ pub struct Parent {
 }
 
 pub struct Look {
-    /// `overflow(-x): auto|scroll`: nội dung không xuống dòng được thì cuộn ngang
+    /// `overflow: auto|scroll` hoặc `overflow-x` (không tính `overflow-y`): nội dung không xuống dòng được thì cuộn ngang
     pub scroll_x: bool,
     /// Khối giãn (`flex: 1`) trong cột có `overflow(-y): auto|scroll`: vùng cuộn dọc
     pub scroll_y: bool,
@@ -372,6 +372,11 @@ impl Styler {
         n.comp.resolve_vars(&raw, Scheme::Light).map(|v| kw(&v))
     }
 
+    /// Hộp không để nội dung tràn ra ngoài (một chiều khác `visible` thì CSS tính cả chiều kia).
+    fn clips(&self, n: &StyleNode) -> bool {
+        ["overflow-x", "overflow-y"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("hidden" | "clip" | "auto" | "scroll")))
+    }
+
     /// What CSS says about an inline link's look: its text colour and whether it is underlined; `None` where CSS is silent, so
     /// the platform's own link look stays.
     pub fn link_look(&self, n: &StyleNode) -> (Option<String>, Option<bool>) {
@@ -399,6 +404,11 @@ impl Styler {
     pub(super) fn is_inline(&self, n: &StyleNode) -> bool {
         let (hidden, shown) = self.display(n);
         hidden.is_none() && shown.starts_with("inline")
+    }
+
+    /// `display: flex|grid` (kể cả `inline-`): mỗi thẻ con thành một khối riêng, dù bản thân nó là thẻ inline.
+    pub(super) fn blockifies(&self, n: &StyleNode) -> bool {
+        matches!(self.display(n).1.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid")
     }
 
     fn display(&self, n: &StyleNode) -> (Option<String>, String) {
@@ -745,7 +755,7 @@ impl Styler {
             }
             // `flex: 1` trong hàng: chia phần còn lại (fillMaxWidth sẽ nuốt hết chiều ngang của anh em)
             // `min-width: 0` / vùng cuộn-cắt: CSS cho co dưới min-content (dòng code dài không được nới cả trang)
-            let shrinks = min_w == Some(0.0) || ["overflow", "overflow-x"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("hidden" | "clip" | "auto" | "scroll")));
+            let shrinks = min_w == Some(0.0) || self.clips(n);
             let rigid = self.word(n, "flex-shrink").as_deref() == Some("0");
             if parent.flow == Flow::Row && (grow || shrinks || rigid) {
                 if grow {
@@ -761,7 +771,7 @@ impl Styler {
             }
         } else {
         // hộp CSS bề ngang cố định, `overflow: visible`: hàng con tràn ra ngoài thay vì bị ép (SwiftUI sẽ gãy "VI" thành từng chữ)
-        let clips = ["overflow", "overflow-x"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("hidden" | "clip" | "auto" | "scroll")));
+        let clips = self.clips(n);
         if w.is_some() && flow == Flow::Row && !clips {
             boxed.insert(0, ".fixedSize(horizontal: true, vertical: false)".into());
         }
@@ -853,7 +863,7 @@ impl Styler {
             self.warns.add("CSS: background-image (ảnh/gradient) chưa hỗ trợ: bỏ");
         }
         self.borders(n, &shape, &mut boxed);
-        if self.word(n, "overflow").is_some_and(|o| matches!(o.as_str(), "hidden" | "clip" | "auto" | "scroll")) {
+        if self.clips(n) {
             boxed.push(match (&shape, kt()) {
                 (Some(s), true) => format!(".clip({s})"),
                 (None, true) => ".clipToBounds()".into(),
@@ -893,8 +903,13 @@ impl Styler {
         }
 
         let marker = self.marker(n);
-        let scroll_x = ["overflow", "overflow-x"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("auto" | "scroll")));
-        let scroll_y = grow && parent.flow != Flow::Row && ["overflow", "overflow-y"].iter().any(|p| matches!(self.word(n, p).as_deref(), Some("auto" | "scroll")));
+        // Hộp chỉ khai `overflow-y` không cuộn ngang: nội dung của nó vẫn theo bề ngang hộp, bọc cuộn ngang thì mọi dòng duỗi hết cỡ.
+        let scrolls = |o: &Option<String>| matches!(o.as_deref(), Some("auto" | "scroll"));
+        let (over_x, over_y) = (self.word(n, "overflow-x"), self.word(n, "overflow-y"));
+        let scroll_x = scrolls(&over_x);
+        // như CSS: chiều dọc để `visible` cạnh `overflow-x: auto` được tính thành `auto`. Cuộn khi hộp có chiều cao định sẵn:
+        // giãn trong cột (`flex: 1`), hoặc `height: 100%` (thanh bên của Scaffold)
+        let scroll_y = (grow && parent.flow != Flow::Row || h_full) && (scrolls(&over_y) || scroll_x && over_y.as_deref().is_none_or(|o| o == "visible"));
         Look { scroll_x, scroll_y, hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker, fixed, grid, wrap }
     }
 
@@ -1285,7 +1300,7 @@ impl Styler {
     fn warn_unsupported(&self, props: &[&String]) {
         const KNOWN: &[&str] = &[
             "display", "font", "flex-direction", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "gap", "row-gap", "column-gap", "align-items", "justify-content", "width", "height", "min-width",
-            "max-width", "min-height", "max-height", "box-sizing", "overflow", "opacity", "color", "font-size", "font-weight", "font-style", "font-family", "line-height", "letter-spacing",
+            "max-width", "min-height", "max-height", "box-sizing", "overflow-x", "overflow-y", "opacity", "color", "font-size", "font-weight", "font-style", "font-family", "line-height", "letter-spacing",
             "text-align", "text-transform", "text-decoration-line", "white-space", "list-style-type", "background-color", "background-image", "box-shadow", "content", "text-overflow",
             "overflow-wrap", "justify-items", "word-break", "color-scheme", "align-self", "accent-color", "outline", "outline-offset", "outline-width", "outline-style", "outline-color", "cursor", "transition",
             "user-select", "pointer-events", "-webkit-tap-highlight-color", "-webkit-font-smoothing", "appearance", "-webkit-appearance", "resize", "text-rendering", "vertical-align", "will-change",

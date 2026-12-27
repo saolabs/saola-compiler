@@ -1,5 +1,13 @@
 # Changelog
 
+## Chưa phát hành
+
+- Sửa (iOS/macOS): hộp chỉ khai `overflow-y: auto` không còn cuộn ngang. Trước đây `overflow-x` và `overflow-y` bị gộp làm một, nên hộp thoại cuộn dọc có nút bề ngang cố định hay chữ `nowrap` bên trong thì mọi dòng duỗi hết cỡ và bị cắt ở mép phải. Muốn cuộn ngang thì khai `overflow-x: auto` hoặc `overflow: auto`. `overflow: hidden auto` và cặp `overflow-x`/`overflow-y` viết theo thứ tự nào cũng đúng nghĩa CSS.
+- Sửa (iOS/macOS): chữ và thẻ inline trong hộp `display: flex`/`grid` (kể cả `inline-flex`, `inline-grid`) xếp riêng từng phần tử theo CSS, đủ `gap`, cỡ chữ, màu và cắt «…» của từng thẻ; trước đây bị nối thành một dòng chữ («ghi-chu.txtSẵn sàng»). Hộp không phải flex/grid vẫn gộp thành một đoạn chữ. Android vốn đã đúng.
+- `<a download>` tới route `api.*` không còn bị cảnh báo «không tải tệp về» trên native: saola-native 0.4.12 tải được. Liên kết khác vẫn cảnh báo.
+- Sửa (iOS, Android): hộp `overflow-y: auto` có `height: 100%` (thanh bên của `Scaffold`) cuộn được. Trước đây chỉ hộp `flex: 1` trong cột mới cuộn, nên danh sách dài bị cắt đuôi trên Android và cao quá màn hình trên iOS.
+- Native: thẻ thường viết tay class của thư viện UI (`<a class="sui-menu__item">`) nay bị cảnh báo. CSS của thư viện chỉ có trên web nên thẻ đó ra app mất kiểu mà trước đây không báo gì; dùng component của thư viện (`<MenuItem href>`). CSS dự án tự khai class đó (`.sui-icon-btn.send-button`) thì không cảnh báo.
+
 ## 0.0.19 - 2026-12-27
 
 - Thêm (native): `position: absolute` neo theo mép hộp cha như web (nút đóng ở góc hộp thoại). Cần cha trực tiếp là khối có `position` và ít nhất một mép `top`/`right`/`bottom`/`left` tính bằng px; trường hợp khác phần tử ở lại trong luồng kèm cảnh báo nói rõ lý do.

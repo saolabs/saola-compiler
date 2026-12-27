@@ -1127,9 +1127,12 @@ impl Emit<'_> {
                 // khung cuộn dọc: `overflow-y` trên con đã giãn (cần chiều cao có giới hạn) hoặc `data-native-scroll-if`
                 if let Some(c) = self.cx.scroll_if(e)? {
                     mods.push(format!(".saolaScrollY(enabled = {c})"));
-                } else if look.as_ref().is_some_and(|l| l.scroll_y) && mods.iter().any(|m| m.starts_with(".weight(")) {
+                } else if look.as_ref().is_some_and(|l| l.scroll_y) && mods.iter().any(|m| m.starts_with(".weight(") || m == ".fillMaxHeight()") {
                     let bottom = self.attr(e, "data-native-scroll")?.as_deref() == Some("\"bottom\"");
+                    // `height: 100%` đặt ngoài khung cuộn: bên trong cao vô hạn nên `fillMaxHeight` không có tác dụng
+                    let full = mods.iter().position(|m| m == ".fillMaxHeight()").map(|i| mods.remove(i));
                     mods.push(format!(".saolaScrollY(bottom = {bottom})"));
+                    mods.extend(full);
                 }
                 // `<table>` thẳng cột: các ô là con phẳng của `SaolaTable`, `tr` chỉ đánh dấu đầu hàng
                 let table = match tag {
