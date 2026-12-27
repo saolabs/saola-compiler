@@ -2111,6 +2111,15 @@ fn text_input(p: &str, field: &str, placeholder: &str, binding: &str, rest: &str
     format!("{p}SaolaTextInput({binding}) {{ __text in {field}({placeholder}, text: __text{rest}) }}")
 }
 
+/// View của ô chữ và đối số cuối. `<textarea>` là `SaolaTextArea`: Return xuống dòng trên mọi bàn phím.
+fn input_view(e: &Element, kind: &str, project_css: bool) -> (&'static str, &'static str) {
+    match (e.tag.as_str(), kind) {
+        ("textarea", _) => ("SaolaTextArea", if project_css { "" } else { ", bordered: true" }),
+        (_, "\"password\"") => ("SecureField", ""),
+        _ => ("TextField", ""),
+    }
+}
+
 /// Có gì cho VoiceOver đọc riêng bên trong: chữ, ô nhập, nút, ảnh, component. Chỉ có `<svg>` thì không.
 fn speaks(n: &Node) -> bool {
     match n {
@@ -3097,14 +3106,13 @@ impl Emit<'_> {
         let own = value.is_none() || set.is_empty();
         let value = value.unwrap_or_else(|| "\"\"".into());
         let placeholder = self.attr(e, "placeholder")?.unwrap_or_else(|| "\"\"".into());
-        let field = if kind == "\"password\"" { "SecureField" } else { "TextField" };
-        let axis = if e.tag == "textarea" { ", axis: .vertical" } else { "" };
+        let (field, area) = input_view(e, &kind, project_css);
         let mut v = vec![if own {
             let name = self.attr(e, "name")?.map(|n| format!("name: {n}, ")).unwrap_or_default();
             let heard = if set.is_empty() { String::new() } else { format!(", onInput: {{ __v in {set} }}") };
-            format!("{p}SaolaField({name}value: {value}{heard}) {{ __field in {} }}", text_input("", field, &placeholder, "__field", axis))
+            format!("{p}SaolaField({name}value: {value}{heard}) {{ __field in {} }}", text_input("", field, &placeholder, "__field", area))
         } else {
-            text_input(p, field, &placeholder, &format!("Binding(get: {{ {value} }}, set: {{ __v in {set} }})"), axis)
+            text_input(p, field, &placeholder, &format!("Binding(get: {{ {value} }}, set: {{ __v in {set} }})"), area)
         }];
         v.push(format!("{p}    .textFieldStyle({})", if project_css { ".plain" } else { ".roundedBorder" }));
         if let Some((name, value)) = self.form_value(e, &value, None)?.filter(|_| !own) {
@@ -3116,7 +3124,8 @@ impl Emit<'_> {
             "\"number\"" => v.extend([format!("{p}    #if os(iOS)"), format!("{p}    .keyboardType(.decimalPad)"), format!("{p}    #endif")]),
             _ => {}
         }
-        if let Some(submit) = &self.form_submit {
+        // Return trong `<textarea>` xuống dòng như web, không gửi form
+        if let Some(submit) = self.form_submit.as_ref().filter(|_| e.tag != "textarea") {
             v.push(format!("{p}    .onSubmit {{ {submit} }}"));
         }
         Ok(v)
@@ -3659,7 +3668,7 @@ impl Emit<'_> {
                         return unsupported(format!("@bind({bound}) cần @state kiểu string"));
                     }
                     let placeholder = self.attr(e, "placeholder")?.unwrap_or_else(|| "\"\"".into());
-                    let field = if kind == "\"password\"" { "SecureField" } else { "TextField" };
+                    let (field, area) = input_view(e, &kind, project_css);
                     // màu chữ gợi ý từ `::placeholder`; chữ có email/URL phải `verbatim:` kẻo SwiftUI tô thành link
                     let hint = literal_text(&placeholder);
                     let prompt = match (sty, &node) {
@@ -3671,8 +3680,7 @@ impl Emit<'_> {
                     }
                     .or_else(|| (hint != placeholder).then(|| format!(", prompt: Text({hint})")));
                     let first = if prompt.is_some() { "\"\"".to_string() } else { placeholder };
-                    let axis = if e.tag == "textarea" { ", axis: .vertical" } else { "" };
-                    let mut v = vec![text_input(&p, field, &first, &format!("${b}"), &format!("{}{axis}", prompt.unwrap_or_default()))];
+                    let mut v = vec![text_input(&p, field, &first, &format!("${b}"), &format!("{}{area}", prompt.unwrap_or_default()))];
                     v.push(format!("{p}    .textFieldStyle({})", if project_css { ".plain" } else { ".roundedBorder" }));
                     match kind.as_str() {
                         "\"email\"" => {
@@ -3712,7 +3720,7 @@ impl Emit<'_> {
                     }
                     v
                 };
-                if let Some(submit) = &self.form_submit {
+                if let Some(submit) = self.form_submit.as_ref().filter(|_| e.tag != "textarea") {
                     v.push(format!("{p}    .onSubmit {{ {submit} }}"));
                 }
                 v
@@ -4611,10 +4619,10 @@ mod tests {
     }
 
     #[test]
-    fn contenteditable_with_native_model_becomes_text_field() {
+    fn contenteditable_with_native_model_becomes_a_text_area() {
         let page = "@state prompt: string = ''\n<template>\n<div class=\"box\" contenteditable=\"true\" role=\"textbox\" data-native-model=\"prompt\" data-placeholder=\"Hỏi gì\"></div>\n</template>";
         let out = swift(page).unwrap();
-        assert!(out.code.contains("SaolaTextInput($prompt) { __text in TextField(") && out.code.contains("Hỏi gì"), "{}", out.code);
+        assert!(out.code.contains("SaolaTextInput($prompt) { __text in SaolaTextArea(") && out.code.contains("Hỏi gì"), "{}", out.code);
         let page = "<template>\n<div contenteditable=\"true\"></div>\n</template>";
         let out = swift(page).unwrap();
         assert!(out.warnings.iter().any(|w| w.contains("data-native-model")), "{:?}", out.warnings);
@@ -4685,6 +4693,26 @@ mod tests {
         let page = "<template>\n<p class=\"a\">x</p><div class=\"b\"><p>y</p></div>\n</template>";
         let out = styled(page, ".a { min-height: 40px; max-height: 250px } .b { max-height: 250px; overflow-y: auto }").code;
         assert_eq!(out.matches(".fixedSize(horizontal: false, vertical: true)").count(), 3, "cả hộp cuộn lẫn đoạn văn bên trong cao theo nội dung: {out}");
+    }
+
+    /// `88dvh` là phần của màn còn thấy: bàn phím mở thì hộp thấp lại và phần thân cuộn, thay vì tràn khỏi màn.
+    #[test]
+    fn viewport_max_height_fits_the_visible_screen() {
+        let page = "<template>\n<div class=\"a\"><div class=\"b\"><p>y</p></div></div>\n</template>";
+        let css = |max: &str| format!(".a {{ max-height: {max}; display: flex; flex-direction: column }} .b {{ flex: 1; overflow-y: auto }}");
+        for max in ["min(88dvh, 860px)", "calc(100vh - 24px)"] {
+            let out = styled(page, &css(max)).code;
+            let frame = out.find("maxHeight: 7").or(out.find("maxHeight: 8")).expect(&out);
+            assert!(out[frame..].lines().nth(1).unwrap().trim() == ".saolaFitHeight()", "{out}");
+        }
+        assert!(!styled(page, &css("250px")).code.contains("saolaFitHeight"));
+    }
+
+    #[test]
+    fn return_in_a_textarea_does_not_submit_the_form() {
+        let out = swift("@state a: string = ''\n@state b: string = ''\n<template>\n<form @submit(send())><textarea @bind(a)></textarea><textarea name=\"n\"></textarea><input @bind(b)><input name=\"m\"></form>\n</template>\n<script setup>\nfunction send() { a = ''; }\n</script>").unwrap().code;
+        assert_eq!(out.matches("{ __text in SaolaTextArea(").count(), 2, "{out}");
+        assert_eq!(out.matches(".onSubmit {").count(), 2, "chỉ hai ô một dòng: {out}");
     }
 
     #[test]

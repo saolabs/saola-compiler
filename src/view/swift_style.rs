@@ -779,7 +779,9 @@ impl Styler {
             // CSS `max-height` chỉ là trần: hộp cao theo nội dung (kể cả `overflow: auto`, chỉ cuộn khi vượt trần).
             // `.frame(maxHeight:)` của SwiftUI lại giãn hết chỗ được cho, nên giữ chiều cao tự nhiên kẹp trong [min, max]
             if max_h.is_some() && h.is_none() && !fill_y {
-                boxed.push(".fixedSize(horizontal: false, vertical: true)".into());
+                // trần tính theo màn hình (`88dvh`): không cao hơn phần còn thấy khi bàn phím mở, thân `overflow: auto` cuộn bên trong
+                let of_screen = self.word(n, "max-height").is_some_and(|v| v.contains("vh"));
+                boxed.push(if of_screen { ".saolaFitHeight()" } else { ".fixedSize(horizontal: false, vertical: true)" }.into());
             }
         }
         if let Some(v) = ceiling {

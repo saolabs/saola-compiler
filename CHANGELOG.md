@@ -8,6 +8,8 @@
 - Sửa (native): nội dung `<textarea>{{ … }}</textarea>` hiện trong ô; trước đây ô luôn trống.
 - Sửa (native): `<input type="hidden">` không còn vẽ thành một ô chữ.
 - Cảnh báo (native): `<select>` không có `@bind` hay `@change` (chọn không đổi), và `<select name>` không có `value` (form gửi giá trị rỗng).
+- Sửa (iOS/macOS): Return trên bàn phím rời trong `<textarea>` xuống dòng thay vì gửi form, như web và Android. Cần saola-native sau 0.4.7.
+- Sửa (iOS/macOS): hộp có `max-height` theo `vh`/`dvh` (hộp thoại, menu) không cao quá khoảng còn thấy; bàn phím mở thì thân `overflow: auto` cuộn bên trong thay vì đẩy đầu hộp và nút ra khỏi màn. Cần saola-native sau 0.4.7.
 
 ## 0.0.17 - 2026-12-27
 
