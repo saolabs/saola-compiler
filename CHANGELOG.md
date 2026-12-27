@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## 0.0.19 - 2026-12-27
 
 - Thêm (native): `position: absolute` neo theo mép hộp cha như web (nút đóng ở góc hộp thoại). Cần cha trực tiếp là khối có `position` và ít nhất một mép `top`/`right`/`bottom`/`left` tính bằng px; trường hợp khác phần tử ở lại trong luồng kèm cảnh báo nói rõ lý do.
 - Sửa (iOS/macOS): `<label>`, `<td>`, `<h2>`… chứa thẻ con xếp theo `display: flex`/`grid`, `gap` và `align-items` của CSS như Android; trước đây nhãn luôn xếp dọc, nên ô tích nằm trên chữ. Selector theo cha (`.modal label small`) cũng khớp cả bên trong các thẻ này.
