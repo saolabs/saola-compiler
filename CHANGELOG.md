@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## 0.0.20 - 2026-12-28
 
 - Sửa (iOS/macOS): hộp chỉ khai `overflow-y: auto` không còn cuộn ngang. Trước đây `overflow-x` và `overflow-y` bị gộp làm một, nên hộp thoại cuộn dọc có nút bề ngang cố định hay chữ `nowrap` bên trong thì mọi dòng duỗi hết cỡ và bị cắt ở mép phải. Muốn cuộn ngang thì khai `overflow-x: auto` hoặc `overflow: auto`. `overflow: hidden auto` và cặp `overflow-x`/`overflow-y` viết theo thứ tự nào cũng đúng nghĩa CSS.
 - Sửa (iOS/macOS): chữ và thẻ inline trong hộp `display: flex`/`grid` (kể cả `inline-flex`, `inline-grid`) xếp riêng từng phần tử theo CSS, đủ `gap`, cỡ chữ, màu và cắt «…» của từng thẻ; trước đây bị nối thành một dòng chữ («ghi-chu.txtSẵn sàng»). Hộp không phải flex/grid vẫn gộp thành một đoạn chữ. Android vốn đã đúng.
