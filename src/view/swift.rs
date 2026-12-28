@@ -2764,7 +2764,14 @@ impl Emit<'_> {
         }
         named.sort_by_key(|(n, _)| c.slots.iter().position(|s| s == n));
         for (name, nodes) in &named {
-            let mut body = self.nodes(nodes, ind + 1)?;
+            // `leading`/`trailing` là hàng ở mọi component: con ôm nội dung, không giãn theo cha của component
+            let outer = self.parent;
+            if matches!(name.as_str(), "leading" | "trailing") {
+                self.parent = Parent { flow: Flow::Row, stretch: false, overlay: false };
+            }
+            let body = self.nodes(nodes, ind + 1);
+            self.parent = outer;
+            let mut body = body?;
             if body.is_empty() && !k {
                 body.push(format!("{}EmptyView()", pad(ind + 1)));
             }
@@ -4162,6 +4169,20 @@ mod tests {
     }
 
     #[test]
+    fn leading_and_trailing_slots_lay_out_as_rows() {
+        crate::view::uilib::test_library();
+        let src = "@use saolaui::{ TopAppBar, Menu }\n<template>\n<div class=\"main\"><TopAppBar title=\"T\"><template #slot=\"trailing\"><a class=\"l\" href=\"https://a.b\"><b>x</b><i>y</i></a><div class=\"m\"><Menu label=\"M\"></Menu></div></template></TopAppBar></div>\n</template>";
+        let css = ".main { display: flex; flex-direction: column } .l { display: inline-flex; justify-content: center }";
+        let kt = compile_compose_css(&SourceSplitter::default().split(src).unwrap(), "Home", "home.sao", "ai.example", None, &[css]).unwrap().code;
+        let slot = &kt[kt.find("trailing = {").expect(&kt)..];
+        // «x y» nở hết hàng thì `Menu` đứng sau không còn chỗ
+        assert!(!slot.contains("Spacer(") && !slot.contains("fillMaxWidth()"), "{kt}");
+        let sw = styled(src, css).code;
+        let (from, to) = (sw.find("trailing: {").expect(&sw), sw.find("}) { EmptyView() }").expect(&sw));
+        assert!(!sw[from..to].contains("Spacer(") && !sw[from..to].contains("maxWidth: .infinity"), "{sw}");
+    }
+
+    #[test]
     fn library_named_slots_become_closures() {
         crate::view::uilib::test_library();
         let src = "@use saolaui::{ Surface, Text }\n<template>\n<Surface padding=\"md\">\n<Text #slot=\"header\">Đầu</Text>\n  Thân  \n</Surface>\n</template>";
@@ -4862,6 +4883,18 @@ mod tests {
         let open = "<script setup lang=\"ts\">\n    @vars(on: boolean = false)\n</script>\n<template>\n<div class=\"d {{ on ? 'open' : '' }}\"><p>a</p></div>\n</template>";
         let out = styled(open, ".d { transform: translateY(105dvh) } .d.open { transform: none }").code;
         assert!(out.contains("if !(") && !out.contains("if !(true) {"), "{out}");
+    }
+
+    #[test]
+    fn css_px_translate_moves_the_element() {
+        let page = "<template>\n<div class=\"d\"><p>a</p></div>\n</template>";
+        let out = styled(page, ".d { transform: translateY(-12px) }");
+        assert!(out.code.contains(".offset(x: 0, y: -12)") && out.warnings.is_empty(), "{} {:?}", out.code, out.warnings);
+        assert!(styled(page, ".d { transform: translate(4px, 0) }").code.contains(".offset(x: 4, y: 0)"));
+        // chưa vẽ được thì phải nói
+        let out = styled(page, ".d { transform: rotate(180deg) }");
+        assert!(!out.code.contains(".offset(") && out.warnings.iter().any(|w| w.contains("transform")), "{:?}", out.warnings);
+        assert!(styled(page, ".d { margin-top: -8px }").code.contains("EdgeInsets(top: -8"));
     }
 
     #[test]

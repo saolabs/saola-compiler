@@ -705,6 +705,10 @@ impl Styler {
         let max_w = max_w.map(|m| min_w.map_or(m, |l| m.max(l)));
         let max_h = max_h.map(|m| min_h.map_or(m, |l| m.max(l)));
         let block_level = !matches!(display.as_str(), "inline" | "inline-block" | "inline-flex");
+        // `inline-flex` trong hàng hay khối ôm nội dung: không có chỗ thừa để canh. `Spacer` lại nở hết bề ngang cha,
+        // đẩy các phần tử sau ra ngoài. Trong cột nó giãn theo cột (`align-items: stretch`) nên vẫn cần `Spacer`.
+        let hugged = display == "inline-flex" && parent.flow != Flow::Col && w.is_none() && min_w.is_none() && !w_full && !grow;
+        let justify = if hugged { Justify::Start } else { justify };
         // ô bảng lấp đầy cột (viền, nền liền mạch như `border-collapse`)
         let cell = matches!(tag, "td" | "th");
         // cột không kéo giãn (`align-items: center|flex-start`): con co theo nội dung, `max-width: 100%` chỉ là trần
@@ -880,11 +884,22 @@ impl Styler {
             boxed.push(if kt() { format!(".alpha({})", if o.parse::<f64>().is_ok() { format!("{o}f") } else { format!("({o}).toFloat()") }) } else { format!(".opacity({o})") });
         }
 
+        let (mut dx, mut dy) = self.shift(n);
         // margin ngoài cùng
         let mut mins = [mt_eff, mr, mb, ml];
         if margin_auto_x {
             mins[1] = 0.0;
             mins[3] = 0.0;
+        }
+        if kt() {
+            // Compose văng app khi padding âm. ponytail: chỉ dời phần tử, phần tử sau không được kéo theo như CSS;
+            // cần đúng hẳn thì viết một `Modifier.layout` trong saola-native.
+            dx += mins[3].min(0.0);
+            dy += mins[0].min(0.0);
+            mins = mins.map(|v| v.max(0.0));
+        }
+        if dx != 0.0 || dy != 0.0 {
+            outer.push(if kt() { format!(".offset(x = {}.dp, y = {}.dp)", kn(dx), kn(dy)) } else { format!(".offset(x: {}, y: {})", tf(dx), tf(dy)) });
         }
         if mins.iter().any(|v| *v != 0.0) {
             outer.push(if kt() {
@@ -911,6 +926,22 @@ impl Styler {
         // giãn trong cột (`flex: 1`), hoặc `height: 100%` (thanh bên của Scaffold)
         let scroll_y = (grow && parent.flow != Flow::Row || h_full) && (scrolls(&over_y) || scroll_x && over_y.as_deref().is_none_or(|o| o == "visible"));
         Look { scroll_x, scroll_y, hidden, flow, gap, cross, justify, text, boxed, outer, margin_top: mt_eff, margin_bottom: mb, styled, grow, marker, fixed, grid, wrap }
+    }
+
+    /// `transform: translate…` tính bằng px: dời phần tử mà không đổi chỗ các phần tử khác. Đẩy ra ngoài màn hình đã thành ẩn/hiện.
+    fn shift(&self, n: &StyleNode) -> (f64, f64) {
+        let layers: Vec<(bool, String)> = n.comp.layers("transform", Scheme::Light).into_iter()
+            .filter_map(|(conds, raw)| n.comp.resolve_vars(&raw, Scheme::Light).map(|v| (conds.is_empty(), kw(&v)))).collect();
+        if layers.iter().all(|(_, v)| v == "none") || layers.iter().any(|(_, v)| offscreen(v)) {
+            return (0.0, 0.0);
+        }
+        if let [(true, v)] = layers.as_slice()
+            && let Some(by) = px_translate(v)
+        {
+            return by;
+        }
+        self.warns.add("CSS: `transform` trên native chỉ nhận translate tính bằng px, không đổi theo trạng thái: bỏ");
+        (0.0, 0.0)
     }
 
     fn marker(&self, n: &StyleNode) -> Option<String> {
@@ -1425,6 +1456,18 @@ fn offscreen(v: &str) -> bool {
         }
     }
     false
+}
+
+/// `translate(4px, -2px)`, `translateX(4px)`, `translateY(-12px)` → `(x, y)`; hàm khác hay đơn vị khác → `None`.
+fn px_translate(v: &str) -> Option<(f64, f64)> {
+    let px = |t: &str| t.trim().strip_suffix("px").unwrap_or(t.trim()).parse::<f64>().ok().filter(|n| *n == 0.0 || t.trim().ends_with("px"));
+    let (name, args) = v.trim().strip_suffix(')')?.split_once('(')?;
+    match (name.trim().to_ascii_lowercase().as_str(), args.split(',').map(px).collect::<Option<Vec<_>>>()?.as_slice()) {
+        ("translatex", [x]) | ("translate", [x]) => Some((*x, 0.0)),
+        ("translatey", [y]) => Some((0.0, *y)),
+        ("translate", [x, y]) => Some((*x, *y)),
+        _ => None,
+    }
 }
 
 /// Số px đầu tiên trong một biểu thức (`max(10px, env(…))` → 10).

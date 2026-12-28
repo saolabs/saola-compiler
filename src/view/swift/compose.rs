@@ -1465,6 +1465,27 @@ mod tests {
     }
 
     #[test]
+    fn px_translate_and_negative_margin_become_an_offset() {
+        let page = "<template>\n<div class=\"d\"><p>a</p></div>\n</template>";
+        let code = |css: &str| kotlin(page, &[css]).unwrap().code;
+        assert!(code(".d { transform: translateY(-12px) }").contains(".offset(x = 0.0.dp, y = -12.0.dp)"));
+        // `Modifier.padding` âm làm Compose văng app
+        let c = code(".d { margin: -8px 0 4px }");
+        assert!(c.contains(".offset(x = 0.0.dp, y = -8.0.dp)") && c.contains("bottom = 4.0.dp") && !c.contains("top = -"), "{c}");
+    }
+
+    #[test]
+    fn a_centered_inline_flex_in_a_row_hugs_its_content() {
+        let page = "<template>\n<div class=\"row\"><a class=\"l\" href=\"https://a.b\"><b>x</b><i>y</i></a><p>next</p></div>\n</template>";
+        let code = |css: &str| kotlin(page, &[css]).unwrap().code;
+        let l = ".l { display: inline-flex; justify-content: center }";
+        // `Spacer` nở hết hàng, phần tử sau còn 0
+        assert!(!code(&format!(".row {{ display: flex }} {l}")).contains("Spacer("));
+        assert!(code(&format!(".row {{ display: flex }} {l} .l {{ min-width: 90px }}")).contains("Spacer("));
+        assert!(code(&format!(".row {{ display: flex; flex-direction: column }} {l}")).contains("Spacer("));
+    }
+
+    #[test]
     fn position_fixed_wraps_the_element_outside_its_modifiers() {
         let page = "@props { inline: boolean = false }\n<template>\n<div class=\"d\"><p>a</p></div>\n<div class=\"{{ inline ? 'pane' : 'backdrop' }}\"><p>b</p></div>\n</template>";
         let css = ".d { position: fixed; bottom: 10px; left: 12px; right: 12px } .pane { padding: 4px } .backdrop { position: fixed; inset: 0; display: flex; justify-content: center }";

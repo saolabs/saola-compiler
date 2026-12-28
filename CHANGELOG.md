@@ -1,5 +1,11 @@
 # Changelog
 
+## Chưa phát hành
+
+- Thêm (native): `transform: translate/translateX/translateY` tính bằng px dời phần tử như web. Trước đây bị bỏ mà không báo; các `transform` khác (`rotate`, `scale`, `%`, đổi theo trạng thái) nay có cảnh báo.
+- Sửa (Android): margin âm không còn làm văng app (`Padding must be non-negative`): phần tử được dời đi bằng `offset`.
+- Sửa (native): phần tử `display: inline-flex` căn giữa nằm trong hàng, và nội dung slot `leading`/`trailing` của component thư viện, ôm nội dung như web. Trước đây chúng nở hết bề ngang còn lại; trên máy tính bảng Android phần tử đứng sau không còn chỗ và biến mất.
+
 ## 0.0.20 - 2026-12-28
 
 - Sửa (iOS/macOS): hộp chỉ khai `overflow-y: auto` không còn cuộn ngang. Trước đây `overflow-x` và `overflow-y` bị gộp làm một, nên hộp thoại cuộn dọc có nút bề ngang cố định hay chữ `nowrap` bên trong thì mọi dòng duỗi hết cỡ và bị cắt ở mép phải. Muốn cuộn ngang thì khai `overflow-x: auto` hoặc `overflow: auto`. `overflow: hidden auto` và cặp `overflow-x`/`overflow-y` viết theo thứ tự nào cũng đúng nghĩa CSS.
