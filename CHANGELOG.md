@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## 0.0.21 - 2026-12-29
 
 - Thêm (native): `transform: translate/translateX/translateY` tính bằng px dời phần tử như web. Trước đây bị bỏ mà không báo; các `transform` khác (`rotate`, `scale`, `%`, đổi theo trạng thái) nay có cảnh báo.
 - Sửa (Android): margin âm không còn làm văng app (`Padding must be non-negative`): phần tử được dời đi bằng `offset`.
