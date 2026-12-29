@@ -68,6 +68,21 @@ const NATIVE_HELPERS: &[&str] = &[
 /// Kết quả: mã Swift và các điều đáng báo (layout web bị thay bằng layout hệ thống…).
 /// `{!! !!}` in HTML thô; native không có trình dựng HTML nên chuỗi hiện nguyên văn: báo, đừng im lặng.
 pub(super) const RAW_ECHO_NOTE: &str = "`{!! !!}` (HTML thô) không dựng được trên native: hiện nguyên văn dạng chữ; gửi dữ liệu có cấu trúc (khối, đoạn) rồi render bằng thẻ";
+/// Thẻ viết trong view, khi native vẽ nó bằng thẻ khác (`<div contenteditable data-native-model>` → `textarea`).
+const CSS_TAG: &str = "data-native-css-tag";
+
+fn css_tag(e: &Element) -> Option<&str> {
+    e.attrs.iter().find(|a| a.name == CSS_TAG).and_then(|a| match &a.value {
+        super::AttrValue::Static(t) => Some(t.as_str()),
+        _ => None,
+    })
+}
+
+/// Nơi CSS đặt màu chữ gợi ý: `::placeholder` của ô nhập, `:empty::before { content: attr(data-placeholder) }` của `contenteditable`.
+fn hint_pseudo(e: &Element) -> &'static str {
+    if css_tag(e).is_some() { "before" } else { "placeholder" }
+}
+
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct SwiftOutput {
@@ -2961,7 +2976,12 @@ impl Emit<'_> {
     }
 
     /// One `Text` for `inline_only` children (Swift). Styles of the tags become `Text` modifiers; CSS on inline tags is not drawn.
-    fn rich_text(&mut self, children: &[Node]) -> R<String> {
+    /// `link`: the arguments after the label of `saolaLinkText` when the children sit inside an `<a href>`, so every word of it can be tapped.
+    fn rich_text(&mut self, children: &[Node], link: Option<&str>) -> R<String> {
+        let words = |code: String| match link {
+            Some(l) => format!("saolaLinkText({code}{l})"),
+            None => format!("Text(verbatim: {code})"),
+        };
         let mut terms = Vec::new();
         for n in children {
             let term = match n {
@@ -2978,18 +2998,17 @@ impl Emit<'_> {
                     if flat.is_empty() || (flat.trim().is_empty() && t.contains('\n')) {
                         continue;
                     }
-                    format!("Text(verbatim: {})", swift_str(&flat))
+                    words(swift_str(&flat))
                 }
                 Node::Echo { expr, escaped } => {
                     if !escaped {
                         self.cx.notes.borrow_mut().push(RAW_ECHO_NOTE.into());
                     }
-                    format!("Text(verbatim: {})", template(&[TemplatePart::Expr(expr.clone())], |e| self.cx.expr(e))?)
+                    words(template(&[TemplatePart::Expr(expr.clone())], |e| self.cx.expr(e))?)
                 }
                 Node::Element(e) => {
                     if e.tag == "a"
                         && let Some(href) = self.attr(e, "href")?
-                        && let Some(label) = self.text_of(&e.children)?
                     {
                         let (color, underline) = match self.sty {
                             Some(st) => {
@@ -3000,17 +3019,20 @@ impl Emit<'_> {
                             }
                             None => (None, None),
                         };
-                        let mut extra = String::new();
+                        let mut extra = format!(", href: {href}");
                         if let Some(c) = color {
                             extra.push_str(&format!(", color: {c}"));
                         }
                         if underline == Some(false) {
                             extra.push_str(", underline: false");
                         }
-                        terms.push(format!("saolaLinkText({label}, href: {href}{extra})"));
+                        terms.push(match self.text_of(&e.children)? {
+                            Some(label) => format!("saolaLinkText({label}{extra})"),
+                            None => self.rich_text(&e.children, Some(&extra))?,
+                        });
                         continue;
                     }
-                    let inner = self.rich_text(&e.children)?;
+                    let inner = self.rich_text(&e.children, link)?;
                     let style = match e.tag.as_str() {
                         "strong" | "b" => ".bold()",
                         "em" | "i" | "cite" | "var" => ".italic()",
@@ -3030,7 +3052,7 @@ impl Emit<'_> {
                     let mut body = String::from("({ () -> Text in ");
                     let mut has_else = false;
                     for (cond, nodes) in &b.branches {
-                        let t = self.rich_text(nodes)?;
+                        let t = self.rich_text(nodes, link)?;
                         match cond {
                             Some(c) => body.push_str(&format!("if saolaTruthy({}) {{ return {t} }}; ", self.cx.expr(c)?)),
                             None => {
@@ -3051,7 +3073,7 @@ impl Emit<'_> {
                     let row = format!("row{}", self.depth + 1);
                     self.cx.push_local(&f.item, Ty::Val);
                     self.cx.loops.borrow_mut().push((row.clone(), "SaolaRow"));
-                    let inner = self.rich_text(&f.children);
+                    let inner = self.rich_text(&f.children, link);
                     self.cx.loops.borrow_mut().pop();
                     self.cx.pop_local();
                     format!("saolaRows({source}).reduce(Text(verbatim: \"\")) {{ __t, {row} in let {item} = {row}.value; return __t + {} }}", inner?)
@@ -3404,7 +3426,7 @@ impl Emit<'_> {
     fn elem_info(&self, e: &Element) -> R<ElemInfo> {
         use super::AttrValue;
         let mut info = ElemInfo {
-            tag: e.tag.to_ascii_lowercase(),
+            tag: css_tag(e).unwrap_or(&e.tag).to_ascii_lowercase(),
             idx: self.sib.idx,
             total: self.sib.total.max(1),
             prev: self.sib.prev.clone(),
@@ -3581,6 +3603,8 @@ impl Emit<'_> {
                                 a.name = "placeholder".into();
                             }
                         }
+                        // CSS vẫn khớp theo thẻ viết trong view: `.box textarea { … }` không áp vào ô này trên web
+                        t.attrs.push(super::Attr { name: CSS_TAG.into(), value: AttrValue::Static(e.tag.clone()) });
                         return self.element(&t, ind);
                     }
                     None => self.cx.notes.borrow_mut().push(format!(
@@ -3836,7 +3860,7 @@ impl Emit<'_> {
                     let hint = literal_text(&placeholder);
                     let prompt = match (sty, &node) {
                         (Some(st), Some(n)) => st
-                            .pseudo(&self.stack, n, "placeholder")
+                            .pseudo(&self.stack, n, hint_pseudo(e))
                             .and_then(|pn| st.color_of(&pn))
                             .map(|c| format!(", prompt: Text({hint}).foregroundStyle({c})")),
                         _ => None,
@@ -4024,7 +4048,7 @@ impl Emit<'_> {
                                 if let Some(n) = &node {
                                     self.stack.push(StyleNode { info: n.info.clone(), comp: n.comp.clone() });
                                 }
-                                let text = self.rich_text(&e.children);
+                                let text = self.rich_text(&e.children, None);
                                 self.stack.truncate(saved);
                                 vec![format!("{p}{}", text?)]
                             }
@@ -4931,6 +4955,18 @@ mod tests {
     }
 
     #[test]
+    fn a_native_composer_is_styled_as_the_tag_the_view_wrote() {
+        let src = "@state prompt: string = ''\n<template>\n<div class=\"composer\"><div class=\"rich\" contenteditable=\"true\" data-native-model=\"prompt\" data-placeholder=\"Hỏi gì\"></div></div>\n</template>";
+        let css = ".composer textarea { padding: 4px 6px; } .composer textarea::placeholder { color: #ff0000; } .rich { padding: 13px 16px; } .rich:empty::before { content: attr(data-placeholder); color: #112233; }";
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let ios = compile_swiftui_css(&parts, "Demo", "demo.sao", None, &[css]).unwrap().code;
+        assert!(ios.contains("EdgeInsets(top: 13, leading: 16, bottom: 13, trailing: 16)") && !ios.contains("leading: 6"), "{ios}");
+        assert!(ios.contains(".foregroundStyle(Color.sao(17, 34, 51))") && !ios.contains("255, 0, 0"), "{ios}");
+        let android = compose::compile_compose_css(&parts, "Demo", "demo.sao", "app.gen", None, &[css]).unwrap().code;
+        assert!(android.contains("start = 16.0.dp") && !android.contains("start = 6.0.dp") && android.contains("placeholderColor = sao(17, 34, 51)"), "{android}");
+    }
+
+    #[test]
     fn file_input_is_dropped_with_a_warning() {
         let out = swift("<template>\n<div><input type=\"file\" hidden></div>\n</template>").unwrap();
         assert!(!out.code.contains("TextField(") && out.warnings.iter().any(|w| w.contains("type=\"file\"")), "{}", out.code);
@@ -5441,6 +5477,18 @@ mod tests {
         // CSS silent about the link: the platform's own look stays
         let plain = compile_swiftui_css(&parts, "LegalScreen", "legal.sao", None, &[".legal { color: #112233; }"]).unwrap();
         assert!(plain.code.contains("saolaLinkText(\"Terms\", href: \"https://a.test\")"), "{}", plain.code);
+    }
+
+    #[test]
+    fn an_anchor_holding_inline_tags_is_still_a_link() {
+        let src = r#"<template>
+    <p class="note">AI may be wrong. <a href="https://a.test"><u>Privacy</u> <b>policy</b></a></p>
+</template>"#;
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let out = compile_swiftui_css(&parts, "NoteScreen", "note.sao", None, &["a { color: inherit; text-decoration: none; } .note { color: #112233; }"]).unwrap();
+        assert!(out.code.contains("(saolaLinkText(\"Privacy\", href: \"https://a.test\", color: Color.sao(17, 34, 51), underline: false)).underline()"), "{}", out.code);
+        assert!(out.code.contains("(saolaLinkText(\"policy\", href: \"https://a.test\", color: Color.sao(17, 34, 51), underline: false)).bold()"), "{}", out.code);
+        assert!(!out.code.contains("accentColor") && !out.warnings.iter().any(|n| n.contains("chưa bấm được")), "{:?}\n{}", out.warnings, out.code);
     }
 
     #[test]

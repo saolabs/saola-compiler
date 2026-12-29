@@ -728,7 +728,7 @@ impl Emit<'_> {
     }
 
     /// Thân `buildAnnotatedString` cho đoạn chữ có thẻ inline; `None` khi có thứ `AnnotatedString` không vẽ được
-    /// (liên kết, `#if`/`@foreach`, thẻ có sự kiện hay đã đổi thành khối) để gọi đường dựng khối.
+    /// (`@foreach`, `<a>` không `href` hoặc có hộp riêng, thẻ có sự kiện hay đã đổi thành khối) để gọi đường dựng khối.
     fn rich_kt(&mut self, parent: Option<&StyleNode>, children: &[Node], ind: usize) -> R<Option<Vec<String>>> {
         let p = pad(ind);
         let mut out = Vec::new();
@@ -754,7 +754,26 @@ impl Emit<'_> {
                     }
                 }
                 Node::Element(e) if e.tag == "br" => out.push(format!("{p}append(\"\\n\")")),
-                Node::Element(e) if e.tag != "a" && e.events.is_empty() => {
+                Node::If(b) if b.switch.is_none() => {
+                    for (i, (cond, nodes)) in b.branches.iter().enumerate() {
+                        let Some(inner) = self.rich_kt(None, nodes, ind + 1)? else {
+                            complete = false;
+                            break;
+                        };
+                        let head = match cond {
+                            Some(c) => format!("if (saolaTruthy({})) {{", self.cx.expr(c)?),
+                            None => "{".into(),
+                        };
+                        out.push(if i == 0 { format!("{p}{head}") } else { format!("{p}}} else {head}") });
+                        out.extend(inner);
+                    }
+                    if !complete {
+                        break;
+                    }
+                    out.push(format!("{p}}}"));
+                }
+                Node::Element(e) if e.events.is_empty() && (e.tag != "a" || e.attrs.iter().any(|a| a.name == "href")) => {
+                    let mut link = (e.tag == "a").then_some((None, None));
                     let mut kv = TextKv::default();
                     let mut node = None;
                     if let Some(st) = self.sty {
@@ -763,13 +782,22 @@ impl Emit<'_> {
                             complete = false;
                             break;
                         }
-                        kv = TextKv::parse(&st.look(&n, self.parent, None, &e.tag).text);
+                        let look = st.look(&n, self.parent, None, &e.tag);
+                        // liên kết có nền, viền, đệm (chip, nút): một đoạn chữ không vẽ được hộp
+                        if link.is_some() && !look.boxed.is_empty() {
+                            complete = false;
+                            break;
+                        }
+                        link = link.map(|_| st.link_look(&n));
+                        kv = TextKv::parse(&look.text);
                         node = Some(n);
                     }
                     let tag_default = match e.tag.as_str() {
                         "strong" | "b" => Some(("fontWeight", "FontWeight.Bold")),
                         "em" | "i" => Some(("fontStyle", "FontStyle.Italic")),
                         "code" | "kbd" | "samp" => Some(("fontFamily", "FontFamily.Monospace")),
+                        "u" | "ins" => Some(("underline", "true")),
+                        "s" | "del" => Some(("strike", "true")),
                         _ => None,
                     };
                     if let Some((k, v)) = tag_default.filter(|(k, _)| kv.get(k).is_none()) {
@@ -784,7 +812,18 @@ impl Emit<'_> {
                         complete = false;
                         break;
                     };
-                    if args.is_empty() {
+                    if let Some((color, underline)) = link {
+                        // CSS không nói gì về màu, gạch chân của `<a>`: giữ dáng liên kết của hệ thống như bản SwiftUI
+                        let color = color.unwrap_or_else(|| "MaterialTheme.colorScheme.primary".into());
+                        args.retain(|a| !a.starts_with("color = ") && !a.starts_with("textDecoration"));
+                        args.push(format!("color = {color}"));
+                        if underline != Some(false) {
+                            args.push("textDecoration = TextDecoration.Underline".into());
+                        }
+                        out.push(format!("{p}withLink(LinkAnnotation.Clickable(\"link\", TextLinkStyles(SpanStyle({}))) {{ {} }}) {{", args.join(", "), self.link_action(e)?));
+                        out.extend(inner);
+                        out.push(format!("{p}}}"));
+                    } else if args.is_empty() {
                         out.extend(inner);
                     } else {
                         out.push(format!("{p}withStyle(SpanStyle({})) {{", args.join(", ")));
@@ -1011,10 +1050,12 @@ impl Emit<'_> {
                     all.push(format!(".clickable(enabled = {enabled}, onClick = {{ {action} }})"));
                     all.extend(outer);
                     all.extend(behaviour.iter().cloned());
-                    // nút HTML căn nội dung giữa theo chiều dọc; chiều ngang theo text-align (mặc định đầu dòng như bản SwiftUI)
-                    let anchor = match own_kv.get("textAlign") {
-                        Some("TextAlign.Center") => "Alignment.Center",
-                        Some("TextAlign.End") => "Alignment.CenterEnd",
+                    // nút HTML căn nội dung giữa theo chiều dọc; chiều ngang theo `align-items` của cột flex, không thì text-align
+                    // (mặc định đầu dòng như bản SwiftUI)
+                    let cross = look.as_ref().filter(|l| l.flow == Flow::Col).map(|l| l.cross);
+                    let anchor = match (cross, own_kv.get("textAlign")) {
+                        (Some(Align::Center), _) | (_, Some("TextAlign.Center")) => "Alignment.Center",
+                        (Some(Align::End), _) | (_, Some("TextAlign.End")) => "Alignment.CenterEnd",
                         _ => "Alignment.CenterStart",
                     };
                     let mut v = vec![format!("{p}Box(modifier = {}, contentAlignment = {anchor}) {{", chain(&all))];
@@ -1066,7 +1107,7 @@ impl Emit<'_> {
                     entry = self.form_value(e, &format!("m.{b}"), None)?;
                     args = vec![format!("value = m.{b}"), format!("onValueChange = {{ m.{b} = it }}"), format!("placeholder = {placeholder}")];
                     if let (Some(st), Some(n)) = (sty, &node) {
-                        if let Some(c) = st.pseudo(&self.stack, n, "placeholder").and_then(|pn| st.color_of(&pn)) {
+                        if let Some(c) = st.pseudo(&self.stack, n, hint_pseudo(e)).and_then(|pn| st.color_of(&pn)) {
                             args.push(format!("placeholderColor = {c}"));
                         }
                     }
@@ -1472,6 +1513,34 @@ mod tests {
         // `Modifier.padding` âm làm Compose văng app
         let c = code(".d { margin: -8px 0 4px }");
         assert!(c.contains(".offset(x = 0.0.dp, y = -8.0.dp)") && c.contains("bottom = 4.0.dp") && !c.contains("top = -"), "{c}");
+    }
+
+    #[test]
+    fn a_link_in_a_paragraph_flows_with_the_text() {
+        let src = r#"<template><p class="note">AI may be wrong. <a #if="open" href="{{ href('web.privacy') }}"><u>Privacy</u></a></p></template><script setup>@state(open: boolean = true)</script>"#;
+        let k = kotlin(src, &["a { color: inherit; text-decoration: none; } .note { color: #112233; text-align: center; }"]).unwrap().code;
+        assert!(k.contains("if (saolaTruthy(m.open)) {"), "{k}");
+        assert!(k.contains("withLink(LinkAnnotation.Clickable(\"link\", TextLinkStyles(SpanStyle(color = sao(17, 34, 51)))) { SaolaRouter.navigate(\"web.privacy\") }) {"), "{k}");
+        assert!(k.contains("withStyle(SpanStyle(textDecoration = saoDeco(underline = true, strike = false))) {"), "{k}");
+        assert!(!k.contains("clickable("), "một đoạn chữ, không xếp khối:\n{k}");
+        // CSS không nói gì: dáng liên kết của hệ thống
+        let bare = kotlin(src, &[".note { color: #112233; }"]).unwrap().code;
+        assert!(bare.contains("SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline)"), "{bare}");
+        // liên kết có hộp riêng vẫn là một khối
+        let chip = kotlin(src, &["a { background: #ff0000; padding: 4px; } .note { color: #112233; }"]).unwrap().code;
+        assert!(!chip.contains("withLink") && chip.contains(".clickable("), "{chip}");
+    }
+
+    #[test]
+    fn a_fixed_width_column_tile_centers_its_content() {
+        let src = r#"<template><a class="tile" href="{{ href('web.a') }}"><span class="dot">1</span><span>Docs</span></a></template>"#;
+        let css = |align: &str| format!(".tile {{ display: flex; flex-direction: column; align-items: {align}; width: 66px; }} .dot {{ width: 44px; }}");
+        let k = kotlin(src, &[&css("center")]).unwrap().code;
+        assert!(k.contains(".width(66.0.dp), contentAlignment = Alignment.Center)"), "{k}");
+        let k = kotlin(src, &[&css("flex-end")]).unwrap().code;
+        assert!(k.contains("contentAlignment = Alignment.CenterEnd)"), "{k}");
+        let k = kotlin(src, &[&css("flex-start")]).unwrap().code;
+        assert!(k.contains("contentAlignment = Alignment.CenterStart)"), "{k}");
     }
 
     #[test]

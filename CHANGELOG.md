@@ -3,6 +3,10 @@
 ## Chưa phát hành
 
 - Thêm: `<script setup>` gọi thẳng `href()`, `go()`, `text()`, `trans()`, cùng nghĩa với `App.Router.href/go` và `App.Helper.text/trans`, trên web, iOS/macOS, Android và desktop; trong `@click(...)` cũng vậy. Trước đây trên web script gọi `text(…)` thì lúc chạy báo «text is not defined» dù `saola check` không bắt. Hàm, state, prop hay import trùng tên của view được ưu tiên; dùng như giá trị (`list.map(text)`) là lỗi biên dịch, viết `(x) => text(x)`.
+- Sửa (native): liên kết nằm trong đoạn chữ hiện đúng như web. iOS/macOS: `<a href><u>…</u></a>` (thẻ inline bên trong liên kết) theo màu, gạch chân của CSS và bấm được; trước đây chỉ là chữ tô màu xanh của hệ thống. Android: đoạn chữ có `<a>` hoặc `#if` là một đoạn chảy dòng, canh theo `text-align`; trước đây từng mảnh bị xếp dọc và canh trái. Liên kết có nền, viền hay đệm riêng vẫn là một khối.
+- Sửa (Android): `<u>`, `<ins>` gạch chân và `<s>`, `<del>` gạch ngang trong đoạn chữ.
+- Sửa (Android): nút và liên kết là cột flex có `align-items: center`/`flex-end` canh nội dung theo đó khi có bề ngang cố định; trước đây nội dung sát lề trái.
+- Sửa (native): ô soạn `contenteditable` có `data-native-model` nhận CSS theo thẻ viết trong view, không còn dính quy tắc của `textarea`. Màu chữ gợi ý lấy từ `:empty::before` như web.
 
 ## 0.0.21 - 2026-12-29
 
