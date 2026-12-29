@@ -82,6 +82,7 @@ pub fn compile_swiftui(parts: &SourceParts, name: &str, source: &str, load: Opti
 }
 
 pub(super) fn native_parts<'a>(parts: &'a SourceParts) -> R<(std::borrow::Cow<'a, SourceParts>, Vec<Decl>, bool)> {
+    let parts = super::with_shortcuts(std::borrow::Cow::Borrowed(parts))?;
     let mut uses_auth = false;
     let mut transformed = Vec::with_capacity(parts.declarations.len());
     let mut auth_count = 0usize;
@@ -123,12 +124,12 @@ pub(super) fn native_parts<'a>(parts: &'a SourceParts) -> R<(std::borrow::Cow<'a
     }
     let decls = shell::parse_decls(&transformed, &|s: &str| Ok(s.to_string()))?;
     let cow = if uses_auth || transformed.len() != parts.declarations.len() {
-        let mut p = parts.clone();
+        let mut p = parts.into_owned();
         p.blade = imports.resolve(&p.blade)?;
         p.declarations = transformed;
         std::borrow::Cow::Owned(p)
     } else {
-        std::borrow::Cow::Borrowed(parts)
+        parts
     };
     Ok((cow, decls, uses_auth))
 }
@@ -1401,6 +1402,7 @@ impl Cx {
             Expr::Ident(name) if self.lookup(name).is_none() && NATIVE_HELPERS.contains(&name.as_str()) => {
                 self.helper_call(name, args)
             }
+            Expr::Ident(name) if name == "go" && self.lookup(name).is_none() => Ok((format!("SaolaRouter.go({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
             // prop kiểu hàm do cha truyền xuống (`change: ((...args) => void) | null`): gọi nếu là hàm, không thì không làm gì
             Expr::Ident(name) if !kt() && self.lookup(name).is_some_and(|(_, t)| t == Val) => {
                 let (code, _) = self.lookup(name).expect("vừa kiểm");
@@ -4514,10 +4516,10 @@ mod tests {
     #[test]
     fn unsupported_markup_names_the_construct() {
         assert!(err("<template>\n<canvas></canvas>\n</template>").contains("<canvas>"));
-        assert!(err("<template>\n<input @toggle(go())>\n</template>").contains("@toggle"));
-        // listener là callback hợp lệ; lỗi nằm ở hàm `go` chưa khai báo
-        let e = err("<template>\n@include('a.b', {on$edit: (e) => go()})\n</template>");
-        assert!(e.contains("go"), "{e}");
+        assert!(err("<template>\n<input @toggle(pick())>\n</template>").contains("@toggle"));
+        // listener là callback hợp lệ; lỗi nằm ở hàm `pick` chưa khai báo
+        let e = err("<template>\n@include('a.b', {on$edit: (e) => pick()})\n</template>");
+        assert!(e.contains("pick"), "{e}");
     }
 
     #[test]

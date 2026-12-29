@@ -146,15 +146,18 @@ fn lower_callee(name: &str, args: &mut Vec<Expr>, cx: &LowerCtx) -> Expr {
         if name == "emit" {
             return ns(&["this", "view", "emit"]);
         }
-        return ident(name);
+        return match super::shortcuts::path(name) {
+            Some(path) if cx.symbols.get(name).is_none() => ns(path),
+            _ => ident(name),
+        };
     }
     if name == "route" {
         // Cờ `absolute` của Laravel chỉ có ở server: router phía client luôn dùng origin hiện tại.
         args.truncate(2);
         return ns(&["App", "Router", "getURL"]);
     }
-    if name == "href" {
-        return ns(&["App", "Router", "href"]);
+    if name == "href" || (name == "go" && cx.symbols.get(name).is_none()) {
+        return ns(&["App", "Router", name]);
     }
     if JS_BUILTINS.contains(&name) {
         return ident(name);
@@ -224,9 +227,16 @@ mod tests {
 
     #[test]
     fn handlers_only_resolve_view_methods() {
-        assert_eq!(js("save(item); trans('k')", true, &["save"]), "this.view.save(item); trans('k')");
+        assert_eq!(js("save(item); other('k')", true, &["save"]), "this.view.save(item); other('k')");
         assert_eq!(js("close($event)", true, &[]), "close(event)");
         assert_eq!(js("emit('a', $event)", true, &[]), "this.view.emit('a', event)");
+    }
+
+    #[test]
+    fn shortcuts_work_in_handlers_and_expressions() {
+        assert_eq!(js("setUrl(href('a', {id: x})); go('b'); trans('k')", true, &["setUrl"]), "this.view.setUrl(App.Router.href('a', {id: x})); App.Router.go('b'); App.Helper.trans('k')");
+        // thân của `@let(f = () => go('b'))` hạ như biểu thức
+        assert_eq!(js("go('b')", false, &[]), "App.Router.go('b')");
     }
 
     #[test]

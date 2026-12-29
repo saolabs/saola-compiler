@@ -122,6 +122,14 @@ impl<'a> Emitter<'a> {
                     let call = self.js_expr(e, true);
                     return Ok(format!("({}) => {call}", self.param("event")));
                 }
+                // `go('web.todos')`: client bỏ qua descriptor mang tên không phải method của view, nên phải là lời gọi thật
+                if crate::expr::shortcuts::path(name).is_some() && self.symbols.get(name).is_none() && !self.listener_methods.contains(name) {
+                    if strict_php() {
+                        return unsupported(&format!("`{name}(…)` là hàm có sẵn (PHP phát descriptor mà client bỏ qua)"));
+                    }
+                    let body = arrow_body(&self.js_expr(e, true));
+                    return Ok(self.arrow_for(e, &body));
+                }
                 // method của view: descriptor
                 let mut params = Vec::new();
                 for a in args {

@@ -9,6 +9,7 @@ mod lexer;
 pub(crate) mod lower_js;
 mod parser;
 mod printer;
+pub(crate) mod shortcuts;
 
 pub use ast::*;
 

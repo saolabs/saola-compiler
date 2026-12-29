@@ -482,6 +482,36 @@ fn with_auth(parts: &SourceParts) -> Result<std::borrow::Cow<'_, SourceParts>, V
     Ok(std::borrow::Cow::Owned(p))
 }
 
+/// `href('…')`, `go('…')`, `text('…')`, `trans('…')` trần trong `<script setup>` → `App.Router.href('…')`… như trong template, cho mọi đích.
+/// Chạy trước `with_imports`: tên do `@import({ go } from '…')` đưa vào còn nằm trong khai báo.
+fn with_shortcuts(parts: std::borrow::Cow<'_, SourceParts>) -> Result<std::borrow::Cow<'_, SourceParts>, ViewError> {
+    // `<script>` không đọc được: bước biên dịch chính báo lỗi
+    let Ok(data) = parse_scripts(&parts.cleaned_content) else { return Ok(parts) };
+    let script = data.setup_content.join("\n\n");
+    let mut names: std::collections::HashSet<&str> = crate::expr::shortcuts::names().filter(|n| computed_reads::mentions(&script, n)).collect();
+    if names.is_empty() {
+        return Ok(parts);
+    }
+    let table = build_table(&parts)?;
+    let mut own: Vec<String> = jsmod::script_shape(&script).map(|s| s.names.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
+    own.extend(script::imported_names(&script));
+    own.extend(parts.declarations.iter().filter_map(|d| imports::js_import_decl(d)).flat_map(|(line, _)| script::imported_names(&line)));
+    names.retain(|n| table.get(n).is_none() && !own.iter().any(|o| o == n));
+    let mut content = parts.cleaned_content.clone();
+    for block in &data.setup_content {
+        let new = computed_reads::calls(block, &names)?;
+        if new != *block {
+            content = content.replacen(block.as_str(), &new, 1);
+        }
+    }
+    if content == parts.cleaned_content {
+        return Ok(parts);
+    }
+    let mut p = parts.into_owned();
+    p.cleaned_content = content;
+    Ok(std::borrow::Cow::Owned(p))
+}
+
 /// `@import(…)` ra khỏi khai báo; thẻ component trong template (và bản SSR) thành `@include`/`@importInclude`.
 fn with_imports(parts: std::borrow::Cow<'_, SourceParts>) -> Result<std::borrow::Cow<'_, SourceParts>, ViewError> {
     // `@import(… from '…')` là import JS/TS: thành dòng `import` thật trong một `<script setup>` đặt đầu tệp (như `with_auth`)
@@ -530,7 +560,7 @@ fn build_table(parts: &SourceParts) -> Result<SymbolTable, ViewError> {
 }
 
 fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_access_params: bool) -> Result<Compiled, ViewError> {
-    let parts = &*hoist_stylesheet_links(with_imports(with_auth(parts)?)?);
+    let parts = &*hoist_stylesheet_links(with_imports(with_shortcuts(with_auth(parts)?)?)?);
     check_scope(parts)?;
     let mut script_data = parse_scripts(&parts.cleaned_content)?;
     // hàm script đọc trần `@computed` → `get$tên()` (runtime không có tên trần)
@@ -1018,12 +1048,12 @@ function aiClient(): unknown { return null; }
 
     #[test]
     fn access_params_are_lazy_by_default_and_legacy_mode_matches_php() {
-        let src = "<template><button @click(go(row.id, items[0], 'k'))>x</button></template>";
+        let src = "<template><button @click(pick(row.id, items[0], 'k'))>x</button></template>";
         let parts = SourceSplitter::default().split(src).unwrap();
         let lazy = compile_render(&parts, "a/").unwrap();
-        assert!(lazy.contains("{\"handler\":\"go\",\"params\":[() => row.id,() => items[0],'k']}"), "{lazy}");
+        assert!(lazy.contains("{\"handler\":\"pick\",\"params\":[() => row.id,() => items[0],'k']}"), "{lazy}");
         let legacy = compile_render_legacy(&parts, "a/", Whitespace::Php).unwrap();
-        assert!(legacy.contains("{\"handler\":\"go\",\"params\":[row.id,items[0],'k']}"), "{legacy}");
+        assert!(legacy.contains("{\"handler\":\"pick\",\"params\":[row.id,items[0],'k']}"), "{legacy}");
     }
 
     #[test]
@@ -1071,11 +1101,11 @@ function aiClient(): unknown { return null; }
         assert!(unsupported("<template><input type=text></template>").contains("không có nháy"));
         assert!(unsupported("<template><a href=\"/a\" href=\"/b\">x</a></template>").contains("lặp"));
         assert_eq!(compile("@states({ x: 1 })\n<template><p :title=\"x\">x</p></template>").unwrap(), compile("@states({ x: 1 })\n<template><p title=\"{{ x }}\">x</p></template>").unwrap());
-        assert!(compile("@states({ n: 0 })\n<template><input @input(setN(go(1)))></template>").unwrap().contains("(event) => setN(go(1))"));
+        assert!(compile("@states({ n: 0 })\n<template><input @input(setN(pick(1)))></template>").unwrap().contains("(event) => setN(pick(1))"));
         // nhiều lệnh `;` trong một handler: lỗi biểu thức (PHP phát JS hỏng)
-        assert!(matches!(compile("<template><button @click(go(); other())>x</button></template>"), Err(ViewError::Expr { .. })));
-        assert!(compile("<template><button @click(go([1,2]))></button></template>").unwrap().contains("() => [1, 2]"));
-        assert!(compile("<template><button @click(go(value(event)))>x</button></template>").unwrap().contains("(event) => value(event)"));
+        assert!(matches!(compile("<template><button @click(pick(); other())>x</button></template>"), Err(ViewError::Expr { .. })));
+        assert!(compile("<template><button @click(pick([1,2]))></button></template>").unwrap().contains("() => [1, 2]"));
+        assert!(compile("<template><button @click(pick(value(event)))>x</button></template>").unwrap().contains("(event) => value(event)"));
         assert!(unsupported("<template><p>&zzunknown;</p></template>").contains("entity"));
         // directive nằm giữa dòng KHÔNG được biến thành chữ thường (lỗ hổng biên dịch sai trong im lặng do phép so khối thật phát hiện)
         // lệnh nội dòng sau `>` được PHP tách thành dòng riêng (cổng `view-render` khoá cách tách)
@@ -1356,5 +1386,60 @@ mod imported_call_tests {
     fn imported_names_of_every_form() {
         let n = script::imported_names("import a, { b, c as d, type T } from 'x';\nimport * as ns from \"y\";\nimport type { U } from 'z';\nimport './css';\nimport {\n  e,\n  f\n} from 'w';");
         assert_eq!(n, ["a", "b", "d", "ns", "e", "f"]);
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+    use crate::source::SourceSplitter;
+
+    const VIEW: &str = "@state url: string = ''\n<script setup lang=\"ts\">\nasync function load() {\n    const r = await App.Http.get(href('api.todos.show', { id: 1 }));\n    setUrl(r.data.url);\n    go('web.todos');\n}\n</script>\n<template><button @click(load())>{{ url }}</button><button @click(go('web.todos', { page: 2 }))>x</button></template>";
+
+    /// (tên đích, mã sinh ra)
+    fn every_client(src: &str) -> Vec<(&'static str, String)> {
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let names = FileNames { view_path: "web.demo", component: "Demo", factory: "DemoFactory", format: ViewFormat::default() };
+        vec![
+            ("web", compile_file(&parts, "a/", Whitespace::Php, false, &names).unwrap()),
+            ("swiftui", swift::compile_swiftui(&parts, "Demo", "demo.sao", None).unwrap().code),
+            ("compose", swift::compile_compose_css(&parts, "Demo", "demo.sao", "app", None, &[]).unwrap().code),
+        ]
+    }
+
+    #[test]
+    fn bare_names_compile_like_the_app_calls_on_every_client() {
+        let long = VIEW.replace("href(", "App.Router.href(").replace("go(", "App.Router.go(");
+        for ((target, bare), (_, app)) in every_client(VIEW).into_iter().zip(every_client(&long)) {
+            assert_eq!(bare, app, "{target}");
+            assert!(bare.contains("web.todos") && bare.contains("api.todos.show"), "{target}: {bare}");
+        }
+        // desktop chưa nhận `App.Http` trong script: chỉ so phần điều hướng
+        let desktop = |s: &str| desktop::compile_desktop(&SourceSplitter::default().split(s).unwrap(), "demo.sao", None, &[]).unwrap().code;
+        let view = "@state url: string = ''\n<script setup lang=\"ts\">\nfunction open() {\n    setUrl(href('web.todos'));\n    go('web.todos');\n}\n</script>\n<template><button @click(open())>{{ url }}</button></template>";
+        assert_eq!(desktop(view), desktop(&view.replace("href(", "App.Router.href(").replace("go(", "App.Router.go(")));
+        let text = "<script setup lang=\"ts\">\nfunction label(): string { return text('a.b') + trans('a.c'); }\n</script>\n<template><p title=\"{{ label() }}\">{{ text('a.b') }}</p></template>";
+        let parts = |s: &str| SourceSplitter::default().split(s).unwrap();
+        let swift = swift::compile_swiftui(&parts(text), "Demo", "demo.sao", None).unwrap().code;
+        assert_eq!(swift, swift::compile_swiftui(&parts(&text.replace(" text(", " App.Helper.text(").replace("trans(", "App.Helper.trans(")), "Demo", "demo.sao", None).unwrap().code);
+        assert!(compile_view(&parts(text), "a/", Whitespace::Php, false).unwrap().script.body.contains("return App.Helper.text('a.b') + App.Helper.trans('a.c');"));
+    }
+
+    #[test]
+    fn names_the_view_declares_win() {
+        let body = |src: &str| {
+            let out = compile_view(&SourceSplitter::default().split(src).unwrap(), "a/", Whitespace::Php, false).unwrap();
+            (out.script.body, out.render)
+        };
+        let (script, render) = body("<script setup lang=\"ts\">\nfunction go(step: number) { App.Router.go('web.' + step); }\nfunction next() { go(2); }\n</script>\n<template><button @click(go(1))>x</button></template>");
+        assert!(script.contains("function next() { go(2); }") && render.contains("{\"handler\":\"go\""), "{script}\n{render}");
+        // state, prop, `@const` và hàm nhập từ tệp khác, kể cả khi khai ngoài <script>
+        for head in ["@state text: string = ''", "@props { text: any = null }", "@const text = (k) => k", "@import({ text } from './t')"] {
+            let (script, _) = body(&format!("{head}\n<script setup lang=\"ts\">\nfunction f() {{ return text('a'); }}\n</script>\n<template><p>x</p></template>"));
+            assert!(script.contains("return text('a');"), "{head}: {script}");
+        }
+        // khai ở khối script khác của cùng view
+        let (script, _) = body("<script setup>\nconst go = (n) => n;\n</script>\n<script setup>\nfunction f() { return go(1); }\n</script>\n<template><p>x</p></template>");
+        assert!(script.contains("return go(1);"), "{script}");
     }
 }

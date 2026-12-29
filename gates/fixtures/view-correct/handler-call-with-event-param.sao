@@ -1,3 +1,3 @@
 <template>
-    <button @click(go(value(event)))>x</button>
+    <button @click(pick(value(event)))>x</button>
 </template>

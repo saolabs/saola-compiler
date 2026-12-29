@@ -2,6 +2,8 @@
 //! Viết lại mọi lần đọc tên computed không bị che (tham số, biến cục bộ, hàm, catch… cùng tên) thành `get$tên()`, như template.
 //! Gán vào computed là lỗi biên dịch (computed chỉ đọc). Hai lượt duyệt cùng thứ tự: lượt 1 gom tên khai báo theo phạm vi,
 //! lượt 2 viết lại — nên tên khai báo sau chỗ dùng (hoisting) vẫn che đúng.
+//!
+//! `calls` dùng cùng cách duyệt cho tên gọi trần (`href(…)` → `App.Router.href(…)`, xem `expr::shortcuts`).
 
 use std::collections::HashSet;
 
@@ -26,10 +28,28 @@ pub fn rewrite(src: &str, computed: &[String]) -> Result<String, ViewError> {
         // Không phân tích được thì không biết chỗ nào là đọc computed: báo lỗi thay vì để tên trần (sai im lặng lúc chạy).
         return Err(ViewError::Structure(format!("<script setup> không phân tích được ({e}) nên không viết lại được chỗ đọc @computed")));
     }
-    let mut w = Walker { names: &names, collect: true, scopes: Vec::new(), stack: Vec::new(), next: 0, edits: Vec::new(), err: None };
-    w.visit_program(&ret.program);
+    apply(src, &ret.program, &names, false)
+}
+
+/// Viết lại lời gọi các tên trong `names` (tên của `expr::shortcuts` mà view không tự khai báo).
+pub fn calls(src: &str, names: &HashSet<&str>) -> Result<String, ViewError> {
+    if !names.iter().any(|n| mentions(src, n)) {
+        return Ok(src.to_string());
+    }
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, src, SourceType::ts()).parse();
+    // script sai cú pháp: bước biên dịch của từng đích báo lỗi, ở đây không có gì để viết lại
+    if !ret.diagnostics.is_empty() {
+        return Ok(src.to_string());
+    }
+    apply(src, &ret.program, names, true)
+}
+
+fn apply(src: &str, program: &js::Program, names: &HashSet<&str>, calls: bool) -> Result<String, ViewError> {
+    let mut w = Walker { names, calls, collect: true, scopes: Vec::new(), stack: Vec::new(), next: 0, edits: Vec::new(), err: None };
+    w.visit_program(program);
     (w.collect, w.next, w.stack) = (false, 0, Vec::new());
-    w.visit_program(&ret.program);
+    w.visit_program(program);
     if let Some(e) = w.err {
         return Err(ViewError::Structure(e));
     }
@@ -41,7 +61,7 @@ pub fn rewrite(src: &str, computed: &[String]) -> Result<String, ViewError> {
     Ok(out)
 }
 
-fn mentions(src: &str, name: &str) -> bool {
+pub fn mentions(src: &str, name: &str) -> bool {
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
     src.match_indices(name).any(|(i, _)| {
         !src[..i].chars().next_back().is_some_and(ident) && !src[i + name.len()..].chars().next().is_some_and(ident)
@@ -50,6 +70,8 @@ fn mentions(src: &str, name: &str) -> bool {
 
 struct Walker<'n> {
     names: &'n HashSet<&'n str>,
+    /// `names` là tên gọi trần (chỉ viết lại lời gọi) chứ không phải computed
+    calls: bool,
     /// lượt 1 (gom khai báo) hay lượt 2 (viết lại)
     collect: bool,
     /// tên khai báo của từng phạm vi, theo thứ tự gặp
@@ -78,7 +100,17 @@ impl Walker<'_> {
     }
 
     fn readonly(&mut self, name: &str) {
+        if self.calls {
+            return self.not_a_value(name);
+        }
         self.err.get_or_insert_with(|| format!("<script setup> gán vào @computed `{name}`: computed chỉ đọc, hãy đổi state mà nó phụ thuộc"));
+    }
+}
+
+impl Walker<'_> {
+    /// `App.Router.href` tách khỏi `App.Router` thì mất `this`: báo lúc biên dịch thay vì hỏng lúc chạy.
+    fn not_a_value(&mut self, name: &str) {
+        self.err.get_or_insert_with(|| format!("<script setup> dùng `{name}` như một biến: đây là hàm có sẵn, chỉ gọi trực tiếp `{name}(…)`. Cần truyền hàm thì viết `(x) => {name}(x)`; cần biến riêng thì khai báo nó"));
     }
 }
 
@@ -129,15 +161,29 @@ impl<'a> Visit<'a> for Walker<'_> {
         walk::walk_variable_declaration(self, it);
     }
 
+    fn visit_call_expression(&mut self, it: &js::CallExpression<'a>) {
+        if let (true, js::Expression::Identifier(id)) = (self.calls, &it.callee)
+            && self.target(&id.name)
+            && let Some(path) = crate::expr::shortcuts::path(&id.name)
+        {
+            self.edits.push((id.span, path.join(".")));
+            return self.visit_arguments(&it.arguments);
+        }
+        walk::walk_call_expression(self, it);
+    }
+
     fn visit_identifier_reference(&mut self, it: &js::IdentifierReference<'a>) {
         if self.target(&it.name) {
+            if self.calls {
+                return self.not_a_value(&it.name);
+            }
             self.edits.push((it.span, format!("get${}()", it.name)));
         }
     }
 
     fn visit_object_property(&mut self, it: &js::ObjectProperty<'a>) {
         if let (true, js::Expression::Identifier(id)) = (it.shorthand, &it.value) {
-            if self.target(&id.name) {
+            if !self.calls && self.target(&id.name) {
                 self.edits.push((it.span(), format!("{0}: get${0}()", id.name)));
                 return;
             }
@@ -194,6 +240,29 @@ mod tests {
     #[test]
     fn shorthand_property_keeps_key() {
         assert_eq!(rw("function o() { return { shown, shown: 1 } }"), "function o() { return { shown: get$shown(), shown: 1 } }");
+    }
+
+    #[test]
+    fn shortcut_calls_become_app_calls() {
+        let names: HashSet<&str> = crate::expr::shortcuts::names().collect();
+        let rw = |src: &str| calls(src, &names).unwrap();
+        assert_eq!(
+            rw("async function f() { const r = await App.Http.get(href('a', { id: href('b') })); go('c'); return text(trans('k'), {}, x.text) }"),
+            "async function f() { const r = await App.Http.get(App.Router.href('a', { id: App.Router.href('b') })); App.Router.go('c'); return App.Helper.text(App.Helper.trans('k'), {}, x.text) }"
+        );
+        // tên riêng của view, tham số và biến cục bộ thắng; `.text`, khoá object, kiểu và chuỗi không phải lời gọi
+        for keep in [
+            "function go(n: string) { App.Router.go(n) }\nfunction f() { go('x') }",
+            "import { text } from './t'\nfunction f() { return text('x') }",
+            "function f(text: string) { return text.trim() }",
+            "function f(o: { text: string }) { return [o.text, o.href(1), { text: 1 }, 'go(1)'] } // text('x')",
+        ] {
+            assert_eq!(rw(keep), keep);
+        }
+        assert_eq!(rw("function f() { { const go = 1 } go('x') }"), "function f() { { const go = 1 } App.Router.go('x') }");
+        for bad in ["const f = href", "xs.map(text)", "const o = { href }", "function f() { text = 'a' }"] {
+            assert!(calls(bad, &names).unwrap_err().to_string().contains("chỉ gọi trực tiếp"), "{bad}");
+        }
     }
 
     #[test]

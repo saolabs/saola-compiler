@@ -1,5 +1,9 @@
 # Changelog
 
+## Chưa phát hành
+
+- Thêm: `<script setup>` gọi thẳng `href()`, `go()`, `text()`, `trans()`, cùng nghĩa với `App.Router.href/go` và `App.Helper.text/trans`, trên web, iOS/macOS, Android và desktop; trong `@click(...)` cũng vậy. Trước đây trên web script gọi `text(…)` thì lúc chạy báo «text is not defined» dù `saola check` không bắt. Hàm, state, prop hay import trùng tên của view được ưu tiên; dùng như giá trị (`list.map(text)`) là lỗi biên dịch, viết `(x) => text(x)`.
+
 ## 0.0.21 - 2026-12-29
 
 - Thêm (native): `transform: translate/translateX/translateY` tính bằng px dời phần tử như web. Trước đây bị bỏ mà không báo; các `transform` khác (`rotate`, `scale`, `%`, đổi theo trạng thái) nay có cảnh báo.

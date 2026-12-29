@@ -1,4 +1,4 @@
 @states({ n: 1 })
 <template>
-    <button @click(setN(go(1)))>x</button>
+    <button @click(setN(pick(1)))>x</button>
 </template>

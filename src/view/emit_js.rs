@@ -27,7 +27,7 @@ pub(super) struct Emitter<'a> {
     user_methods: HashSet<String>,
     /// Method của view (hàm `<script setup>`) dùng cho arrow viết tay của listener `on$…`: PHP phân giải `go(x)` → `this.view.go(x)` ở nhánh này
     /// (khác nhánh biểu thức → arrow, nơi nó để trần).
-    listener_methods: HashSet<String>,
+    pub(super) listener_methods: HashSet<String>,
     /// Class scope của `<style scoped>`: đứng đầu danh sách class của mọi phần tử (rỗng nếu không có).
     pub(super) scope_class: String,
     asset_prefix: &'a str,

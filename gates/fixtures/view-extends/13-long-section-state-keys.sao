@@ -2,7 +2,7 @@
 <template>
     @extends(__layout__ + "public")
     @section('side')
-        <i title="{{ n }}" @click(go(m))>x</i>
+        <i title="{{ n }}" @click(pick(m))>x</i>
         @if(flag)
             <b>{{ m }}</b>
         @endif

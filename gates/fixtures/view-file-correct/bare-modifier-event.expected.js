@@ -112,13 +112,13 @@ class ViewView extends View {
             let parentReactive = null;
             return this.wrapper((parentElement) => [
             this.html(`e1`, "div", parentElement,
-                { classes: [{ type: 'static', value: "a" }], events: { mousedown: [], click: [{"handler":"go","params":[]}] }, eventModifiers: { mousedown: ["prevent"] } },
+                { classes: [{ type: 'static', value: "a" }], events: { mousedown: [], click: [{"handler":"pick","params":[]}] }, eventModifiers: { mousedown: ["prevent"] } },
                 (parentElement) => [
                 this.text('x')
                 ]),
             this.text('\n'),
             this.html(`e2`, "div", parentElement,
-                { events: { dragover: [], drop: [{"handler":"go","params":["@EVENT"]}] }, eventModifiers: { dragover: ["prevent"], drop: ["prevent"] } },
+                { events: { dragover: [], drop: [{"handler":"pick","params":["@EVENT"]}] }, eventModifiers: { dragover: ["prevent"], drop: ["prevent"] } },
                 (parentElement) => [
                 this.text('y')
                 ]),

@@ -237,6 +237,7 @@ impl Gen {
             }
             return match name.as_str() {
                 "href" | "route" => Ok(format!("ctx.href(&{}, &{})", self.arg(args, 0)?, self.arg(args, 1)?)),
+                "go" => Ok(format!("{{ ctx.navigate(&{}); Value::Null }}", self.arg(args, 0)?)),
                 "String" => Ok(format!("json!(js::text(&{}))", self.arg(args, 0)?)),
                 "Number" => Ok(format!("js::number(js::num(&{}))", self.arg(args, 0)?)),
                 "Boolean" => Ok(format!("json!(js::truthy(&{}))", self.arg(args, 0)?)),
