@@ -35,7 +35,7 @@ fn no<T>(what: &str) -> R<T> {
 /// Thân HTML Jinja của view (chưa có vỏ trang).
 pub fn render(view: &View, symbols: &SymbolTable, scope_class: &str) -> R<String> {
     if let Some(ext) = &view.extends {
-        return render_extends(view, ext, symbols);
+        return render_extends(view, ext, symbols, scope_class);
     }
     let mut e = Emitter::for_ssr(symbols, scope_class);
     // `@wrapper`: cặp marker `view` bao thân; client claim nó và (với component) đọc viewId của con từ đây
@@ -64,7 +64,7 @@ pub fn head_sections(view: &View) -> R<String> {
 /// - viewId của layout = `__VIEW_ID__ ~ '-{hash}'` (client khám phá id layout từ marker `s:v:` khác id trang);
 /// - thân `@block` chạy lại với `__VIEW_ID__` = id trang (id phần tử/marker trong block thuộc về trang, không thuộc layout) và được bọc cặp marker `block`.
 /// - section `@section('a:b', …)` thành block `section__a_b` (giá trị cho vỏ trang; layout của Rust chưa có `@yield`).
-fn render_extends(view: &View, ext: &Extends, symbols: &SymbolTable) -> R<String> {
+fn render_extends(view: &View, ext: &Extends, symbols: &SymbolTable, scope_class: &str) -> R<String> {
     use crate::view::ast::Layout;
     let layout = match &ext.layout {
         Layout::Literal(l) => format!("(__layout__ ~ {})", quote(l)),
@@ -78,7 +78,7 @@ fn render_extends(view: &View, ext: &Extends, symbols: &SymbolTable) -> R<String
     }
     let tag = format!("{:x}", md5::compute(format!("{layout}{names}")));
     let (pid, lid) = (format!("__P{}", &tag[..8]), &tag[8..14]);
-    let mut e = Emitter::for_ssr(symbols, "");
+    let mut e = Emitter::for_ssr(symbols, scope_class);
     let mut out = format!("{{% set {pid} = __VIEW_ID__ %}}{{% set __VIEW_ID__ = __VIEW_ID__ ~ '-{lid}' %}}");
     for (k, v) in &ext.data {
         out.push_str(&format!("{{% set {k} = {} %}}", jinja(v)?));
@@ -371,7 +371,7 @@ fn foreach(e: &mut Emitter, f: &Foreach, out: &mut String) -> R<()> {
 }
 
 /// Văn bản nguyên văn chứa `{{`, `{%`, `{#` (vd trang tài liệu) → in lại đúng chữ đó bằng biểu thức Jinja.
-fn escape_literal(t: &str) -> String {
+pub(super) fn escape_literal(t: &str) -> String {
     t.replace("{{", "{{ '{{' }}").replace("{%", "{{ '{%' }}").replace("{#", "{{ '{#' }}")
 }
 

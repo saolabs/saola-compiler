@@ -985,6 +985,18 @@ mod tests {
     }
 
     #[test]
+    fn ssr_scope_class_reaches_every_element_of_a_page_with_a_layout() {
+        // CSS chỉ khớp khi HTML của server mang đúng class mà bản JS ghép vào selector
+        let view = "<template>\n@extends('layouts.app')\n@block('content')\n<section class=\"panel\"><p #foreach=\"rows as r\">{{ r }}</p><input name=\"q\"></section>\n@endblock\n@section('aside')\n<b>x</b>\n@endsection\n</template>\n<style scoped>.panel{color:red}</style>";
+        let js = compile(view).unwrap();
+        let ssr = compile_ssr(&SourceSplitter::default().split(view).unwrap(), Whitespace::Php).unwrap();
+        let from = js.find("value: \"s").unwrap() + 8;
+        let scope = &js[from..from + js[from..].find('"').unwrap()];
+        assert!(ssr.contains(&format!("scontent-1 {scope} panel\"")), "{scope}\n{ssr}");
+        assert_eq!(ssr.matches(&format!(" {scope}")).count(), ssr.matches(" class=\"").count(), "{scope}\n{ssr}");
+    }
+
+    #[test]
     fn setup_function_in_component_binding_is_not_a_global_helper() {
         let out = compile(r#"<script setup lang="ts">
 function aiClient(): unknown { return null; }
@@ -1201,7 +1213,7 @@ pub fn compile_ssr_for(parts: &SourceParts, ws: Whitespace, view_path: Option<&s
     // (`{% extends __system__ ~ 'app' %}{% block page %}…{% endblock %}`), vẫn giữ nhận diện `@pageStart … @pageEnd` cũ để tương thích.
     let has_extends = body.contains("{% extends");
     let extends_system = !has_extends && (has_page_wrapper(&parts.blade) || is_root_shell_view(view_path));
-    let assets = if extends_system || has_extends { head_asset_block(&parts.cleaned_content) } else { String::new() };
+    let assets = if extends_system || has_extends { head_asset_block(&parts.cleaned_content, &script_data.styles) } else { String::new() };
     let head_blocks = emit_jinja::head_sections(&view)?;
     if extends_system {
         return Ok(format!("{head}{{% extends (__system__ ~ 'app') %}}{{% block page %}}{body}{{% endblock %}}{head_blocks}{assets}"));
@@ -1239,7 +1251,10 @@ fn is_root_shell_view(view_path: Option<&str>) -> bool {
 /// `<link rel="stylesheet" href="…">` tĩnh của view (đứng ngoài `<template>`, hoặc đã được đưa ra ngoài) là tài nguyên `<head>`: bản PHP đăng ký
 /// `@addCssLink` rồi `begin.blade` in trong `<head>`. Ở Jinja, view cha (hệ thống) khai block `head_assets`; mỗi view CON nối thêm link của mình bằng
 /// `{{ super() }}` nên link của layout và của trang cộng dồn theo thứ tự cha → con. Chỉ phát cho template có cha (có `{% extends`).
-fn head_asset_block(cleaned: &str) -> String {
+///
+/// `<style>` của view đứng sau các link (cùng specificity thì style thắng) và mang `data-sao-style`: `AssetManager` của client nhận lại thẻ có đúng
+/// nội dung và thuộc tính đó khi hydrate, nên CSS phải in nguyên văn như `styles[]` trong bản JS.
+fn head_asset_block(cleaned: &str, styles: &[script::StyleAsset]) -> String {
     let tag = regex::Regex::new(r#"(?is)<link\b[^>]*>"#).unwrap();
     let rel = regex::Regex::new(r#"(?i)\brel\s*=\s*["']?stylesheet["']?"#).unwrap();
     let href = regex::Regex::new(r#"(?i)\bhref\s*=\s*["']([^"'{}@]+)["']"#).unwrap();
@@ -1250,6 +1265,19 @@ fn head_asset_block(cleaned: &str) -> String {
         }
         if let Some(h) = href.captures(t.as_str()) {
             links.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">", h[1].replace('&', "&amp;")));
+        }
+    }
+    for s in styles {
+        if let script::StyleAsset::Code { content, attrs } = s {
+            links.push_str("<style data-sao-style");
+            let named = [("id", &attrs.id), ("class", &attrs.class_name)].into_iter().filter(|(_, v)| !v.is_empty()).map(|(n, v)| (n, Some(v)));
+            for (name, value) in named.chain(attrs.attributes.iter().map(|(n, v)| (n.as_str(), v.as_ref()))) {
+                links.push_str(&match value {
+                    Some(v) => format!(" {name}=\"{}\"", emit_jinja::escape_literal(&v.replace('&', "&amp;"))),
+                    None => format!(" {name}"),
+                });
+            }
+            links.push_str(&format!(">{}</style>", emit_jinja::escape_literal(content)));
         }
     }
     if links.is_empty() { String::new() } else { format!("{{% block head_assets %}}{{{{ super() }}}}{links}{{% endblock %}}") }

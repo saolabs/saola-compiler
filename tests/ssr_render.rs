@@ -187,6 +187,37 @@ fn page_start_end_ke_thua_view_he_thong_va_section_ghi_de_block_meta() {
     assert!(env.get_template("plain").unwrap().render(ctx("x")).unwrap().contains("<title>mặc định</title>"));
 }
 
+/// `<style>` của layout và của trang nằm sẵn trong `<head>` (đợi JS chèn thì trang nháy bản chưa có kiểu), sau link của cùng view. Client nhận lại thẻ
+/// theo `data-sao-style`, nội dung và thuộc tính, nên CSS trong HTML phải trùng từng ký tự với `styles[]` của bản JS.
+#[test]
+fn style_cua_view_nam_trong_head_va_trung_ban_js() {
+    let layout = "<template>\n@pageStart\n<main>@useBlock('content')</main>\n@pageEnd\n</template>\n<style>\nmain > p::before { content: \"\\201C&\"; }\n</style>\n<link rel=\"stylesheet\" href=\"/a.css\">\n";
+    let page = "<template>\n@extends(__layout__ + 'lay')\n@block('content')\n<p class=\"x\">a</p>\n@endblock\n</template>\n<style scoped media=\"screen\">@media print{#id{color:red}}.x{color:blue}</style>\n";
+    let mut env = minijinja::Environment::new();
+    env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
+    env.add_template("sysapp", "<head>{% block head_assets %}{% endblock %}</head><body>{% block page %}{% endblock %}</body>").unwrap();
+    env.add_template_owned("lay", template(layout)).unwrap();
+    env.add_template_owned("page", template(page)).unwrap();
+    let out = env.get_template("page").unwrap().render(serde_json::json!({ "__system__": "sys", "__layout__": "", "__VIEW_ID__": "v1" })).unwrap();
+    let head = &out[..out.find("</head>").unwrap()];
+    assert!(head.starts_with("<head><link rel=\"stylesheet\" href=\"/a.css\"><style data-sao-style>main > p::before { content: \"\\201C&\"; }</style><style data-sao-style media=\"screen\">"), "{head}");
+    assert_eq!(out.matches("<style").count(), 2, "{out}");
+
+    let css = &head[head.rfind("\">").unwrap() + 2..head.rfind("</style>").unwrap()];
+    let scope = out.split_once("-scontent-1 ").unwrap().1.split(' ').next().unwrap();
+    assert_eq!(css, format!("@media print{{#id.{scope} {{color:red}}}}.x.{scope} {{color:blue}}"), "{out}");
+    let parts = SourceSplitter::default().split(page).expect("tách được");
+    let js = format!("{:?}", saola_compiler::view::parse_scripts(&parts.cleaned_content).unwrap().styles);
+    assert!(js.contains(&format!("{css:?}")), "{css}\n{js}");
+
+    // view hệ thống cũ chưa có block `head_assets`: trang vẫn render, chỉ là không có style trong head
+    env.add_template("sysapp", "<body>{% block page %}{% endblock %}</body>").unwrap();
+    env.add_template_owned("lay", template(layout)).unwrap();
+    env.add_template_owned("page", template(page)).unwrap();
+    let old = env.get_template("page").unwrap().render(serde_json::json!({ "__system__": "sys", "__layout__": "", "__VIEW_ID__": "v1" })).unwrap();
+    assert!(old.contains("<main") && !old.contains("<style"), "{old}");
+}
+
 /// `href(tên, params)` là luật URL của view (docs/URL_AND_ROUTE_RULES.md): saola-kit đăng ký hàm Jinja `href`, nên SSR phải nhận và phát nguyên lời gọi.
 #[test]
 fn href_qua_duoc_ssr() {
