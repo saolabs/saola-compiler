@@ -8,11 +8,16 @@ Compiler for Saola `.sao` views, written in Rust. One parse, several targets:
 - **Native** — SwiftUI, Jetpack Compose or native desktop Rust for a whole app context (`rust-saoc native-build`), driven by `saola:build` in saola-kit.
 
 ```bash
-cargo install saola-compiler      # installs the `rust-saoc` binary
+cargo install saola-compiler      # installs `saola` and `rust-saoc`
+saola --help                      # the command of a Saola project: new, check, compile, build, ...
 rust-saoc view-file page.sao > page.js
 rust-saoc view-ssr  page.sao > page.html
 rust-saoc --version               # saola:build prints the compiler it uses
 ```
+
+`saola` is what people type. It runs in any folder of a project and starts the tool that does the work: `@saolabs/builder` as pinned
+by the project (`compile`, `dist`, `web`), `rust-saoc lint` and the type check (`check`), or the app's own console command
+(`saola build` is `cargo run -- saola:build`). `rust-saoc` is the compiler those tools call.
 
 `rust-saoc compile <file|-> --json [--view-path= --emit=js|blade|both --view-format= --fn= --factory= --asset-prefix= --strict-urls]`
 

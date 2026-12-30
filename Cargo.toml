@@ -10,6 +10,7 @@ readme = "README.md"
 keywords = ["saola","compiler","ssr","jinja","hydration"]
 categories = ["compilers","web-programming"]
 exclude = ["gates/", "tools/"]
+default-run = "rust-saoc"
 
 [lib]
 name = "saola_compiler"
@@ -18,6 +19,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "rust-saoc"
 path = "src/bin/rust-saoc.rs"
+
+[[bin]]
+name = "saola"
+path = "src/bin/saola.rs"
 
 [dependencies]
 regex = "1"

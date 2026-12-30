@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.23 - chưa phát hành
+
+- Thêm: lệnh `saola` nay là chương trình riêng, cài cùng `rust-saoc` bằng `cargo install saola-compiler`, thay cho bản nằm trong gói npm `@saolabs/builder`. Các lệnh giữ nguyên và vẫn dùng đúng builder mà dự án khoá; máy đã cài bản npm toàn cục thì gỡ bằng `npm uninstall -g @saolabs/builder`.
+- Thêm: `saola new <tên>` tạo app Laravel for Rust, thêm `saola-kit`, đăng ký provider và chạy `saola install`.
+- Thêm: chạy được ở thư mục con của dự án; đường dẫn của `saola check` tính từ thư mục đang đứng.
+- Đổi: trong app Rust, `saola config init` và `saola config show` là `config:init` và `config:show` của `saola-kit`. Trước đây dạng dấu cách bỏ sót `serverViews` và `.env.production`.
+
 ## 0.0.22 - 2026-12-29
 
 - Thêm: `<script setup>` gọi thẳng `href()`, `go()`, `text()`, `trans()`, cùng nghĩa với `App.Router.href/go` và `App.Helper.text/trans`, trên web, iOS/macOS, Android và desktop; trong `@click(...)` cũng vậy. Trước đây trên web script gọi `text(…)` thì lúc chạy báo «text is not defined» dù `saola check` không bắt. Hàm, state, prop hay import trùng tên của view được ưu tiên; dùng như giá trị (`list.map(text)`) là lỗi biên dịch, viết `(x) => text(x)`.
