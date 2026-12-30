@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.24 - chưa phát hành
+## 0.0.24 - 2026-12-31
 
 - Sửa: trang có `@extends` dùng `<style scoped>` nay nhận đúng kiểu khi mở thẳng hay tải lại. HTML của server thiếu class của khối scoped nên CSS không khớp phần tử nào; chỉ khi chuyển trang trong SPA mới đúng. Biên dịch lại view (`saola compile`) sau khi nâng.
 - Sửa: `<style>` của layout và trang nằm sẵn trong `<head>` của HTML server trả về, sau các `<link>`, nên trang không còn nháy bản chưa có kiểu lúc vừa mở. Client nhận lại thẻ đó, không chèn thêm. Cần có `{% block head_assets %}{% endblock %}` trong `<head>` của `resources/views/_system/app.html`, đặt sau CSS chung; thiếu dòng này thì `<style>` vẫn do client chèn như trước, còn `<link rel="stylesheet">` của view không có trong HTML đầu tiên. `<style>` của component vẫn do client chèn.
