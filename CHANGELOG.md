@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.23 - chưa phát hành
+## 0.0.23 - 2026-12-30
 
 - Thêm: lệnh `saola` nay là chương trình riêng, cài cùng `rust-saoc` bằng `cargo install saola-compiler`, thay cho bản nằm trong gói npm `@saolabs/builder`. Các lệnh giữ nguyên và vẫn dùng đúng builder mà dự án khoá; máy đã cài bản npm toàn cục thì gỡ bằng `npm uninstall -g @saolabs/builder`.
 - Thêm: `saola new <tên>` tạo app Laravel for Rust, thêm `saola-kit`, đăng ký provider và chạy `saola install`.
