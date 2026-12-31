@@ -232,7 +232,7 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
     let uses_live = !script_mode && script.setup_content.iter().any(|c| c.contains(".listen("));
     let mut out = String::new();
     out.push_str(&format!("// Sinh bởi rust-saoc view-swiftui từ {source}. Đừng sửa: sửa view .sao.\nimport SwiftUI\nimport SaolaNative\n\n"));
-    let has_children = uses_children(&nodes);
+    let has_children = super::contains_children(&nodes);
     out.push_str(&format!("struct {name}{}: View {{\n", if has_children { "<Children: View>" } else { "" }));
     if has_children {
         out.push_str("    let children: Children\n");
@@ -548,18 +548,6 @@ pub fn routes_swift(json: &str, context: &str, source: &str) -> Result<String, S
     }
     out.push_str("        default: return AnyView(SaolaMissingScreen(route: route))\n        }\n    }\n}\n");
     Ok(out)
-}
-
-/// View có `@children` (nhận nội dung con từ nơi dùng) → struct sinh ra là generic.
-fn uses_children(nodes: &[Node]) -> bool {
-    nodes.iter().any(|n| match n {
-        Node::Children => true,
-        Node::Element(e) => uses_children(&e.children),
-        Node::If(b) => b.branches.iter().any(|(_, body)| uses_children(body)),
-        Node::Foreach(f) => uses_children(&f.children),
-        Node::Block { children, .. } | Node::LongSection { children, .. } => uses_children(children),
-        _ => false,
-    })
 }
 
 /// `components.todo-item` → `ComponentsTodoItem`: tên struct của view con (CLI `compile` đặt tên tệp theo cùng quy tắc).
@@ -4206,6 +4194,21 @@ mod tests {
         let sw = styled(src, css).code;
         let (from, to) = (sw.find("trailing: {").expect(&sw), sw.find("}) { EmptyView() }").expect(&sw));
         assert!(!sw[from..to].contains("Spacer(") && !sw[from..to].contains("maxWidth: .infinity"), "{sw}");
+    }
+
+    #[test]
+    fn children_forwarded_into_another_component_still_count() {
+        // component bọc component khác: `@children` chỉ nằm trong nội dung của thẻ component
+        crate::view::uilib::test_library();
+        let src = "@use saolaui::Surface\n<template>\n<Surface padding=\"md\">@children</Surface>\n</template>";
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let sw = swift(src).unwrap().code;
+        assert!(sw.contains("<Children: View>: View") && sw.contains("children"), "{sw}");
+        let kt = compile_compose_css(&parts, "Home", "home.sao", "ai.example", None, &[]).unwrap().code;
+        assert!(kt.contains("children: @Composable () -> Unit") && kt.contains("children()"), "{kt}");
+        let names = crate::view::FileNames { view_path: "home", component: "Home", factory: "Home", format: Default::default() };
+        let js = crate::view::compile_file(&parts, "a/", crate::view::Whitespace::Php, false, &names).unwrap();
+        assert!(js.contains("let {__ONE_CHILDREN_CONTENT__ = ''"), "{js}");
     }
 
     #[test]

@@ -318,7 +318,7 @@ fn compile_compose_inner(parts: &SourceParts, name: &str, source: &str, package:
     if uses_live {
         fields.push("    val __live = SaolaLive()".into());
     }
-    let has_children = uses_children(&nodes);
+    let has_children = super::super::contains_children(&nodes);
     if has_children {
         params.push("children: @Composable () -> Unit = {}".into());
     }

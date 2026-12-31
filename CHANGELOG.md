@@ -1,5 +1,9 @@
 # Changelog
 
+## Chưa phát hành
+
+- Sửa (web, iOS/macOS, Android): component chỉ dùng `@children` bên trong một thẻ component khác (`<Theme>@children</Theme>`) nay nhận được nội dung con. Trước đây web báo lỗi biến chưa khai báo lúc chạy, còn mã Swift/Kotlin sinh ra không nhận nội dung.
+
 ## 0.0.24 - 2026-12-31
 
 - Sửa: trang có `@extends` dùng `<style scoped>` nay nhận đúng kiểu khi mở thẳng hay tải lại. HTML của server thiếu class của khối scoped nên CSS không khớp phần tử nào; chỉ khi chuyển trang trong SPA mới đúng. Biên dịch lại view (`saola compile`) sau khi nâng.

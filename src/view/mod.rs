@@ -289,12 +289,14 @@ fn slot_names(template: &str) -> Vec<String> {
     out
 }
 
+/// View có `@children` (nhận nội dung con từ nơi dùng), kể cả khi nó chuyển tiếp nội dung đó vào một component khác (`<Theme>@children</Theme>`).
 fn contains_children(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
         Node::Children => true,
         Node::Element(e) => contains_children(&e.children),
         Node::If(b) => b.branches.iter().any(|(_, c)| contains_children(c)),
         Node::Foreach(f) => contains_children(&f.children),
+        Node::Include(i) => contains_children(&i.children),
         Node::Block { children, .. } | Node::LongSection { children, .. } => contains_children(children),
         _ => false,
     })
