@@ -354,6 +354,26 @@ mod tests {
     }
 
     #[test]
+    fn common_and_context_names_resolve_without_paths_in_tsconfig() {
+        for shared in ["_common", "_app"] {
+            let d = tmp(&format!("names{shared}"));
+            let views = d.join("resources/saola/app/views");
+            std::fs::create_dir_all(&views).unwrap();
+            std::fs::create_dir_all(d.join("resources/saola").join(shared)).unwrap();
+            std::fs::create_dir_all(d.join("resources/saola/app/app")).unwrap();
+            std::fs::write(d.join("tsconfig.json"), "{}").unwrap();
+            std::fs::write(d.join("resources/saola").join(shared).join("money.ts"), "export function money(n: number) { return n.toFixed(2); }").unwrap();
+            std::fs::write(d.join("resources/saola/app/app/api.ts"), "export function top(n: number) { return n + 1; }").unwrap();
+            std::fs::write(views.join("home.sao"), "@import { money } from '@common/money'\n@import { top } from '@app/app/api'\n@props { price: number = 3 }\n<template>\n<p>{{ money(top(price)) }}</p>\n</template>").unwrap();
+            let r = build_swiftui(&Options { views: &views, out: &d.join("gen"), css_files: &[], runtime: None, compose_package: None, desktop: None }).unwrap();
+            assert!(r.failed.is_empty(), "{shared}: {:?}", r.failed);
+            assert!(!r.warnings.iter().any(|(_, w)| w.contains("không tìm thấy") || w.contains("chưa có bản native")), "{shared}: {:?}", r.warnings);
+            assert!(d.join(format!("gen/JSM_resources_saola_{shared}_money.swift")).is_file(), "{shared}: {:?}", std::fs::read_dir(d.join("gen")).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
     fn compose_views_call_ts_modules_and_their_script_modules_are_kotlin() {
         let d = tmp("composebridge");
         let views = d.join("views");

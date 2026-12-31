@@ -1138,6 +1138,7 @@ impl Cx {
                 (format!("({c})"), t)
             }
             Expr::Cast { expr, .. } => self.tx(expr)?,
+            Expr::Member { obj, name, .. } if name == "Http" && matches!(&**obj, Expr::Ident(a) if a == "App") => ("SaolaApp.http".into(), Http),
             Expr::Member { obj, name, .. } => {
                 let (o, t) = self.tx(obj)?;
                 match (t, name.as_str()) {
@@ -1368,6 +1369,19 @@ impl Cx {
         args.iter().zip(want).map(|(a, w)| self.tx(a).and_then(|(c, t)| coerce(&c, t, *w))).collect()
     }
 
+    /// `App.Http.listen(url, hàm)`: SSE, luồng đóng theo màn.
+    fn listen(&self, args: &[Expr]) -> R<(String, Ty, bool)> {
+        use Ty::*;
+        let [url, Expr::Ident(f)] = args else { return unsupported("listen(url, hàm) cần một URL và tên một hàm của script") };
+        let ok = self.fns.get(f).is_some_and(|sig| sig.params.len() == 1 && sig.params[0].ty == Val && !sig.is_async && sig.ret == Void);
+        if !ok {
+            return unsupported(format!("listen: `{f}` phải là hàm của script không async, nhận một tham số kiểu any, không trả giá trị"));
+        }
+        let u = self.args(std::slice::from_ref(url), &[Str])?.remove(0);
+        let cb = if kt() { format!("{{ __v -> {}(__v) }}", ident(f)) } else { format!("{{ __v in {}(__v) }}", ident(f)) };
+        Ok((format!("__live.listen({u}) {cb}"), Void, false))
+    }
+
     /// (mã, kiểu, có phải async).
     fn call(&self, callee: &Expr, args: &[Expr]) -> R<(String, Ty, bool)> {
         use Ty::*;
@@ -1467,6 +1481,7 @@ impl Cx {
                                 Ok(("SaolaApp.api.getSystemData()".into(), Val, true))
                             }
                             ("API", "setEndpoint") => Ok((format!("SaolaApp.api.setEndpoint({})", self.args(args, &[Str, Val])?.join(", ")), Void, false)),
+                            ("Http", "listen") => self.listen(args),
                             ("Http", "request") => Ok((format!("SaolaApp.http.request({})", self.args(args, &[Str, Str, Val])?.join(", ")), Val, true)),
                             ("Http", "get" | "delete") => Ok((format!("SaolaApp.http.{name}({})", self.args(args, &[Str])?.join(", ")), Val, true)),
                             ("Http", "post" | "put" | "patch") => Ok((format!("SaolaApp.http.{name}({})", self.args(args, &[Str, Val])?.join(", ")), Val, true)),
@@ -1687,16 +1702,7 @@ impl Cx {
                     _ => {}
                 }
                 match (t, name.as_str()) {
-                    (Http, "listen") => {
-                        let [url, Expr::Ident(f)] = args else { return unsupported("listen(url, hàm) cần một URL và tên một hàm của script") };
-                        let ok = self.fns.get(f).is_some_and(|sig| sig.params.len() == 1 && sig.params[0].ty == Val && !sig.is_async && sig.ret == Void);
-                        if !ok {
-                            return unsupported(format!("listen: `{f}` phải là hàm của script không async, nhận một tham số kiểu any, không trả giá trị"));
-                        }
-                        let u = self.args(std::slice::from_ref(url), &[Str])?.remove(0);
-                        let cb = if kt() { format!("{{ __v -> {}(__v) }}", ident(f)) } else { format!("{{ __v in {}(__v) }}", ident(f)) };
-                        Ok((format!("__live.listen({u}) {cb}"), Void, false))
-                    }
+                    (Http, "listen") => self.listen(args),
                     (Http, "request") => Ok((format!("{o}.request({})", self.args(args, &[Str, Str, Val])?.join(", ")), Val, true)),
                     (Http, "get" | "delete") => Ok((format!("{o}.{name}({})", self.args(args, &[Str])?.join(", ")), Val, true)),
                     (Http, "post" | "put" | "patch") => Ok((format!("{o}.{name}({})", self.args(args, &[Str, Val])?.join(", ")), Val, true)),
@@ -4349,6 +4355,18 @@ mod tests {
         let sao = "<script setup>\n@state(on: boolean = true)\n</script>\n<template>\n<button aria-pressed=\"{{ on ? 'true' : 'false' }}\">A</button>\n</template>\n<style>button { border: 1px solid #ccc; border-radius: 999px } button[aria-pressed=\"true\"] { border: 1px solid #000 }</style>";
         let code = swift(sao).unwrap().code;
         assert!(code.contains("strokeBorder(") && !code.contains("overlay(alignment: .top)"), "{code}");
+    }
+
+    #[test]
+    fn app_http_is_the_same_service_as_get_http_service() {
+        let old = include_str!("../../tests/fixtures/native_todo.sao");
+        let new = old.replace("App.API.getHttpService()", "App.Http");
+        assert_ne!(old, new);
+        assert_eq!(swift(&new).unwrap().code, swift(old).unwrap().code);
+        // callback khai kiểu khác `any`: nói rõ, không sinh mã sai
+        let typed = "<script setup>\nfunction show(n: number) {}\nfunction mounted() { App.Http.listen(App.Router.href('api.s'), show); }\n</script>\n<template><p>a</p></template>";
+        let why = match swift(typed) { Err(e) => format!("{e:?}"), Ok(out) => format!("{:?}", out.warnings) };
+        assert!(why.contains("listen"), "{why}");
     }
 
     #[test]

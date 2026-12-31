@@ -1704,6 +1704,13 @@ mod tests {
     }
 
     #[test]
+    fn app_http_is_the_same_service_as_get_http_service() {
+        let old = include_str!("../../../tests/fixtures/native_todo.sao");
+        let new = old.replace("App.API.getHttpService()", "App.Http");
+        assert_eq!(kotlin(&new, &[]).unwrap().code, kotlin(old, &[]).unwrap().code);
+    }
+
+    #[test]
     fn the_todo_fixture_lowers_to_compose() {
         let out = kotlin(include_str!("../../../tests/fixtures/native_todo.sao"), &[]).unwrap();
         let c = &out.code;

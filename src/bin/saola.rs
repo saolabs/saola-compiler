@@ -24,7 +24,7 @@ Usage: saola <command> [arguments]     (anywhere in the project)
 
 const CHECK_HELP: &str = "Usage: saola check [path...] [--strict-portable] [--all] [--baseline=file] [--update-baseline]
 
-Lints resources/saola (scripts, and the props of library components) and type-checks resources/saola/app and _app, or only the paths given.
+Lints resources/saola (scripts, and the props of library components) and type-checks resources/saola/app and _common, or only the paths given.
 --strict-portable makes web-only names in the lint an error; --baseline and --update-baseline handle known type errors (sao-check.baseline.json); --all lists them too.";
 
 const NEW_HELP: &str = "Usage: saola new <name>
@@ -201,8 +201,8 @@ impl Project {
             println!("lint: skipped, this project does not compile with rust-saoc");
         }
         // Strict types are for code shared by every platform; a web-only project names the folders it wants checked.
-        if !named && !self.has("resources/saola/app") && !self.has("resources/saola/_app") {
-            println!("types: skipped, no resources/saola/app or resources/saola/_app; name a folder to check it");
+        if !named && !["app", "_common", "_app"].iter().any(|dir| self.has(&format!("resources/saola/{dir}"))) {
+            println!("types: skipped, no resources/saola/app or resources/saola/_common; name a folder to check it");
             return if compiler.is_some() { Ok(lint) } else { Err("nothing was checked".to_owned()) };
         }
         let types = wait(self.script("script-check.js", &args)?)?;

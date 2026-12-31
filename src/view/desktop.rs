@@ -74,7 +74,7 @@ struct Gen {
     fns: HashMap<String, Vec<ts::Param>>,
     /// biến cục bộ (tham số, `const`, biến lặp) — trong mã sinh ra có tiền tố `v_`
     locals: Vec<String>,
-    /// biến giữ `App.API.getHttpService()`
+    /// biến giữ `App.API.getHttpService()` hay `App.Http`
     http: HashSet<String>,
     /// lời gọi có thể lỗi được lan bằng `?` (trong hàm của script và handler), ngoài đó lấy `Null`
     fallible: bool,
@@ -114,6 +114,7 @@ impl Gen {
         match e {
             Expr::Ident(n) => self.http.contains(n),
             Expr::Call { callee, .. } => path(callee).as_deref() == Some("App.API.getHttpService"),
+            Expr::Member { .. } => path(e).as_deref() == Some("App.Http"),
             Expr::Paren(x) | Expr::Cast { expr: x, .. } => self.is_http(x),
             _ => false,
         }
@@ -969,6 +970,17 @@ mod tests {
         assert!(out.contains("fn f_inc(ctx: &Ctx)") && out.contains("n.style.set(\"color\", \"#123456\")"), "{out}");
         assert!(out.contains("n.on_click = Some(") && out.contains("js::concat(&[json!(\"Đếm \"), ctx.get(\"n\")])"), "{out}");
         assert!(!out.contains("#text"), "khoảng trắng giữa các thẻ không thành nút chữ: {out}");
+    }
+
+    #[test]
+    fn app_http_is_the_same_service_as_get_http_service() {
+        let compile = |http: &str| {
+            let sao = format!("<script setup>\n@state(rows: any[] = [])\nfunction show(data: any) {{ setRows(data); }}\nasync function load() {{ const http = {http}; const r = await http.get(App.Router.href('api.a')); setRows(r.data); await {http}.post(App.Router.href('api.b'), {{ a: 1 }}); }}\nfunction mounted() {{ {http}.listen(App.Router.href('api.s'), show); }}\n</script>\n<template>\n<button @click(load())>A</button>\n</template>");
+            compile_desktop(&SourceSplitter::default().split(&sao).unwrap(), "home", None, &[]).unwrap().code
+        };
+        let new = compile("App.Http");
+        assert!(new.contains("ctx.listen(") && new.contains("ctx.request("), "{new}");
+        assert_eq!(new, compile("App.API.getHttpService()"));
     }
 
     #[test]

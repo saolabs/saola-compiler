@@ -73,6 +73,22 @@ impl Project {
                 }
             }
         }
+        // Tên cố định của Saola như trong builder: dự án không phải khai lại; đã khai thì bản của dự án được dùng.
+        let saola = root.join("resources/saola");
+        if saola.is_dir() {
+            let common = saola.join(if saola.join("_common").is_dir() || !saola.join("_app").is_dir() { "_common" } else { "_app" });
+            let mut names = vec![("@sao/".to_string(), saola.clone()), ("@common/".to_string(), common.clone())];
+            names.extend(std::fs::read_dir(&saola).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                name.starts_with(|c: char| c.is_ascii_lowercase()).then(|| (format!("@{name}/"), e.path()))
+            }));
+            names.push(("@app/".to_string(), common)); // chỉ khi không có context `app`
+            for (prefix, dir) in names {
+                if !paths.iter().any(|(p, _)| *p == prefix) {
+                    paths.push((prefix, vec![dir]));
+                }
+            }
+        }
         paths.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
         Project { root, paths, kotlin: None }
     }
