@@ -3,9 +3,11 @@
 
 use crate::error::CompileError;
 use crate::rx;
+use crate::source::platform::{self, Platform};
 use crate::source::setup::{SetupDeclaration, SetupDeclarations};
 use crate::source::wrapper::{WrapperScanner, WrapperTag};
 use crate::support::{blade_comment, extract_parens, extract_parens_at, php};
+use std::borrow::Cow;
 
 /// Khai báo ở cấp ngoài cùng. Thứ tự khớp bản JS; đổi có thể đổi kết quả khi hai tên chồng lấn.
 const DECLARATION_TYPES: [&str; 13] = [
@@ -26,10 +28,24 @@ pub struct SourceParts {
 #[derive(Default)]
 pub struct SourceSplitter {
     wrappers: WrapperScanner,
+    platform: Platform,
 }
 
 impl SourceSplitter {
+    /// `default()` là bản cho web.
+    pub fn on(platform: Platform) -> Self {
+        Self { platform, ..Self::default() }
+    }
+
     pub fn split(&self, source: &str) -> Result<SourceParts, CompileError> {
+        match platform::select(source, self.platform)? {
+            Cow::Borrowed(text) => self.split_selected(text),
+            // số dòng của lỗi lấy từ bản che, cùng số dòng với tệp gốc
+            Cow::Owned(text) => self.split_selected(&text).or_else(|e| self.split_selected(&platform::mask(source, self.platform)?).and(Err(e))),
+        }
+    }
+
+    fn split_selected(&self, source: &str) -> Result<SourceParts, CompileError> {
         // Blade giữ nguyên bản gốc: hydrate processor cần thấy @ssr để bỏ qua id cho element chỉ có ở server.
         // khai báo không ngoặc ở đầu dòng (`@state n: number = 0`, `@props { a: string = 'x' }`) thành dạng `@tên(…)`; số dòng giữ nguyên
         let expanded = self.expand_bare_declarations(source);
@@ -287,17 +303,22 @@ fn prepend_flags(mut blade: String, has_await: bool, fetch_prefix: Option<&str>)
     blade
 }
 
-/// Nội dung thẻ `<script>`/`<style>` ĐẦU TIÊN, đã trim. Khớp trên bản làm trắng, cắt từ bản GỐC.
+/// Nội dung thẻ `<script>`/`<style>` ĐẦU TIÊN, đã trim.
 fn extract_tag_body(content: &str, tag: &str) -> String {
+    tag_bodies(content, tag, 1).pop().unwrap_or_default()
+}
+
+/// Mọi khối `<style>` cấp ngoài cùng, theo thứ tự. `SourceParts::style` chỉ giữ khối đầu (hợp đồng với compiler PHP).
+pub(crate) fn styles(content: &str) -> String {
+    tag_bodies(content, "style", usize::MAX).join("\n")
+}
+
+/// Khớp trên bản làm trắng, cắt từ bản GỐC.
+fn tag_bodies(content: &str, tag: &str, limit: usize) -> Vec<String> {
     let re = regex::bytes::Regex::new(&format!(r"(?-u)(?i)<{tag}[^>]*>((?s:.)*?)</{tag}>")).unwrap();
     let blanked = blade_comment::blank(content.as_bytes());
-    match re.captures(&blanked) {
-        None => String::new(),
-        Some(c) => {
-            let g = c.get(1).unwrap();
-            php::js_trim(&slice_by(content, g.start(), g.len())).to_string()
-        }
-    }
+    let bodies = re.captures_iter(&blanked).take(limit).map(|c| c.get(1).unwrap());
+    bodies.map(|g| php::js_trim(&slice_by(content, g.start(), g.len())).to_string()).collect()
 }
 
 #[cfg(test)]
@@ -336,6 +357,20 @@ mod tests {
         let p = split("{{-- chú thích tiếng Việt --}}@vars(tên: string = 'đ')<template><p>ê</p></template>");
         assert_eq!(p.declarations, vec!["@vars(tên: string = 'đ')"]);
         assert_eq!(p.blade, "<p>ê</p>");
+    }
+
+    #[test]
+    fn a_platform_build_sees_its_own_parts_and_errors_keep_their_line() {
+        let source = "@props { a: number = 1 }\n@iosonly\n@state n: number = 0\n@endiosonly\n<script setup>\nfunction f() {}\n</script>\n<script ios setup>\nfunction g() {}\n</script>\n<template>\n<ios><p>i</p></ios><web><p>w</p></web>\n</template>";
+        let ios = SourceSplitter::on(Platform::Ios).split(source).unwrap();
+        assert_eq!((ios.blade.as_str(), ios.declarations.len()), ("<p>i</p>", 2));
+        assert!(ios.cleaned_content.contains("function g()") && !ios.cleaned_content.contains(" ios"));
+        let web = split(source);
+        assert_eq!((web.blade.as_str(), web.declarations.len()), ("<p>w</p>", 1));
+        assert!(!web.cleaned_content.contains("function g()"));
+        // phần bị cắt không làm lệch dòng của lỗi
+        let broken = "<ios>\n<p/>\n</ios>\n<script setup>\n@useAuth(1)\n</script>";
+        assert_eq!(SourceSplitter::default().split(broken).unwrap_err().source_line, Some(5));
     }
 
     #[test]

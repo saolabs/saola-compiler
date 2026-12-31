@@ -1,5 +1,5 @@
 //! Luật script dùng chung mọi nền tảng (docs/SAOLA_SCRIPT_SPEC.md): lỗi cú pháp và API chỉ có trên web, chỉ đúng `dòng:cột`
-//! của tệp nguồn. Mã riêng cho web đặt trong `*.web.ts`; dòng có `sao-allow-web` được miễn (kèm lý do).
+//! của tệp nguồn. Mã riêng cho web đặt trong `<script web setup>` hoặc `*.web.ts`; dòng có `sao-allow-web` được miễn (kèm lý do).
 use oxc_allocator::Allocator;
 use oxc_ast::ast as js;
 use oxc_ast_visit::{Visit, walk};
@@ -21,7 +21,7 @@ pub struct ScriptFinding {
 const STORAGE: &str = "dùng App.Storage";
 const HTTP: &str = "dùng App.Http";
 const ROUTER: &str = "dùng App.Router và href()";
-const DOM: &str = "mã dùng chung không đụng DOM: dùng state/@bind trong view hoặc dịch vụ App.*, phần riêng cho web đặt trong *.web.ts";
+const DOM: &str = "mã dùng chung không đụng DOM: dùng state/@bind trong view hoặc dịch vụ App.*, phần riêng cho web đặt trong `<script web setup>` hoặc *.web.ts";
 
 /// Biến toàn cục chỉ có trên trình duyệt. Tên được khai báo trong cùng tệp thì không tính.
 const GLOBALS: &[(&str, &str)] = &[

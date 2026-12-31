@@ -1242,18 +1242,39 @@ fn view_file(file: &str, format: saola_compiler::view::ViewFormat, view_path: &s
 }
 
 /// In phát hiện của `script_lint` và lỗi thuộc tính component ra stderr; `true` nếu có phát hiện làm hỏng build.
+/// Tệp có phần riêng theo nền tảng thì mỗi bản được kiểm như một tệp.
 fn script_lint_report(file: &str, text: &str, strict: bool) -> bool {
+    use saola_compiler::source::platform::{variants, Platform};
     use saola_compiler::view::script_lint;
-    let mut failed = false;
-    for finding in script_lint::lint(file, text) {
-        eprintln!("{}", script_lint::format(file, &finding, strict));
-        failed |= finding.syntax || strict;
-    }
-    if file.ends_with(".sao") {
-        for (at, message) in saola_compiler::view::component_lint(text) {
-            let (line, column) = script_lint::position(text, at);
-            eprintln!("{file}:{line}:{column}: lỗi: {message}");
-            failed = true;
+    let view = file.ends_with(".sao");
+    let versions = match if view { variants(text) } else { Ok(vec![(Platform::ALL.to_vec(), text.into())]) } {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{file}:{}:1: lỗi: {}", e.source_line.unwrap_or(1), e.message);
+            return true;
+        }
+    };
+    let (mut failed, mut seen) = (false, std::collections::HashSet::new());
+    let mut say = |line: String| {
+        if seen.insert(line.clone()) {
+            eprintln!("{line}");
+        }
+    };
+    for (platforms, text) in &versions {
+        for finding in script_lint::lint(file, text) {
+            // script chỉ dành cho web được dùng API của trình duyệt
+            if !finding.syntax && platforms == &[Platform::Web] {
+                continue;
+            }
+            say(script_lint::format(file, &finding, strict));
+            failed |= finding.syntax || strict;
+        }
+        if view {
+            for (at, message) in saola_compiler::view::component_lint(text) {
+                let (line, column) = script_lint::position(text, at);
+                say(format!("{file}:{line}:{column}: lỗi: {message}"));
+                failed = true;
+            }
         }
     }
     failed
@@ -1401,7 +1422,7 @@ fn native_routes(file: &str, flags: &[String]) {
 
 /// `view-ssr <tệp.sao>`: in template Jinja (đích SSR) của view; thoát 3 nếu chưa hỗ trợ.
 fn view_swiftui(file: &str, flags: &[String]) {
-    use saola_compiler::source::SourceSplitter;
+    use saola_compiler::source::{Platform, SourceSplitter};
     use saola_compiler::view::{parse_view, swift::{compile_compose_css, compile_swiftui_css}};
     let mut name = None;
     let (mut compose, mut package) = (false, "dev.saola.generated".to_string());
@@ -1428,11 +1449,12 @@ fn view_swiftui(file: &str, flags: &[String]) {
     let stem = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("View");
     let name = name.unwrap_or_else(|| format!("{}Screen", stem.chars().next().map(|c| c.to_ascii_uppercase().to_string() + &stem[1..]).unwrap_or_default()));
     let text = std::fs::read_to_string(file).expect("đọc được tệp");
-    let parts = SourceSplitter::default().split(&text).expect("tách được");
+    let platform = if compose { Platform::Android } else { Platform::Ios };
+    let parts = SourceSplitter::on(platform).split(&text).expect("tách được");
     let load = layouts.map(|dir| {
         move |n: &str| {
             let t = std::fs::read_to_string(format!("{dir}/{}.sao", n.trim_start_matches("layouts."))).ok()?;
-            let p = SourceSplitter::default().split(&t).ok()?;
+            let p = SourceSplitter::on(platform).split(&t).ok()?;
             parse_view(&p.blade).ok()
         }
     });
@@ -1468,6 +1490,10 @@ fn view_ssr(file: &str) {
 }
 
 /// `compile <tệp.sao|-> --json [--view-path=] [--fn=] [--factory=] [--view-format=class|descriptor] [--asset-prefix=] [--emit=js|blade|both]`
+/// `[--platform=web|ios|android|macos|linux|windows]`
+///
+/// `--platform` (mặc định `web`): giữ phần dành cho nền tảng đó (`<script ios setup>`, `@only('ios')`, `<ios>`…). Bản đóng gói chạy chung
+/// trên nhiều nền tảng thì ghi đủ (`--platform=ios,android`); view có phần khác nhau giữa chúng bị từ chối, không chọn bừa một bên.
 ///
 /// Cùng hợp đồng với `php bin/saoc compile` để `@saolabs/builder` (`SAOLA_PHP_COMPILER`) dùng được compiler Rust. In một dòng JSON:
 /// `{js, blade, css, imports, markers, warnings, lang}`. `blade` là template Jinja (đích SSR của Laravel for Rust); khoá giữ tên cũ
@@ -1476,11 +1502,12 @@ fn view_ssr(file: &str) {
 /// Cờ nhận nhưng bỏ qua (compiler Rust tự quyết, đầu ra vẫn đúng): `--namespace`, `--lang`, `--id-mode`, `--fuse-rows`,
 /// `--client-helpers`. Cờ làm đổi nghĩa mà chưa hỗ trợ nên bị từ chối (thoát 2): `--sandbox`, `--directives`.
 fn compile_cmd(file: &str, flags: &[String]) {
+    use saola_compiler::source::platform::{names, variants, Platform};
     use saola_compiler::source::SourceSplitter;
     use saola_compiler::view::{compile_file, compile_ssr_for, is_typescript, FileNames, ViewFormat, Whitespace};
     let (mut view_path, mut component, mut factory) = ("parity.view".to_string(), "View".to_string(), "ViewFactory".to_string());
     let (mut format, mut asset_prefix, mut emit) = (ViewFormat::Class, "static/saola/web/assets/".to_string(), "both".to_string());
-    let mut strict_urls = false;
+    let (mut strict_urls, mut platforms) = (false, vec![Platform::Web]);
     for flag in flags {
         let (name, value) = flag.split_once('=').unwrap_or((flag.as_str(), ""));
         match name {
@@ -1490,6 +1517,11 @@ fn compile_cmd(file: &str, flags: &[String]) {
             "--fn" => component = value.into(),
             "--factory" => factory = value.into(),
             "--asset-prefix" => asset_prefix = value.into(),
+            "--platform" => match Platform::parse_list(value) {
+                Ok(list) if !list.is_empty() => platforms = list,
+                Ok(_) => fail(2, &format!("--platform cần tên nền tảng ({})", names(&Platform::ALL))),
+                Err(e) => fail(2, &format!("--platform: {e}")),
+            },
             "--emit" if matches!(value, "js" | "blade" | "both") => emit = value.into(),
             "--emit" => fail(2, "--emit phải là js, blade hoặc both"),
             "--view-format" => match ViewFormat::parse(value) {
@@ -1510,13 +1542,23 @@ fn compile_cmd(file: &str, flags: &[String]) {
     };
     saola_compiler::view::uilib::mark_source((file != "-").then(|| std::path::Path::new(file)), Some(&view_path));
     let mut warnings: Vec<String> = Vec::new();
-    for finding in saola_compiler::view::script_lint::lint(file, &text) {
+    let versions = variants(&text).unwrap_or_else(|e| fail(1, &format!("{e}")));
+    let Some((on, own)) = versions.iter().find(|(on, _)| platforms.iter().all(|p| on.contains(p))) else {
+        fail(3, &format!("view có phần khác nhau giữa {}, mà bản build này chạy chung cho các nền tảng đó; build riêng từng nền tảng", names(&platforms)));
+    };
+    let mut findings = saola_compiler::view::script_lint::lint(file, own);
+    // script chỉ dành cho web được dùng API của trình duyệt; script dùng chung thì bản của nền tảng khác cũng thấy phát hiện đó
+    if on == &[Platform::Web] {
+        let shared: Vec<_> = versions.iter().filter(|v| v.0 != *on).flat_map(|v| saola_compiler::view::script_lint::lint(file, &v.1)).collect();
+        findings.retain(|f| f.syntax || shared.contains(f));
+    }
+    for finding in findings {
         if finding.syntax {
             fail(3, &saola_compiler::view::script_lint::format(file, &finding, false));
         }
         warnings.push(saola_compiler::view::script_lint::format(file, &finding, false));
     }
-    let parts = SourceSplitter::default().split(&text).unwrap_or_else(|e| fail(1, &format!("{e}")));
+    let parts = SourceSplitter::on(platforms[0]).split(&text).unwrap_or_else(|e| fail(1, &format!("{e}")));
     // luật URL: cảnh báo mặc định (app cũ còn đường dẫn viết cứng), `--strict-urls` thì từ chối biên dịch
     if let Some(msg) = saola_compiler::view::url_lint::report(&saola_compiler::view::url_lint::lint_source(&text)) {
         if strict_urls {

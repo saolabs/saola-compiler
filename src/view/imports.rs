@@ -7,6 +7,7 @@ use std::sync::Arc;
 use super::uilib::{self, Component, PropTy};
 use super::ViewError;
 use crate::expr::{parse_expr, Expr, ObjectEntry, ObjectKey};
+use crate::source::Platform;
 use crate::support::{extract_parens_at, split_top_level_loose};
 
 type R<T> = Result<T, ViewError>;
@@ -59,6 +60,9 @@ impl Imports {
             let (inner, _) = extract_parens_at(t, open);
             let Some(inner) = inner else { return Err(ViewError::Structure("@import thiếu ngoặc đóng".into())) };
             imports.parse(inner.trim())?;
+        }
+        if let Some((tag, _)) = imports.0.iter().find(|(tag, _)| Platform::parse(tag).is_some()) {
+            return Err(ViewError::Structure(format!("`{tag}` là thẻ nền tảng (`<{tag}> … </{tag}>` bao phần riêng của nền tảng đó); đặt tên khác cho component bằng `as`")));
         }
         Ok((imports, rest))
     }

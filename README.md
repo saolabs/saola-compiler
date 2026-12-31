@@ -19,7 +19,7 @@ rust-saoc --version               # saola:build prints the compiler it uses
 by the project (`compile`, `dist`, `web`), `rust-saoc lint` and the type check (`check`), or the app's own console command
 (`saola build` is `cargo run -- saola:build`). `rust-saoc` is the compiler those tools call.
 
-`rust-saoc compile <file|-> --json [--view-path= --emit=js|blade|both --view-format= --fn= --factory= --asset-prefix= --strict-urls]`
+`rust-saoc compile <file|-> --json [--view-path= --emit=js|blade|both --platform=web|ios|android|macos|linux|windows --view-format= --fn= --factory= --asset-prefix= --strict-urls]`
 
 Luật URL: đường dẫn nội bộ viết cứng trong view (`href="/x"`, `navigate('/x')`) vào `warnings`; `--strict-urls` từ chối biên dịch (thoát 3). Dòng có `sao-allow-url` được miễn. Xem `docs/URL_AND_ROUTE_RULES.md`.
 speaks the same contract as the PHP `saoc` (`{js, blade, css, imports, markers, warnings, lang}`), so

@@ -138,7 +138,7 @@ pub(super) fn native_parts<'a>(parts: &'a SourceParts) -> R<(std::borrow::Cow<'a
         }
     }
     let decls = shell::parse_decls(&transformed, &|s: &str| Ok(s.to_string()))?;
-    let cow = if uses_auth || transformed.len() != parts.declarations.len() {
+    let mut cow = if uses_auth || transformed.len() != parts.declarations.len() {
         let mut p = parts.into_owned();
         p.blade = imports.resolve(&p.blade)?;
         p.declarations = transformed;
@@ -146,6 +146,10 @@ pub(super) fn native_parts<'a>(parts: &'a SourceParts) -> R<(std::borrow::Cow<'a
     } else {
         parts
     };
+    let styles = crate::source::styles(&cow.cleaned_content);
+    if styles != cow.style {
+        cow.to_mut().style = styles;
+    }
     Ok((cow, decls, uses_auth))
 }
 

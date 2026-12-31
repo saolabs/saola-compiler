@@ -4,10 +4,14 @@
 //! Tệp sinh ra mở đầu bằng `// Sinh bởi rust-saoc`: lần sau tệp không còn view tương ứng bị xoá, tệp viết tay (`*.native.swift`) không bao giờ bị đụng.
 use super::swift::{compile_compose_css, compile_swiftui_css, routes_kotlin, routes_swift, view_struct_name};
 use super::{parse_view, View};
+use crate::source::platform::{self, Platform};
 use crate::source::SourceSplitter;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 const MARK: &str = "// Sinh bởi rust-saoc";
+/// Tên trong `Report::failed` khi không dựng được `mod.rs` của bản desktop.
+const DESKTOP_ENTRY: &str = "<desktop>";
 
 #[derive(Debug, Default)]
 pub struct Report {
@@ -77,9 +81,134 @@ pub struct Options<'a> {
     pub desktop: Option<(&'a str, &'a str)>,
 }
 
+/// Nền tảng mà một thư mục mã sinh phục vụ: một dự án Xcode cho cả iOS và macOS, một crate cho cả ba hệ desktop.
+fn platforms(o: &Options) -> &'static [Platform] {
+    if o.desktop.is_some() {
+        &[Platform::Linux, Platform::Windows, Platform::Macos]
+    } else if o.compose_package.is_some() {
+        &[Platform::Android]
+    } else {
+        &[Platform::Ios, Platform::Macos]
+    }
+}
+
+/// Một lượt dịch: các nền tảng dùng nó, điều cần báo, và mã sinh theo tên tệp.
+type Build = (Vec<Platform>, Report, Vec<(String, String)>);
+
 pub fn build_swiftui(o: &Options) -> Result<Report, String> {
     let ext = if o.desktop.is_some() { "rs" } else if o.compose_package.is_some() { "kt" } else { "swift" };
     let io = |e: std::io::Error| e.to_string();
+    let all = platforms(o);
+    let mut sources = Vec::new();
+    walk(o.views, "sao", &mut sources).map_err(io)?;
+    let texts: Vec<String> = sources.iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+    // nền tảng nào thấy mọi tệp y như nhau thì dùng chung một lượt dịch
+    let mut groups: Vec<(Vec<Platform>, Vec<Option<Cow<str>>>)> = Vec::new();
+    for &p in all {
+        let seen: Vec<_> = texts.iter().map(|t| platform::select(t, p).ok()).collect();
+        match groups.iter_mut().find(|(_, s)| *s == seen) {
+            Some((platforms, _)) => platforms.push(p),
+            None => groups.push((vec![p], seen)),
+        }
+    }
+    let mut builds: Vec<Build> = Vec::new();
+    for (platforms, _) in groups {
+        let (report, files) = generate(o, platforms[0], ext)?;
+        builds.push((platforms, report, files));
+    }
+
+    std::fs::create_dir_all(o.out).map_err(io)?;
+    let mut report = Report { warnings: gathered(&builds, all, |r| &r.warnings), failed: gathered(&builds, all, |r| &r.failed), ..Report::default() };
+    for (file, code) in merged(&builds, all, ext) {
+        std::fs::write(o.out.join(&file), code).map_err(io)?;
+        report.written.push(file);
+    }
+    // chưa dựng được `mod.rs` thì giữ nguyên bản cũ
+    if report.failed.iter().any(|(view, _)| view == DESKTOP_ENTRY) {
+        return Ok(report);
+    }
+    // dọn tệp sinh ra từ view đã bị xoá/đổi tên (chỉ tệp có dấu của compiler)
+    for e in std::fs::read_dir(o.out).map_err(io)?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.ends_with(&format!(".{ext}")) && !name.ends_with(&format!(".native.{ext}")) && !report.written.contains(&name) {
+            if std::fs::read_to_string(e.path()).is_ok_and(|t| t.starts_with(MARK)) {
+                std::fs::remove_file(e.path()).map_err(io)?;
+                report.removed.push(name);
+            }
+        }
+    }
+    report.warnings.sort();
+    report.warnings.dedup();
+    Ok(report)
+}
+
+/// Mã của mọi lượt gộp lại: tệp giống nhau ghi một bản; khác nhau thì mỗi bản nằm trong khối điều kiện của nền tảng dùng nó, nên
+/// mở dự án build cho máy nào cũng ra đúng bản của máy đó.
+fn merged(builds: &[Build], all: &[Platform], ext: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, Vec<(Vec<Platform>, &str)>)> = Vec::new();
+    for (platforms, _, files) in builds {
+        for (name, code) in files {
+            let at = out.iter().position(|(n, _)| n == name).unwrap_or_else(|| {
+                out.push((name.clone(), Vec::new()));
+                out.len() - 1
+            });
+            match out[at].1.iter_mut().find(|(_, c)| c == code) {
+                Some((on, _)) => on.extend(platforms),
+                None => out[at].1.push((platforms.clone(), code)),
+            }
+        }
+    }
+    let one = |(name, versions): (String, Vec<(Vec<Platform>, &str)>)| {
+        // `mod.rs` chỉ khác khi một view không dịch được ở một nền tảng, và khi đó lệnh đã báo lỗi
+        if versions[0].0.len() == all.len() || name == "mod.rs" {
+            let code = versions[0].1.to_string();
+            return (name, code);
+        }
+        let mut code = format!("{MARK}, mỗi nền tảng một bản. Không sửa tay.\n");
+        for (i, (on, version)) in versions.iter().enumerate() {
+            let version = version.trim_end();
+            code += &if ext == "rs" {
+                let on: Vec<_> = on.iter().map(|p| format!("target_os = \"{}\"", p.name())).collect();
+                format!("#[cfg(any({}))]\nmod platform {{\n{version}\n}}\n", on.join(", "))
+            } else {
+                let on: Vec<_> = on.iter().map(|p| if *p == Platform::Macos { "os(macOS)" } else { "os(iOS)" }).collect();
+                format!("{} {}\n{version}\n", if i == 0 { "#if" } else { "#elseif" }, on.join(" || "))
+            };
+        }
+        code += if ext == "rs" { "pub use platform::*;\n" } else { "#endif\n" };
+        (name, code)
+    };
+    out.into_iter().map(one).collect()
+}
+
+/// Điều cần báo của mọi lượt; chỉ xảy ra ở vài nền tảng thì ghi tên chúng.
+fn gathered(builds: &[Build], all: &[Platform], pick: fn(&Report) -> &Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut out: Vec<(&(String, String), Vec<Platform>)> = Vec::new();
+    for (platforms, report, _) in builds {
+        for entry in pick(report) {
+            match out.iter_mut().find(|(e, _)| *e == entry) {
+                Some((_, on)) if on.ends_with(platforms) => {} // lặp trong cùng lượt
+                Some((_, on)) => on.extend(platforms),
+                None => out.push((entry, platforms.clone())),
+            }
+        }
+    }
+    let label = |on: &[Platform]| if on.len() == all.len() { String::new() } else { format!(" (chỉ khi build cho {})", platform::names(on)) };
+    out.into_iter().map(|((view, text), on)| (view.clone(), format!("{text}{}", label(&on)))).collect()
+}
+
+/// Ghi đè nếu tên đã có: một view có thể sinh lại module script của nó.
+fn put(files: &mut Vec<(String, String)>, name: String, code: String) {
+    match files.iter_mut().find(|(n, _)| *n == name) {
+        Some(file) => file.1 = code,
+        None => files.push((name, code)),
+    }
+}
+
+/// Dịch cả thư mục view như thể chỉ có `platform`; chưa ghi gì ra đĩa.
+fn generate(o: &Options, platform: Platform, ext: &str) -> Result<(Report, Vec<(String, String)>), String> {
+    let io = |e: std::io::Error| e.to_string();
+    let splitter = SourceSplitter::on(platform);
     let mut css_texts = Vec::new();
     for f in o.css_files {
         css_texts.push(std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?);
@@ -100,7 +229,7 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
         };
         let result = (|| -> Result<View, String> {
             let text = std::fs::read_to_string(&path).map_err(io)?;
-            let parts = SourceSplitter::default().split(&text).map_err(|e| e.to_string())?;
+            let parts = splitter.split(&text).map_err(|e| e.to_string())?;
             let (parts, decls, _) = super::swift::native_parts(&parts).map_err(|e| e.to_string())?;
             super::swift::register_layout_vars(n, &decls);
             super::swift::register_layout_script(n, &parts);
@@ -111,11 +240,10 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
     let mut files = Vec::new();
     walk(o.views, "sao", &mut files).map_err(io)?;
     let files = prefer_native(files, o.compose_package.is_some());
-    std::fs::create_dir_all(o.out).map_err(io)?;
     let mut report = Report::default();
-    let mut keep: Vec<String> = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     // module TS/JS mà view nhập: dịch sang Swift/Kotlin chạy trên runtime JS (desktop chưa có)
-    let _bridge = if o.desktop.is_none() { JsBridge::prepare(o, &files, &mut report, &mut keep)? } else { None };
+    let _bridge = if o.desktop.is_none() { JsBridge::prepare(o, platform, &files, &mut report, &mut out)? } else { None };
     let mut compiled_views: Vec<String> = Vec::new();
     // bảng `<symbol>` của dự án (sprite SVG nằm ở layout hay view nào đó): `<svg><use href="#id">` tra vào đây
     if o.desktop.is_none() {
@@ -124,7 +252,8 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
         // sprite cũng hay nằm trong tài liệu HTML chung của mọi trang (`resources/views/_system/*.html`)
         let mut documents = Vec::new();
         let _ = walk(Path::new("resources/views/_system"), "html", &mut documents);
-        let texts: Vec<String> = documents.iter().chain(files.iter()).chain(&layout_files).filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+        let views = files.iter().chain(&layout_files).filter_map(|f| own_text(f, platform));
+        let texts: Vec<String> = documents.iter().filter_map(|f| std::fs::read_to_string(f).ok()).chain(views).collect();
         super::swift::set_icon_symbols(texts.iter().map(String::as_str));
     }
     // khai báo prop của mọi view, để cha ép đối số về kiểu của con (view nào không đọc được thì bỏ qua: lỗi sẽ báo ở lượt biên dịch chính)
@@ -132,7 +261,7 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
         for f in &files {
             let rel = view_rel(o.views, f);
             let name = view_struct_name(&rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "."));
-            let registered = std::fs::read_to_string(f).ok().and_then(|t| SourceSplitter::default().split(&t).ok()).and_then(|parts| {
+            let registered = std::fs::read_to_string(f).ok().and_then(|t| splitter.split(&t).ok()).and_then(|parts| {
                 let (_, decls, _) = super::swift::native_parts(&parts).ok()?;
                 super::swift::register_component_props(&name, &decls);
                 Some(())
@@ -148,7 +277,7 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
         }
         let name = view_struct_name(&rel_s);
         let text = std::fs::read_to_string(&f).map_err(io)?;
-        let parts = match SourceSplitter::default().split(&text) {
+        let parts = match splitter.split(&text) {
             Ok(p) => p,
             Err(e) => {
                 report.failed.push((rel_s, e.to_string()));
@@ -167,19 +296,15 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
             continue;
         }
         match compiled {
-            Ok(out) => {
+            Ok(view) => {
                 // module của `<script setup>` dịch qua jsmod
                 for sc in super::jsmod::bridge::take_scripts() {
-                    std::fs::write(o.out.join(&sc.file), sc.code).map_err(io)?;
                     report.warnings.extend(sc.warnings.into_iter().map(|w| (rel_s.clone(), w)));
-                    report.written.push(sc.file.clone());
-                    keep.push(sc.file);
+                    put(&mut out, sc.file, sc.code);
                 }
                 let file = if o.desktop.is_some() { format!("{}.rs", super::desktop::module_name(&rel_s)) } else { format!("{name}.{ext}") };
-                std::fs::write(o.out.join(&file), out.code).map_err(io)?;
-                report.warnings.extend(out.warnings.into_iter().map(|w| (rel_s.clone(), w)));
-                report.written.push(file.clone());
-                keep.push(file);
+                report.warnings.extend(view.warnings.into_iter().map(|w| (rel_s.clone(), w)));
+                put(&mut out, file, view.code);
                 compiled_views.push(rel_s);
             }
             Err(e) => report.failed.push((rel_s, e.to_string())),
@@ -190,14 +315,12 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
         let code = match super::desktop::app_module(o.runtime, &views, id, title) {
             Ok(code) => code,
             Err(reason) if !report.failed.is_empty() => {
-                report.failed.push(("<desktop>".into(), reason));
-                return Ok(report);
+                report.failed.push((DESKTOP_ENTRY.into(), reason));
+                return Ok((report, out));
             }
             Err(reason) => return Err(reason),
         };
-        std::fs::write(o.out.join("mod.rs"), code).map_err(io)?;
-        report.written.push("mod.rs".into());
-        keep.push("mod.rs".into());
+        put(&mut out, "mod.rs".into(), code);
     } else if let Some((json, ctx)) = o.runtime {
         let (json, missing) = without_missing_screens(json, ctx, &compiled_views)?;
         let json = json.as_str();
@@ -208,24 +331,15 @@ pub fn build_swiftui(o: &Options) -> Result<Report, String> {
             Some(pkg) => routes_kotlin(json, ctx, "dist-runtime.json", pkg)?,
             None => routes_swift(json, ctx, "dist-runtime.json")?,
         };
-        let file = format!("SaolaGenerated.{ext}");
-        std::fs::write(o.out.join(&file), code).map_err(io)?;
-        report.written.push(file.clone());
-        keep.push(file);
+        put(&mut out, format!("SaolaGenerated.{ext}"), code);
     }
-    // dọn tệp sinh ra từ view đã bị xoá/đổi tên (chỉ tệp có dấu của compiler)
-    for e in std::fs::read_dir(o.out).map_err(io)?.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if name.ends_with(&format!(".{ext}")) && !name.ends_with(&format!(".native.{ext}")) && !keep.contains(&name) {
-            if std::fs::read_to_string(e.path()).is_ok_and(|t| t.starts_with(MARK)) {
-                std::fs::remove_file(e.path()).map_err(io)?;
-                report.removed.push(name);
-            }
-        }
-    }
-    report.warnings.sort();
-    report.warnings.dedup();
-    Ok(report)
+    Ok((report, out))
+}
+
+/// Nội dung tệp `.sao` mà `platform` thấy; tệp hỏng thì bỏ qua, lượt biên dịch chính sẽ báo.
+fn own_text(file: &Path, platform: Platform) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    platform::select(&text, platform).ok().map(Cow::into_owned)
 }
 
 /// Bỏ `component` của route có view không được biên dịch: bảng route không được gọi struct không tồn tại.
@@ -265,8 +379,8 @@ impl Drop for JsBridge {
 }
 
 impl JsBridge {
-    /// Tìm gốc dự án TS (thư mục tổ tiên có `tsconfig.json`), gom module mà các view nhập, dịch cả đồ thị, ghi `JSM_*.swift`.
-    fn prepare(o: &Options, files: &[PathBuf], report: &mut Report, keep: &mut Vec<String>) -> Result<Option<JsBridge>, String> {
+    /// Tìm gốc dự án TS (thư mục tổ tiên có `tsconfig.json`), gom module mà các view nhập, dịch cả đồ thị ra `JSM_*.swift`.
+    fn prepare(o: &Options, platform: Platform, files: &[PathBuf], report: &mut Report, out: &mut Vec<(String, String)>) -> Result<Option<JsBridge>, String> {
         use super::jsmod::{bridge, project::{Graph, Project}};
         let root = o.views.canonicalize().unwrap_or_else(|_| o.views.to_path_buf()).ancestors().skip(1).find(|d| d.join("tsconfig.json").is_file()).map(Path::to_path_buf);
         let Some(root) = root else { return Ok(None) };
@@ -274,7 +388,7 @@ impl JsBridge {
         project.kotlin = o.compose_package.map(str::to_string);
         let mut entries: Vec<PathBuf> = Vec::new();
         for f in files {
-            let Ok(text) = std::fs::read_to_string(f) else { continue };
+            let Some(text) = own_text(f, platform) else { continue };
             let Ok(parts) = SourceSplitter::default().split(&text) else { continue };
             let lines: Vec<String> = parts.declarations.iter().filter_map(|d| super::imports::js_import_decl(d)).filter(|(_, type_only)| !type_only).map(|(l, _)| l).collect();
             let mut es = bridge::entries_of(&project, f, &lines);
@@ -291,7 +405,6 @@ impl JsBridge {
         }
         let mut graph = Graph::default();
         project.translate_graph(&entries, &mut graph);
-        let io = |e: std::io::Error| e.to_string();
         for e in &graph.errors {
             report.warnings.push(("<module TS>".into(), e.clone()));
         }
@@ -301,10 +414,7 @@ impl JsBridge {
                 report.warnings.push((rel.clone(), w.clone()));
             }
             let ext = if o.compose_package.is_some() { "kt" } else { "swift" };
-            let file = format!("{ident}.{ext}");
-            std::fs::write(o.out.join(&file), &m.code).map_err(io)?;
-            report.written.push(file.clone());
-            keep.push(file);
+            put(out, format!("{ident}.{ext}"), m.code.clone());
         }
         bridge::install(project, graph);
         Ok(Some(JsBridge))
@@ -523,6 +633,54 @@ mod tests {
             assert!(r.failed.is_empty(), "{:?}", r.failed);
             assert!(std::fs::read_to_string(out.join(file)).unwrap().contains(text), "{file}");
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn platform_parts_become_conditional_code_in_one_output_directory() {
+        let d = tmp("platforms");
+        let views = d.join("views");
+        std::fs::create_dir_all(&views).unwrap();
+        std::fs::write(views.join("same.sao"), "<template>\n<p>chung</p>\n</template>").unwrap();
+        std::fs::write(
+            views.join("home.sao"),
+            "@state n: number = 0\n<script setup lang=\"ts\">\nfunction up(): void { setN(n + 1); }\n</script>\n<script ios setup lang=\"ts\">\nfunction key(): string { return 'chạm'; }\n</script>\n<script setup=\"android,macos,linux,windows\" lang=\"ts\">\nfunction key(): string { return 'bấm'; }\n</script>\n<template>\n<button @click(up())>{{ key() }}</button>\n<ios><p>iPhone</p></ios>\n@only('macos')<p>Mac</p>@endonly\n@androidonly<p>Android</p>@endandroidonly\n<windows><p>Windows</p></windows>\n<web><p>trang web</p></web>\n</template>\n<style>p { color: #111111 }</style>\n<style ios>p { font-size: 31px }</style>\n<style macos>p { font-size: 37px }</style>",
+        )
+        .unwrap();
+        let build = |out: &str, compose_package: Option<&str>, desktop: Option<(&str, &str)>| {
+            let out = d.join(out);
+            let runtime = desktop.is_some().then_some((r#"{"app":{"routes":[{"name":"app.home","path":"/","component":"app.home"}]}}"#, "app"));
+            let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[], runtime, compose_package, desktop }).unwrap();
+            assert!(r.failed.is_empty(), "{:?}", r.failed);
+            move |file: &str| std::fs::read_to_string(out.join(file)).unwrap()
+        };
+
+        let swift = build("swift", None, None);
+        assert!(!swift("Same.swift").contains("#if "), "view không có phần riêng thì giữ nguyên một bản");
+        let home = swift("Home.swift");
+        assert!(home.starts_with(MARK) && home.trim_end().ends_with("#endif"), "{home}");
+        let (ios, mac) = home.split_once("#elseif os(macOS)\n").expect("hai bản");
+        assert!(ios.contains("#if os(iOS)\n"), "{ios}");
+        for (code, has, not) in [(ios, ["iPhone", "chạm", "31"], ["Mac\"", "bấm", "37"]), (mac, ["Mac\"", "bấm", "37"], ["iPhone", "chạm", "31"])] {
+            assert!(has.iter().all(|x| code.contains(x)) && !not.iter().any(|x| code.contains(x)), "{code}");
+            assert!(!["Android", "Windows", "trang web"].iter().any(|x| code.contains(x)), "{code}");
+        }
+
+        let home = build("kotlin", Some("a.b"), None)("Home.kt");
+        assert!(home.contains("Android") && home.contains("bấm") && !["iPhone", "Mac\"", "Windows", "trang web"].iter().any(|x| home.contains(x)), "{home}");
+
+        let rust = build("rust", None, Some(("a.b", "A")));
+        let home = rust("home.rs");
+        for os in ["linux", "windows", "macos"] {
+            assert!(home.contains(&format!("#[cfg(any(target_os = \"{os}\"))]\nmod platform {{")), "{home}");
+        }
+        assert!(home.starts_with(MARK) && home.contains("pub use platform::*;") && !home.contains("iPhone"), "{home}");
+        assert!(rust("mod.rs").contains("mod home;") && !rust("same.rs").contains("mod platform"));
+
+        // lỗi chỉ có ở một nền tảng thì nói rõ nền tảng
+        std::fs::write(views.join("same.sao"), "<template>\n<macos><canvas></canvas></macos><p>chung</p>\n</template>").unwrap();
+        let r = build_swiftui(&Options { views: &views, out: &d.join("swift"), css_files: &[], runtime: None, compose_package: None, desktop: None }).unwrap();
+        assert!(r.failed.len() == 1 && r.failed[0].1.contains("<canvas>") && r.failed[0].1.ends_with("(chỉ khi build cho macos)"), "{:?}", r.failed);
         let _ = std::fs::remove_dir_all(&d);
     }
 
