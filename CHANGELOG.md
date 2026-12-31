@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.27 - 2026-12-31
+
+- Đổi: mã dùng chung cho mọi context nằm ở `resources/saola/_common`, nhập bằng `@common/…` (`@saolabs/builder` 2.1); `@app/…` là context `app`. `saola check` kiểm cả `_common`; dự án còn `_app` vẫn chạy như cũ. Bản native hiểu sẵn `@sao`, `@common`, `@app` và tên các context, không cần khai `paths` trong `tsconfig.json`.
+- Thêm (native): `App.Http.listen(url, hàm)` trên iOS/macOS và Android, và toàn bộ `App.Http` trên Linux/Windows, cùng nghĩa với `App.API.getHttpService()`. Trước đây desktop không biên dịch view dùng `App.Http`.
+
 ## 0.0.26 - 2026-12-31
 
 - Thêm: `saola check` báo thuộc tính viết sai của component thư viện (`@use saolaui::…`) kèm dòng và cột: tên prop, giá trị ngoài danh sách, sự kiện không có. Trước đây chỉ biết lúc `saola compile`.
