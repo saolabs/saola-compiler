@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## 0.0.26 - 2026-12-31
 
 - Thêm: `saola check` báo thuộc tính viết sai của component thư viện (`@use saolaui::…`) kèm dòng và cột: tên prop, giá trị ngoài danh sách, sự kiện không có. Trước đây chỉ biết lúc `saola compile`.
 - Thêm: gõ sai khoá trong prop nhận object, như `<Theme :colors="{ sidebr: '…' }">`, nay là lỗi khi `saola check` và khi biên dịch, kể cả khoá trong object lồng (`dark`). Thư viện khai các khoá bằng `keys` trong spec (saola-ui 0.3.17). Object đi qua biến thì chưa xét được.
