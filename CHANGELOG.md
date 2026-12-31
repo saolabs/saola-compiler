@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## 0.0.25 - 2026-12-31
 
 - Sửa (web, iOS/macOS, Android): component chỉ dùng `@children` bên trong một thẻ component khác (`<Theme>@children</Theme>`) nay nhận được nội dung con. Trước đây web báo lỗi biến chưa khai báo lúc chạy, còn mã Swift/Kotlin sinh ra không nhận nội dung.
 
