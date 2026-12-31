@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.28 - 2026-12-31
+
+- Thêm: phần dành riêng cho một nền tảng ngay trong tệp `.sao`. `<script ios android setup>` hoặc `<script setup="ios,android">`, `<style macos>`, `@only('ios', 'macos') … @endonly`, `@androidonly … @endandroidonly`, `<ios> … </ios>`; sáu tên `web`, `ios`, `android`, `macos`, `linux`, `windows`, không phân biệt hoa thường, không ghi thì dùng cho mọi nền tảng. Các khối dùng được cả quanh khai báo đầu tệp. App đóng gói tính theo hệ điều hành của nó, kể cả Tauri/Electron. Bản SwiftUI sinh ra phân nhánh iOS và macOS, bản desktop phân nhánh Linux, Windows và macOS. Cần `@saolabs/builder` 2.2. Luật đầy đủ: `.agents/saola/native.md` của `saola-kit`, mục «Platform blocks».
+- Thêm: `rust-saoc compile --platform=<tên>` (mặc định `web`). `saola check` kiểm mọi bản của view; phần chỉ dành cho web được dùng DOM.
+- Đổi: component không còn được đặt tên `Web`, `Ios`, `Android`, `Macos`, `Linux`, `Windows` (thẻ nền tảng); đổi tên bằng `as`.
+- Sửa (native): view có nhiều thẻ `<style>` nay áp đủ mọi thẻ; trước đây chỉ thẻ đầu tiên có tác dụng.
+
 ## 0.0.27 - 2026-12-31
 
 - Đổi: mã dùng chung cho mọi context nằm ở `resources/saola/_common`, nhập bằng `@common/…` (`@saolabs/builder` 2.1); `@app/…` là context `app`. `saola check` kiểm cả `_common`; dự án còn `_app` vẫn chạy như cũ. Bản native hiểu sẵn `@sao`, `@common`, `@app` và tên các context, không cần khai `paths` trong `tsconfig.json`.
