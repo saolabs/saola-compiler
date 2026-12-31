@@ -26,6 +26,8 @@ pub struct Prop {
     pub ty: PropTy,
     /// `enum`: các giá trị hợp lệ (kiểm khi giá trị là chữ tĩnh).
     pub values: Vec<String>,
+    /// `object`: các khoá hợp lệ (`{ "surface": "color", "dark": { … } }`, khoá có object bên trong là object lồng); `Null` = nhận mọi khoá.
+    pub keys: Value,
     /// Không có mặc định và không `optional`: thiếu là lỗi.
     pub required: bool,
 }
@@ -144,7 +146,7 @@ fn component(lib: &str, key: &str, entry: &Value, spec: &Value) -> Result<Compon
             let ty = prop_ty(p["type"].as_str().unwrap_or("any"));
             let values = p["values"].as_array().map(|a| a.iter().map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).collect()).unwrap_or_default();
             let required = p.get("default").is_none() && p["optional"].as_bool() != Some(true) && p["required"].as_bool() != Some(false);
-            props.push(Prop { name: n.clone(), ty, values, required });
+            props.push(Prop { name: n.clone(), ty, values, keys: p["keys"].clone(), required });
         }
     }
     let events = spec["events"].as_object().map(|o| o.iter().map(|(n, e)| (n.clone(), e["payload"].as_str().map(prop_ty))).collect()).unwrap_or_default();

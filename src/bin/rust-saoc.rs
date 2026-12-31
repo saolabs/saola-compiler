@@ -1241,7 +1241,7 @@ fn view_file(file: &str, format: saola_compiler::view::ViewFormat, view_path: &s
     }
 }
 
-/// In phát hiện của `script_lint` ra stderr; `true` nếu có phát hiện làm hỏng build.
+/// In phát hiện của `script_lint` và lỗi thuộc tính component ra stderr; `true` nếu có phát hiện làm hỏng build.
 fn script_lint_report(file: &str, text: &str, strict: bool) -> bool {
     use saola_compiler::view::script_lint;
     let mut failed = false;
@@ -1249,10 +1249,17 @@ fn script_lint_report(file: &str, text: &str, strict: bool) -> bool {
         eprintln!("{}", script_lint::format(file, &finding, strict));
         failed |= finding.syntax || strict;
     }
+    if file.ends_with(".sao") {
+        for (at, message) in saola_compiler::view::component_lint(text) {
+            let (line, column) = script_lint::position(text, at);
+            eprintln!("{file}:{line}:{column}: lỗi: {message}");
+            failed = true;
+        }
+    }
     failed
 }
 
-/// `lint [--strict-portable] <tệp.sao|tệp.ts|thư mục>…`: cú pháp và API chỉ có trên web, kèm `tệp:dòng:cột`.
+/// `lint [--strict-portable] <tệp.sao|tệp.ts|thư mục>…`: cú pháp, API chỉ có trên web và thuộc tính của component thư viện, kèm `tệp:dòng:cột`.
 fn lint_cmd(args: &[String]) {
     fn walk(path: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         if path.is_dir() {
@@ -1275,10 +1282,22 @@ fn lint_cmd(args: &[String]) {
         }
         walk(std::path::Path::new(a), &mut files);
     }
-    let mut failed = 0usize;
+    // `saola check` chạy ở gốc dự án: thư viện component lấy theo danh sách mà lần biên dịch gần nhất ghi
+    let registry = std::path::Path::new("storage/saola/ui-libraries.json");
+    let from_env = std::env::var_os("SAOLA_UI_LIBS").is_some_and(|v| !v.is_empty());
+    let listed = from_env || registry.is_file();
+    let loaded = if from_env || !listed { Ok(()) } else { saola_compiler::view::uilib::register_file(registry) };
+    if let Err(e) = loaded {
+        eprintln!("cảnh báo: chưa kiểm thuộc tính component, {e}; chạy `saola compile` để ghi lại danh sách");
+    }
+    let (mut failed, mut unlisted) = (0usize, false);
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap_or_else(|e| fail(1, &format!("đọc {}: {e}", f.display())));
+        unlisted |= !listed && f.extension().is_some_and(|x| x == "sao") && text.lines().any(|l| l.trim_start().starts_with("@use") && l.contains("::"));
         failed += usize::from(script_lint_report(&f.display().to_string(), &text, strict));
+    }
+    if unlisted {
+        eprintln!("cảnh báo: chưa kiểm thuộc tính component thư viện vì chưa có {}; chạy `saola compile` một lần rồi kiểm lại", registry.display());
     }
     eprintln!("lint: {} tệp, {failed} tệp lỗi", files.len());
     if failed > 0 {

@@ -24,7 +24,7 @@ Usage: saola <command> [arguments]     (anywhere in the project)
 
 const CHECK_HELP: &str = "Usage: saola check [path...] [--strict-portable] [--all] [--baseline=file] [--update-baseline]
 
-Lints resources/saola and type-checks resources/saola/app and _app, or only the paths given.
+Lints resources/saola (scripts, and the props of library components) and type-checks resources/saola/app and _app, or only the paths given.
 --strict-portable makes web-only names in the lint an error; --baseline and --update-baseline handle known type errors (sao-check.baseline.json); --all lists them too.";
 
 const NEW_HELP: &str = "Usage: saola new <name>

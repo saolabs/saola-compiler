@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::uilib::{self, Component, PropTy};
 use super::ViewError;
+use crate::expr::{parse_expr, Expr, ObjectEntry, ObjectKey};
 use crate::support::{extract_parens_at, split_top_level_loose};
 
 type R<T> = Result<T, ViewError>;
@@ -545,9 +546,17 @@ fn top_level_as(s: &str) -> Option<usize> {
 /// (trên mọi đích, vì bước này chạy chung). Prop bố cục ngoài (§6.3) giữ nguyên cho native và được tính sẵn thành `suiLayoutStyle`
 /// cho bản web; `class`/`style` thành `suiClass`/`suiStyle` (chỉ có tác dụng trên web).
 fn library_attrs(c: &Component, tag: &str, attrs: Vec<Attr>, has_children: bool) -> R<Vec<Attr>> {
-    let err = |m: String| Err(ViewError::Structure(format!("<{tag}> ({}::{}): {m}", c.library, c.path)));
+    check_library_attrs(c, tag, attrs, has_children).map_err(|(_, m)| ViewError::Structure(m))
+}
+
+/// Lỗi của một thẻ: đường tới chỗ sai (`["colors", "dark", "sidebr"]`, rỗng = cả thẻ) và thông báo.
+type AttrError = (Vec<String>, String);
+
+fn check_library_attrs(c: &Component, tag: &str, attrs: Vec<Attr>, has_children: bool) -> Result<Vec<Attr>, AttrError> {
+    let fail = |path: Vec<String>, m: String| Err((path, format!("<{tag}> ({}::{}): {m}", c.library, c.path)));
+    let err = |at: &str, m: String| fail(vec![at.to_string()], m);
     if has_children && c.slots.is_empty() {
-        return err("không nhận nội dung con".into());
+        return fail(Vec::new(), "không nhận nội dung con".into());
     }
     let lib = uilib::library(&c.library);
     let layout_names: Vec<String> = match (&lib, c.layout_props) {
@@ -564,7 +573,7 @@ fn library_attrs(c: &Component, tag: &str, attrs: Vec<Attr>, has_children: bool)
             let name = if a.name == "on" { a.value.as_deref().and_then(|v| v.trim_start_matches(['\'', '"']).split(['\'', '"']).next()).unwrap_or("").to_string() } else { a.name.clone() };
             if c.event(&name).is_none() {
                 let have: Vec<_> = c.events.iter().map(|(n, _)| format!("@{n}")).collect();
-                return err(format!("không có sự kiện `@{name}`{}", if have.is_empty() { String::new() } else { format!(" (có: {})", have.join(", ")) }));
+                return err(&a.name, format!("không có sự kiện `@{name}`{}", if have.is_empty() { String::new() } else { format!(" (có: {})", have.join(", ")) }));
             }
             out.push(a);
             continue;
@@ -582,14 +591,19 @@ fn library_attrs(c: &Component, tag: &str, attrs: Vec<Attr>, has_children: bool)
             if is_static && !p.values.is_empty() {
                 let v = a.value.as_deref().unwrap();
                 if !p.values.iter().any(|x| x == v) {
-                    return err(format!("`{}=\"{v}\"` không hợp lệ (nhận: {})", a.name, p.values.join(", ")));
+                    return err(&a.name, format!("`{}=\"{v}\"` không hợp lệ (nhận: {})", a.name, p.values.join(", ")));
                 }
             }
             if is_static && p.ty == PropTy::Num && a.value.as_deref().unwrap().trim().parse::<f64>().is_err() {
-                return err(format!("`{}` là số: viết `:{}=\"…\"` hoặc một số", a.name, a.name));
+                return err(&a.name, format!("`{}` là số: viết `:{}=\"…\"` hoặc một số", a.name, a.name));
             }
             if a.value.is_none() && p.ty != PropTy::Bool {
-                return err(format!("`{}` cần giá trị", a.name));
+                return err(&a.name, format!("`{}` cần giá trị", a.name));
+            }
+            let object = a.value.as_deref().filter(|_| a.binding && p.keys.is_object()).and_then(|v| parse_expr(v).ok());
+            if let Some((mut path, m)) = object.and_then(|v| unknown_key(&a.name, &v, &p.keys)) {
+                path.insert(0, a.name.clone());
+                return fail(path, m);
             }
             seen.push(a.name.clone());
             out.push(a);
@@ -609,12 +623,12 @@ fn library_attrs(c: &Component, tag: &str, attrs: Vec<Attr>, has_children: bool)
                 continue;
             }
             if a.binding {
-                return err(format!("prop bố cục `:{}` theo dữ liệu chưa hỗ trợ trên web; dùng giá trị tĩnh", a.name));
+                return err(&a.name, format!("prop bố cục `:{}` theo dữ liệu chưa hỗ trợ trên web; dùng giá trị tĩnh", a.name));
             }
             match layout_css(lib, &a.name, a.value.as_deref()) {
                 Ok(Some(x)) => css.push(x),
                 Ok(None) => {}
-                Err(m) => return err(m),
+                Err(m) => return err(&a.name, m),
             }
             out.push(a);
             continue;
@@ -623,15 +637,73 @@ fn library_attrs(c: &Component, tag: &str, attrs: Vec<Attr>, has_children: bool)
         if !layout_names.is_empty() {
             have.push("prop bố cục §6.3");
         }
-        return err(format!("không có prop `{}` (có: {})", a.name, have.join(", ")));
+        return err(&a.name, format!("không có prop `{}` (có: {})", a.name, have.join(", ")));
     }
     if let Some(p) = c.props.iter().find(|p| p.required && !seen.contains(&p.name)) {
-        return err(format!("thiếu prop bắt buộc `{}`", p.name));
+        return fail(Vec::new(), format!("thiếu prop bắt buộc `{}`", p.name));
     }
     if !css.is_empty() {
         out.push(Attr { name: "suiLayoutStyle".into(), value: Some(format!(" {}", css.join(" "))), binding: false, event: false });
     }
     Ok(out)
+}
+
+/// Khoá đầu tiên không có trong `keys` của spec, trong object viết ngay trên thẻ. Object đi qua biến thì không xét được ở đây.
+fn unknown_key(name: &str, value: &Expr, keys: &serde_json::Value) -> Option<AttrError> {
+    let (Expr::Object(entries), Some(known)) = (value, keys.as_object()) else { return None };
+    entries.iter().find_map(|entry| {
+        let (key, value) = match entry {
+            ObjectEntry::Pair(ObjectKey::Ident(k) | ObjectKey::Str(k), v) => (k, v),
+            // `{ sidebar }`
+            ObjectEntry::Flag(v @ Expr::Ident(k)) => (k, v),
+            _ => return None,
+        };
+        let Some(inner) = known.get(key) else {
+            let have: Vec<_> = known.keys().map(String::as_str).collect();
+            return Some((vec![key.clone()], format!("`{name}` không có khoá `{key}` (có: {})", have.join(", "))));
+        };
+        let (mut path, m) = unknown_key(&format!("{name}.{key}"), value, inner)?;
+        path.insert(0, key.clone());
+        Some((path, m))
+    })
+}
+
+/// Thẻ component thư viện viết sai so với spec, kèm vị trí byte trong tệp nguồn: cùng phép kiểm với lúc biên dịch, cho `rust-saoc lint`.
+/// View không tách hay không nạp được khai báo thì bỏ qua, lỗi đó do lúc biên dịch báo.
+pub fn lint(src: &str) -> Vec<(usize, String)> {
+    let Ok(parts) = crate::source::SourceSplitter::default().split(src) else { return Vec::new() };
+    let views: Vec<String> = parts.declarations.iter().filter(|d| js_import_decl(d).is_none()).cloned().collect();
+    let Ok((imports, _)) = Imports::collect(&views) else { return Vec::new() };
+    if imports.1.is_empty() {
+        return Vec::new();
+    }
+    // thay bằng khoảng trắng cùng độ dài để vị trí không lệch
+    let skip = crate::rx!(r"(?-u)(?is)\{\{--.*?--\}\}|<!--.*?-->|@verbatim.*?@endverbatim|<script\b.*?</script>|<style\b.*?</style>");
+    let masked = skip.replace_all(src.as_bytes(), |m: &regex::bytes::Captures| vec![b' '; m[0].len()]).into_owned();
+    let masked = String::from_utf8(masked).expect("chỉ thay nguyên cụm UTF-8");
+    let mut out = Vec::new();
+    for (at, _) in masked.match_indices('<') {
+        for (tag, c) in &imports.1 {
+            let Some(open) = open_tag(&masked, at, tag) else { continue };
+            let Ok(attrs) = parse_attributes(open.attrs) else { continue };
+            if let Err((path, message)) = check_library_attrs(c, tag, attrs, false) {
+                let start = at + 1 + tag.len();
+                out.push((locate(open.attrs, &path).map_or(at, |i| start + i), message));
+            }
+        }
+    }
+    out
+}
+
+/// Vị trí của tên cuối trong `path`, tìm lần lượt từng tên từ trái sang.
+fn locate(text: &str, path: &[String]) -> Option<usize> {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
+    let (mut from, mut found) = (0, None);
+    for name in path {
+        let at = from + text[from..].match_indices(name.as_str()).map(|(i, _)| i).find(|i| !word(text[..from + i].chars().next_back()) && !word(text[from + i + name.len()..].chars().next()))?;
+        (from, found) = (at + name.len(), Some(at));
+    }
+    found
 }
 
 /// CSS của một prop bố cục ngoài có giá trị tĩnh (khớp `saola_ui::desktop::LayoutProps::apply`).
@@ -779,6 +851,48 @@ mod tests {
         assert!(e("@use(saolaui::layout::Stak)").contains("Stack"));
         assert!(e("@use(nolib::Button)").contains("--ui-lib"));
         assert!(lib(&["@use(saolaui::Button)", "@use(saolaui::Link as Button)"]).unwrap_err().contains("đã dùng"));
+    }
+
+    #[test]
+    fn unknown_keys_of_an_object_prop_are_errors_with_their_position() {
+        let root = std::env::temp_dir().join(format!("saoc-keys-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("spec")).unwrap();
+        std::fs::write(
+            root.join("spec/Theme.json"),
+            r#"{"name":"Theme","layoutProps":false,"slots":{"default":{}},"props":{"mode":{"type":"enum","values":["light"],"default":"light"},"params":{"type":"object","default":{}},"colors":{"type":"object","default":{},"keys":{"surface":"color","sidebar":"color","dark":{"sidebar":"color"}}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("saola-ui.json"), r#"{"specVersion":1,"library":"keyslib","exports":{"Theme":"base::Theme"},"components":{"base::Theme":{"name":"Theme","group":"base","spec":"spec/Theme.json","targets":{}}}}"#).unwrap();
+        uilib::register("keyslib", &root).unwrap();
+        std::fs::remove_dir_all(&root).ok();
+        let view = |attrs: &str| format!("@use keyslib::Theme\n<template>\n  <Theme {attrs}>x</Theme>\n</template>\n");
+        // (cột trong dòng thứ ba, thông báo)
+        let found = |attrs: &str| -> Vec<(usize, String)> {
+            let src = view(attrs);
+            lint(&src).into_iter().map(|(at, m)| (at - src.rfind("  <Theme").unwrap() + 1, m)).collect()
+        };
+        let compiles = |attrs: &str| crate::view::compile_render(&crate::source::SourceSplitter::default().split(&view(attrs)).unwrap(), "a/").map_err(|e| e.to_string());
+
+        let typo = ":colors=\"{ surface: '#fff', sidebr: '#eee' }\"";
+        let e = found(typo);
+        assert_eq!((e.len(), e[0].0), (1, 11 + typo.find("sidebr").unwrap() - 1), "{e:?}");
+        assert!(e[0].1.contains("`colors` không có khoá `sidebr` (có: surface, sidebar, dark)"), "{e:?}");
+        assert!(compiles(typo).unwrap_err().contains("`colors` không có khoá `sidebr`"));
+        // khoá lồng; `sidebar` và `mode` đứng trước không làm lệch vị trí
+        let nested = "mode=\"light\" :colors=\"{ sidebar: '#fff', 'dark': { mode: '#000' } }\"";
+        let e = found(nested);
+        assert_eq!(e[0].0, 11 + nested.rfind("mode").unwrap() - 1, "{e:?}");
+        assert!(e[0].1.contains("`colors.dark` không có khoá `mode` (có: sidebar)"), "{e:?}");
+        assert!(found(":colors=\"{ sidebr }\"")[0].1.contains("`sidebr`"));
+        // đúng khoá, prop không khai `keys`, và object đi qua biến: không báo
+        for ok in [":colors=\"{ surface: '#fff', dark: { sidebar: a ? '#000' : '#111' } }\"", ":params=\"{ any: 1 }\"", ":colors=\"palette\"", ":colors=\"{}\""] {
+            assert_eq!(found(ok), vec![], "{ok}");
+        }
+        // các lỗi thuộc tính khác của cùng phép kiểm; chú thích và @verbatim không tính
+        assert!(found("mode=\"dim\"")[0].1.contains("không hợp lệ") && found("colour=\"x\"")[0].1.contains("không có prop `colour`"));
+        for off in ["{{-- <Theme colour=\"x\"> é --}}", "<!-- <Theme colour=\"x\"> -->", "@verbatim <Theme colour=\"x\"> @endverbatim"] {
+            assert_eq!(lint(&format!("@use keyslib::Theme\n<template>\n{off}\n</template>\n")), vec![], "{off}");
+        }
     }
 
     #[test]

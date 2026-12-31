@@ -1,5 +1,10 @@
 # Changelog
 
+## Chưa phát hành
+
+- Thêm: `saola check` báo thuộc tính viết sai của component thư viện (`@use saolaui::…`) kèm dòng và cột: tên prop, giá trị ngoài danh sách, sự kiện không có. Trước đây chỉ biết lúc `saola compile`.
+- Thêm: gõ sai khoá trong prop nhận object, như `<Theme :colors="{ sidebr: '…' }">`, nay là lỗi khi `saola check` và khi biên dịch, kể cả khoá trong object lồng (`dark`). Thư viện khai các khoá bằng `keys` trong spec (saola-ui 0.3.17). Object đi qua biến thì chưa xét được.
+
 ## 0.0.25 - 2026-12-31
 
 - Sửa (web, iOS/macOS, Android): component chỉ dùng `@children` bên trong một thẻ component khác (`<Theme>@children</Theme>`) nay nhận được nội dung con. Trước đây web báo lỗi biến chưa khai báo lúc chạy, còn mã Swift/Kotlin sinh ra không nhận nội dung.

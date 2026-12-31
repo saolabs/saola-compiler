@@ -18,6 +18,7 @@ mod emit_jinja;
 mod handler;
 mod html;
 mod imports;
+pub use imports::lint as component_lint;
 pub mod uilib;
 
 /// Số nguyên in không có phần thập phân (`18` thay vì `18.0`) cho literal sinh từ giá trị tĩnh.

@@ -77,7 +77,7 @@ const MEMBERS: &[&str] = &[
 ];
 
 /// `(dòng, cột)` 1-based của byte `at`; cột đếm theo ký tự.
-fn position(src: &str, at: usize) -> (usize, usize) {
+pub fn position(src: &str, at: usize) -> (usize, usize) {
     let before = &src[..at.min(src.len())];
     let start = before.rfind('\n').map_or(0, |i| i + 1);
     (before.matches('\n').count() + 1, before[start..].chars().count() + 1)
