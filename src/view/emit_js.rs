@@ -446,12 +446,15 @@ impl<'a> Emitter<'a> {
 
     /// Tên state mà biểu thức đọc (đã sắp xếp, không trùng).
     pub(super) fn state_vars(&self, e: &Expr, out: &mut BTreeSet<String>) {
-        let mut visit = |name: &str| {
-            if self.count_vars.contains(name) || self.symbols.get(name).is_some_and(|s| matches!(s.ty, SymbolType::State | SymbolType::Var | SymbolType::Computed)) {
+        walk_names(e, &mut |name, called| {
+            let symbol = self.symbols.get(name);
+            if self.count_vars.contains(name) || symbol.is_some_and(|s| matches!(s.ty, SymbolType::State | SymbolType::Var | SymbolType::Computed)) {
                 out.insert(name.to_string());
             }
-        };
-        walk_idents(e, &mut visit);
+            if called {
+                out.extend(symbol.into_iter().flat_map(|s| s.reads.iter().cloned()));
+            }
+        });
     }
 
     fn json_list(values: &BTreeSet<String>) -> String {
@@ -845,47 +848,55 @@ pub(super) fn decode_entities(s: &str) -> R<String> {
 
 /// Gọi `f` với mọi định danh đứng độc lập (không phải thuộc tính sau `.`) trong biểu thức.
 pub(super) fn walk_idents(e: &Expr, f: &mut dyn FnMut(&str)) {
+    walk_names(e, &mut |n, _| f(n));
+}
+
+/// Mọi tên trong biểu thức, kèm cờ «được gọi» (`ham(…)`).
+pub(super) fn walk_names(e: &Expr, f: &mut dyn FnMut(&str, bool)) {
     match e {
-        Expr::Ident(n) => f(n),
-        Expr::Member { obj, .. } => walk_idents(obj, f),
+        Expr::Ident(n) => f(n, false),
+        Expr::Member { obj, .. } => walk_names(obj, f),
         Expr::Index { obj, key, .. } => {
-            walk_idents(obj, f);
-            walk_idents(key, f);
+            walk_names(obj, f);
+            walk_names(key, f);
         }
         Expr::Call { callee, args, .. } => {
-            walk_idents(callee, f);
-            args.iter().for_each(|a| walk_idents(a, f));
+            match callee.as_ref() {
+                Expr::Ident(n) => f(n, true),
+                other => walk_names(other, f),
+            }
+            args.iter().for_each(|a| walk_names(a, f));
         }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::Paren(expr) => walk_idents(expr, f),
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::Paren(expr) => walk_names(expr, f),
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
-            walk_idents(left, f);
-            walk_idents(right, f);
+            walk_names(left, f);
+            walk_names(right, f);
         }
         Expr::Ternary { cond, then, otherwise } => {
-            walk_idents(cond, f);
-            walk_idents(then, f);
-            walk_idents(otherwise, f);
+            walk_names(cond, f);
+            walk_names(then, f);
+            walk_names(otherwise, f);
         }
-        Expr::Array(xs) => xs.iter().for_each(|x| walk_idents(x, f)),
+        Expr::Array(xs) => xs.iter().for_each(|x| walk_names(x, f)),
         Expr::Object(es) => es.iter().for_each(|en| match en {
-            ObjectEntry::Flag(x) => walk_idents(x, f),
+            ObjectEntry::Flag(x) => walk_names(x, f),
             ObjectEntry::Pair(k, v) => {
                 if let crate::expr::ObjectKey::Computed(c) = k {
-                    walk_idents(c, f);
+                    walk_names(c, f);
                 }
-                walk_idents(v, f);
+                walk_names(v, f);
             }
         }),
         Expr::Template(ps) => ps.iter().for_each(|p| {
             if let TemplatePart::Expr(x) = p {
-                walk_idents(x, f)
+                walk_names(x, f)
             }
         }),
-        Expr::Arrow { body, .. } => walk_idents(body, f),
-        Expr::Block(items) => items.iter().for_each(|x| walk_idents(x, f)),
+        Expr::Arrow { body, .. } => walk_names(body, f),
+        Expr::Block(items) => items.iter().for_each(|x| walk_names(x, f)),
         Expr::Assign { target, value } => {
-            walk_idents(target, f);
-            walk_idents(value, f);
+            walk_names(target, f);
+            walk_names(value, f);
         }
         _ => {}
     }

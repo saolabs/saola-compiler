@@ -393,7 +393,7 @@ pub fn compile_file(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, leg
         // PHP dịch object literal trong giá trị khai báo thành JSON: khoá có nháy kép
         Ok(crate::expr::print_with_json_keys(&quote_object_keys(crate::expr::lower(&e, &cx))))
     };
-    let mut decls = shell::parse_decls(&parts.declarations, &lower_src)?;
+    let mut decls = shell::parse_decls(&parts.declarations, &lower_src, &|n| c.table.get(n).map(|s| s.reads.clone()).unwrap_or_default())?;
     let implicit = c.has_children.then(|| CHILDREN_VAR.to_string()).into_iter().chain(c.slots.iter().map(|s| parser::slot_var(s)));
     for name in implicit {
         let child = VarDecl { name, ty: None, default: Some("''".into()) };
@@ -566,6 +566,7 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     let parts = &*hoist_stylesheet_links(with_imports(with_shortcuts(with_auth(parts)?)?)?);
     check_scope(parts)?;
     let mut script_data = parse_scripts(&parts.cleaned_content)?;
+    let setup = script_data.setup_content.join("\n\n");
     // hàm script đọc trần `@computed` → `get$tên()` (runtime không có tên trần)
     let computed = computed_names(&parts.declarations)?;
     for c in &mut script_data.setup_content {
@@ -577,9 +578,16 @@ fn compile_all(parts: &SourceParts, asset_prefix: &str, ws: Whitespace, legacy_a
     }
     let mut table = build_table(parts)?;
     // Setup functions close over the view constructor, including calls in bound component props.
+    let mut reads = {
+        use crate::preprocessor::SymbolType::{Computed, State, Var};
+        let reactive = table.root_entries().filter(|(_, s)| matches!(s.ty, State | Var | Computed)).map(|(n, _)| n.as_str()).collect();
+        computed_reads::function_reads(&setup, &reactive)
+    };
     for name in &script_data.setup_functions {
         if table.get(name).is_none() {
-            table.add(name, crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Func, "<script setup>"));
+            let mut f = crate::preprocessor::Symbol::new(crate::preprocessor::SymbolType::Func, "<script setup>");
+            f.reads = reads.remove(name).into_iter().flatten().collect();
+            table.add(name, f);
         }
     }
     for name in script::imported_names(&script_data.setup_content.join("\n\n")) {
@@ -980,6 +988,17 @@ mod tests {
     }
 
     #[test]
+    fn static_number_and_boolean_props_keep_their_type() {
+        // dạng chữ: `size * 0.4` làm SSR hỏng cả trang, `maxLines == 1` luôn sai ở SSR, `'false'` là đúng ở JS
+        crate::view::uilib::test_library();
+        let page = "@use saolaui::{Avatar, Text}\n<template>\n<div><Avatar name=\"A\" size=\"42\" /><Text maxLines=\"1\" ellipsis=\"false\">x</Text></div>\n</template>";
+        let js = compile(page).unwrap();
+        let ssr = compile_ssr(&SourceSplitter::default().split(page).unwrap(), Whitespace::Php).unwrap();
+        assert!(ssr.contains("size=42,") && ssr.contains("maxLines=1, ellipsis=false"), "{ssr}");
+        assert!(!js.contains("'42'") && !js.contains("'false'") && js.contains("42"), "{js}");
+    }
+
+    #[test]
     fn ssr_closes_self_closing_non_void_elements() {
         // `<path/>` không có `</path>` thì trình duyệt lồng path sau vào path trước, SVG chỉ vẽ nét đầu
         let view = "<template>\n<svg viewBox=\"0 0 24 24\">@foreach(ds as d)<path :d=\"d\" />@endforeach<circle r=\"1\"/><br/></svg>\n</template>";
@@ -1008,6 +1027,32 @@ function aiClient(): unknown { return null; }
 @include('components.panel', {client: aiClient()})
 </template>"#).unwrap();
         assert!(out.contains("aiClient()") && !out.contains("Helper.aiClient"), "{out}");
+    }
+
+    /// `{{ ham() }}` phải vẽ lại khi state mà hàm đọc đổi, như khi viết thẳng biểu thức (app native vẽ lại cả màn nên vốn đã đúng).
+    #[test]
+    fn template_calls_react_to_the_state_their_function_reads() {
+        let out = compile(r#"@state rows: any[] = []
+@state kind: string = 'all'
+@state busy: boolean = false
+@computed first: any = visible()[0]
+<script setup lang="ts">
+    function visible(): any[] { return pick(kind) }
+    function pick(k: string): any[] { return rows.filter((r: any) => r.kind === k) }
+    function plain(x: any): string { return x.title }
+    function save(): void { setBusy(true); if (busy) return }
+</script>
+<template>
+<section #if="visible().length">
+@foreach(visible() as p)
+<p>{{ plain(p) }}</p>
+@endforeach
+</section>
+<b>{{ visible().length }}</b>
+<button @click(save())>x</button>
+</template>"#).unwrap();
+        assert_eq!(out.matches(r#"["kind", "rows"]"#).count(), 3, "{out}");
+        assert!(!out.contains("\"busy\""), "{out}");
     }
 
     #[test]
@@ -1209,7 +1254,7 @@ pub fn compile_ssr_for(parts: &SourceParts, ws: Whitespace, view_path: Option<&s
         let e = crate::expr::parse_expr(src.trim()).map_err(|error| ViewError::Expr { source: src.to_string(), error })?;
         emit_jinja::jinja(&e)
     };
-    let decls = shell::parse_decls(&parts.declarations, &lower)?;
+    let decls = shell::parse_decls(&parts.declarations, &lower, &|_| Vec::new())?;
     let head = emit_jinja::prelude(&decls, &lower)?;
     let body = emit_jinja::render(&view, &table, &script_data.scope_class)?;
     // Layout gốc (`layouts/*`) và trang không kế thừa layout (`modules/**` không có `@extends`) tự bọc vào view hệ thống

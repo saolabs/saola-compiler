@@ -644,7 +644,7 @@ mod tests {
         std::fs::write(views.join("same.sao"), "<template>\n<p>chung</p>\n</template>").unwrap();
         std::fs::write(
             views.join("home.sao"),
-            "@state n: number = 0\n<script setup lang=\"ts\">\nfunction up(): void { setN(n + 1); }\n</script>\n<script ios setup lang=\"ts\">\nfunction key(): string { return 'chạm'; }\n</script>\n<script setup=\"android,macos,linux,windows\" lang=\"ts\">\nfunction key(): string { return 'bấm'; }\n</script>\n<template>\n<button @click(up())>{{ key() }}</button>\n<ios><p>iPhone</p></ios>\n@only('macos')<p>Mac</p>@endonly\n@androidonly<p>Android</p>@endandroidonly\n<windows><p>Windows</p></windows>\n<web><p>trang web</p></web>\n</template>\n<style>p { color: #111111 }</style>\n<style ios>p { font-size: 31px }</style>\n<style macos>p { font-size: 37px }</style>",
+            "@state n: number = 0\n<script setup lang=\"ts\">\nfunction up(): void { setN(n + 1); }\n</script>\n<script ios setup lang=\"ts\">\nfunction key(): string { return 'chạm'; }\n</script>\n<script setup=\"android,macos,linux,windows\" lang=\"ts\">\nfunction key(): string { return 'bấm'; }\n</script>\n<template>\n<button @click(up())>{{ key() }}</button>\n<ios><p>iPhone</p></ios>\n@only('macos')<p>Mac</p>@endonly\n@androidonly<p>Android</p>@endandroidonly\n<windows><p>Windows</p></windows>\n<web><p>trang web</p></web>\n</template>\n<style>p { color: #111111 }</style>\n<style ios>p { font-size: 31.5px }</style>\n<style macos>p { font-size: 37.5px }</style>",
         )
         .unwrap();
         let build = |out: &str, compose_package: Option<&str>, desktop: Option<(&str, &str)>| {
@@ -661,7 +661,7 @@ mod tests {
         assert!(home.starts_with(MARK) && home.trim_end().ends_with("#endif"), "{home}");
         let (ios, mac) = home.split_once("#elseif os(macOS)\n").expect("hai bản");
         assert!(ios.contains("#if os(iOS)\n"), "{ios}");
-        for (code, has, not) in [(ios, ["iPhone", "chạm", "31"], ["Mac\"", "bấm", "37"]), (mac, ["Mac\"", "bấm", "37"], ["iPhone", "chạm", "31"])] {
+        for (code, has, not) in [(ios, ["iPhone", "chạm", "31.5"], ["Mac\"", "bấm", "37.5"]), (mac, ["Mac\"", "bấm", "37.5"], ["iPhone", "chạm", "31.5"])] {
             assert!(has.iter().all(|x| code.contains(x)) && !not.iter().any(|x| code.contains(x)), "{code}");
             assert!(!["Android", "Windows", "trang web"].iter().any(|x| code.contains(x)), "{code}");
         }

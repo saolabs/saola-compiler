@@ -204,8 +204,9 @@ export default {
 
 /// Mọi lệnh khai báo, theo thứ tự nguồn: `@vars/@props` (dữ liệu), `@state/@states` (state), `@computed`.
 /// `lower`: dịch một biểu thức nguồn thành JS (đã hạ xuống như `render()`); literal giữ nguyên chữ của tác giả.
+/// `reads`: state mà một hàm script đọc, cho `@computed a = ham()`.
 /// Dạng cũ, `@let/@const/@useState` và biểu thức lỗi bị từ chối.
-pub fn parse_decls(declarations: &[String], lower: &dyn Fn(&str) -> Result<String, ViewError>) -> Result<Vec<Decl>, ViewError> {
+pub fn parse_decls(declarations: &[String], lower: &dyn Fn(&str) -> Result<String, ViewError>, reads: &dyn Fn(&str) -> Vec<String>) -> Result<Vec<Decl>, ViewError> {
     use crate::support::extract_parens;
     // tên đã khai báo (cho `deps` của computed)
     let mut known: Vec<String> = Vec::new();
@@ -254,9 +255,12 @@ pub fn parse_decls(declarations: &[String], lower: &dyn Fn(&str) -> Result<Strin
                     let raw = default.ok_or_else(|| ViewError::Unsupported(format!("@computed: `{name}` thiếu biểu thức")))?;
                     let expr = crate::expr::parse_expr(&raw).map_err(|error| ViewError::Expr { source: raw.clone(), error })?;
                     let mut deps = Vec::new();
-                    super::emit_js::walk_idents(&expr, &mut |n| {
+                    super::emit_js::walk_names(&expr, &mut |n, called| {
                         if n != name && known.iter().any(|k| k == n) {
                             deps.push(n.to_string());
+                        }
+                        if called {
+                            deps.extend(reads(n).into_iter().filter(|r| *r != name));
                         }
                     });
                     deps.sort();

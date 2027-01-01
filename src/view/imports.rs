@@ -610,7 +610,13 @@ fn check_library_attrs(c: &Component, tag: &str, attrs: Vec<Attr>, has_children:
                 return fail(path, m);
             }
             seen.push(a.name.clone());
-            out.push(a);
+            // `size="42"`, `ellipsis="false"`: đúng kiểu ngay từ đây. Để dạng chữ thì `'false'` thành đúng ở JS, còn `size * 0.4` làm SSR hỏng cả trang.
+            let typed = match (is_static, p.ty) {
+                (true, PropTy::Num) => a.value.as_deref().and_then(|v| v.trim().parse().ok()).map(super::uilib_num),
+                (true, PropTy::Bool) => a.value.clone().filter(|v| v == "true" || v == "false"),
+                _ => None,
+            };
+            out.push(if typed.is_some() { Attr { value: typed, binding: true, ..a } } else { a });
             continue;
         }
         if layout_names.contains(&a.name) {

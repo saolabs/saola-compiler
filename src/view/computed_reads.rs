@@ -4,8 +4,9 @@
 //! lượt 2 viết lại — nên tên khai báo sau chỗ dùng (hoisting) vẫn che đúng.
 //!
 //! `calls` dùng cùng cách duyệt cho tên gọi trần (`href(…)` → `App.Router.href(…)`, xem `expr::shortcuts`).
+//! `function_reads` dùng nó để biết hàm script nào đọc state nào (khoá phản ứng của `{{ ham() }}`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast as js;
@@ -45,11 +46,59 @@ pub fn calls(src: &str, names: &HashSet<&str>) -> Result<String, ViewError> {
     apply(src, &ret.program, names, true)
 }
 
-fn apply(src: &str, program: &js::Program, names: &HashSet<&str>, calls: bool) -> Result<String, ViewError> {
+/// Khai báo cấp ngoài cùng của `<script setup>` → tên trong `state` mà nó đọc, kể cả qua hàm khác nó gọi.
+/// Template gọi `visible()` thì phải vẽ lại khi các state này đổi, y như khi viết thẳng biểu thức. Script lỗi cú pháp → rỗng (bước khác báo).
+pub fn function_reads(src: &str, state: &HashSet<&str>) -> HashMap<String, BTreeSet<String>> {
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, src, SourceType::ts()).parse();
+    let mut tops: Vec<(String, Span)> = Vec::new();
+    for s in &ret.program.body {
+        match s {
+            js::Statement::FunctionDeclaration(f) => tops.extend(f.id.iter().map(|id| (id.name.to_string(), f.span))),
+            js::Statement::VariableDeclaration(v) => {
+                for d in &v.declarations {
+                    let mut b = Bound(Vec::new());
+                    b.visit_binding_pattern(&d.id);
+                    tops.extend(b.0.into_iter().map(|n| (n, d.span)));
+                }
+            }
+            _ => {}
+        }
+    }
+    let refs: Vec<Span> = walk_twice(&ret.program, state, false).edits.into_iter().map(|(s, _)| s).collect();
+    let text = |s: Span| &src[s.start as usize..s.end as usize];
+    let mut reads: HashMap<String, BTreeSet<String>> = tops
+        .iter()
+        .map(|(n, span)| (n.clone(), refs.iter().filter(|r| span.start <= r.start && r.end <= span.end).map(|r| text(*r).to_string()).collect()))
+        .collect();
+    let uses: Vec<(&str, &str)> = tops.iter().flat_map(|(n, span)| tops.iter().filter(move |(m, _)| m != n && mentions(text(*span), m)).map(move |(m, _)| (n.as_str(), m.as_str()))).collect();
+    // hàm gọi hàm: lặp tới khi không thêm được nữa
+    loop {
+        let mut grew = false;
+        for (n, m) in &uses {
+            let more = reads[*m].clone();
+            let own = reads.get_mut(*n).unwrap();
+            let before = own.len();
+            own.extend(more);
+            grew |= own.len() > before;
+        }
+        if !grew {
+            return reads;
+        }
+    }
+}
+
+/// Lượt 1 gom tên khai báo theo phạm vi, lượt 2 tìm chỗ đọc.
+fn walk_twice<'n>(program: &js::Program, names: &'n HashSet<&'n str>, calls: bool) -> Walker<'n> {
     let mut w = Walker { names, calls, collect: true, scopes: Vec::new(), stack: Vec::new(), next: 0, edits: Vec::new(), err: None };
     w.visit_program(program);
     (w.collect, w.next, w.stack) = (false, 0, Vec::new());
     w.visit_program(program);
+    w
+}
+
+fn apply(src: &str, program: &js::Program, names: &HashSet<&str>, calls: bool) -> Result<String, ViewError> {
+    let mut w = walk_twice(program, names, calls);
     if let Some(e) = w.err {
         return Err(ViewError::Structure(e));
     }
@@ -235,6 +284,16 @@ mod tests {
         assert_eq!(rw("function g() { { let shown = 1 } return shown }"), "function g() { { let shown = 1 } return get$shown() }");
         // khai báo cấp ngoài cùng của script che cho cả script
         assert_eq!(rw("const shown = 1\nfunction h() { return shown }"), "const shown = 1\nfunction h() { return shown }");
+    }
+
+    #[test]
+    fn functions_report_the_state_they_read() {
+        let src = "function visible(): Row[] { return rows.filter((r: Row) => r.kind === kind) }\nconst first = () => visible()[0]\nfunction title() { return label(first()) }\nfunction label(rows: Row) { return rows.kind }\nfunction note() { return { kind } }\nasync function save() { setKind('a') }";
+        let reads = function_reads(src, &HashSet::from(["rows", "kind", "busy"]));
+        let of = |n: &str| reads[n].iter().cloned().collect::<Vec<_>>().join(",");
+        assert_eq!((of("visible"), of("first"), of("title")), ("kind,rows".into(), "kind,rows".into(), "kind,rows".into()));
+        // tham số trùng tên state và `.kind` không phải đọc state; `{ kind }` thì phải
+        assert_eq!((of("label"), of("note"), of("save")), (String::new(), "kind".into(), String::new()));
     }
 
     #[test]

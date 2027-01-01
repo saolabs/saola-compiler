@@ -43,10 +43,12 @@ pub struct Symbol {
     pub asset_path: Option<String>,
     /// `Some("destructured")` khi đến từ khai báo phá cấu trúc.
     pub pattern: Option<String>,
+    /// Với hàm `<script setup>`: state/biến/computed mà nó đọc (bắc cầu), tức khoá phản ứng của lời gọi trong template.
+    pub reads: Vec<String>,
 }
 
 impl Symbol {
     pub fn new(ty: SymbolType, source: &str) -> Self {
-        Self { ty, source: source.to_string(), state_of: None, asset_path: None, pattern: None }
+        Self { ty, source: source.to_string(), state_of: None, asset_path: None, pattern: None, reads: Vec::new() }
     }
 }

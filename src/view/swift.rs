@@ -137,7 +137,7 @@ pub(super) fn native_parts<'a>(parts: &'a SourceParts) -> R<(std::borrow::Cow<'a
             }
         }
     }
-    let decls = shell::parse_decls(&transformed, &|s: &str| Ok(s.to_string()))?;
+    let decls = shell::parse_decls(&transformed, &|s: &str| Ok(s.to_string()), &|_| Vec::new())?;
     let mut cow = if uses_auth || transformed.len() != parts.declarations.len() {
         let mut p = parts.into_owned();
         p.blade = imports.resolve(&p.blade)?;
