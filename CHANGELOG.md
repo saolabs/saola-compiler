@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.29 - 2027-01-01
+
+- Sửa (web): phần template gọi hàm của `<script setup>` nay vẽ lại khi state mà hàm đọc thay đổi, kể cả khi hàm đọc qua một hàm khác: `{{ total() }}`, `#if="visible().length"`, `@foreach(visible() as p)`, prop của component, `@computed x = first()`. Trước đây phần đó đứng ở giá trị của lần vẽ đầu. App native vốn đã đúng.
+- Sửa (web): prop số và prop đúng/sai viết tĩnh trên component thư viện được truyền đúng kiểu. Trước đây giá trị là chữ: `<Avatar size="42">` làm server không vẽ được trang (chỉ còn khung trống, mất `title` và `description`), `maxLines="1"` không có tác dụng trong HTML của server, còn `snap="false"` thì lại bật.
+- Biên dịch lại view (`saola compile`) sau khi nâng. Mã SwiftUI và Compose sinh ra không đổi.
+
 ## 0.0.28 - 2026-12-31
 
 - Thêm: phần dành riêng cho một nền tảng ngay trong tệp `.sao`. `<script ios android setup>` hoặc `<script setup="ios,android">`, `<style macos>`, `@only('ios', 'macos') … @endonly`, `@androidonly … @endandroidonly`, `<ios> … </ios>`; sáu tên `web`, `ios`, `android`, `macos`, `linux`, `windows`, không phân biệt hoa thường, không ghi thì dùng cho mọi nền tảng. Các khối dùng được cả quanh khai báo đầu tệp. App đóng gói tính theo hệ điều hành của nó, kể cả Tauri/Electron. Bản SwiftUI sinh ra phân nhánh iOS và macOS, bản desktop phân nhánh Linux, Windows và macOS. Cần `@saolabs/builder` 2.2. Luật đầy đủ: `.agents/saola/native.md` của `saola-kit`, mục «Platform blocks».
