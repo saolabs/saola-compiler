@@ -15,6 +15,7 @@ mod condense;
 mod css;
 mod emit_js;
 mod emit_jinja;
+mod fonts;
 mod handler;
 mod html;
 mod imports;
@@ -929,6 +930,27 @@ mod tests {
         let text = regex::Regex::new(r"<[^>]*>").unwrap().replace_all(&html, "");
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(text, "A x.", "{html}");
+    }
+
+    /// Trang mở ra đã có chữ trong ô, không đợi client; mật khẩu thì không bao giờ nằm trong HTML.
+    #[test]
+    fn bound_input_has_its_text_in_server_html_except_secrets() {
+        let src = "@props { a: string = 'x\"y', kind: string = 'password' }\n@state on: boolean = true\n<template>\n<input name=\"t\" @bind(a)><input name=\"p\" type=\"password\" @bind(a)><input name=\"d\" type=\"{{ kind }}\" @bind(a)><input name=\"c\" type=\"checkbox\" @bind(on)>\n</template>";
+        let code = compile_ssr(&SourceSplitter::default().split(src).unwrap(), Whitespace::Php).unwrap();
+        let mut env = minijinja::Environment::new();
+        env.add_template("v.html", &code).unwrap();
+        let t = env.get_template("v.html").unwrap();
+        let html = |kind: &str| t.render(minijinja::context! { __VIEW_ID__ => "v", kind => kind }).unwrap();
+        let secret = html("password");
+        assert_eq!(secret.matches("value=").count(), 1, "{secret}");
+        assert!(secret.contains("name=\"t\" value=\"x&quot;y\"") || secret.contains("name=\"t\" value=\"x&#34;y\""), "{secret}");
+        assert_eq!(html("email").matches("value=").count(), 2, "{}", html("email"));
+        // tên chưa khai báo: ô trống, không làm hỏng cả trang
+        let ssr = compile_ssr(&SourceSplitter::default().split("<template>\n<input @bind(missing)>\n</template>").unwrap(), Whitespace::Php).unwrap();
+        let mut strict = minijinja::Environment::new();
+        strict.set_undefined_behavior(minijinja::UndefinedBehavior::Strict);
+        let out = strict.render_str(&ssr, minijinja::context! { __VIEW_ID__ => "v" }).unwrap();
+        assert!(!out.contains("value="), "{out}");
     }
 
     #[test]

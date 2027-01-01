@@ -7,8 +7,10 @@
 //! - **Chữ**: kế thừa theo môi trường SwiftUI nên chỉ đặt modifier ở phần tử TỰ khai thuộc tính; `font-size/weight/family` gộp thành một `.font`.
 //! - **Điều kiện động** (`:disabled`, `[aria-pressed=…]`, `li + li` trong `#foreach`…) thành `cond ? giá_trị : giá_trị_nền`, theo đúng thứ tự cascade.
 //! - **Tối/sáng**: tính hai lần (light, dark); khác nhau ở màu thì ra `Color.sao(light:dark:)`.
+use super::fonts::FontFamily;
 use super::style::*;
 use std::rc::Rc;
+use std::sync::Arc;
 use super::swift::kt;
 
 pub struct StyleNode {
@@ -43,6 +45,7 @@ button, input, select, textarea { display: inline-block }
 strong, b { font-weight: bold }
 em, i { font-style: italic }
 small { font-size: .83em }
+code, kbd, samp, pre { font-family: monospace }
 legend { font-weight: bold }
 label { font-weight: 600; font-size: .9em }
 fieldset { border: 0; padding: 0; margin: 0 }
@@ -1160,16 +1163,25 @@ impl Styler {
             if let Some(w) = self.chain(n, "font-weight", Scheme::Light, &conv, Some("FontWeight.Normal")) {
                 out.push(format!("fontWeight={w}"));
             }
-            match self.word(n, "font-family").as_deref().map(font_family) {
-                Some(Ok(Family::Mono)) => out.push("fontFamily=FontFamily.Monospace".into()),
-                Some(Ok(Family::Serif)) => out.push("fontFamily=FontFamily.Serif".into()),
-                Some(Ok(_)) | None => {}
-                Some(Err(f)) => self.warns.add(format!("CSS: font-family `{f}` chưa nạp được, dùng font hệ thống")),
+            match self.family(n) {
+                Family::Bundled(f) => out.push(format!("fontFamily={}", f.call(true))),
+                Family::Mono => out.push("fontFamily=FontFamily.Monospace".into()),
+                Family::Serif => out.push("fontFamily=FontFamily.Serif".into()),
+                // chỉ khi phần tử tự khai: nếu không thì theo họ của môi trường (`<Theme>` đặt phông của thư viện)
+                Family::Rounded | Family::Sans if own("font-family") => out.push("fontFamily=FontFamily.Default".into()),
+                Family::Rounded | Family::Sans => {}
             }
+            // CSS không giãn chữ khi không ai khai; kiểu chữ Material bao ngoài (`bodyLarge`) thì giãn 0,5sp
+            if n.comp.base("letter-spacing", Scheme::Light).is_none() {
+                out.push("letterSpacing=0.0.sp".into());
+            }
+            // hệ số thừa kế (`line-height: 1.6` của body) tính lại theo cỡ chữ của phần tử, như CSS; độ dài thì thừa kế nguyên
             if let Some(lh) = self.word(n, "line-height") {
-                let px = if let Ok(m) = lh.parse::<f64>() { Some(m * size) } else { len_px(&lh, size) };
-                if let (Some(px), true) = (px, own("line-height")) {
-                    out.push(format!("lineHeight={}.sp", kn(px)));
+                let factor = lh.parse::<f64>().ok();
+                if own("line-height") || factor.is_some() {
+                    if let Some(px) = factor.map(|m| m * size).or_else(|| len_px(&lh, size)) {
+                        out.push(format!("lineHeight={}.sp", kn(px)));
+                    }
                 }
             }
         }
@@ -1221,62 +1233,74 @@ impl Styler {
         }
     }
 
+    /// Họ phông native vẽ cho phần tử; báo khi họ đứng đầu danh sách CSS không có trong app.
+    fn family(&self, n: &StyleNode) -> Family {
+        let Some(list) = self.word(n, "font-family") else { return Family::Sans };
+        let (family, skipped) = font_family(&list, &super::uilib::fonts());
+        if let Some(name) = skipped {
+            let used = match &family {
+                Family::Bundled(f) => format!("`{}`", f.name),
+                Family::Mono => "phông đơn cách của hệ thống".into(),
+                Family::Serif => "phông có chân của hệ thống".into(),
+                Family::Rounded | Family::Sans => "phông hệ thống".into(),
+            };
+            self.warns.add(format!("CSS: font-family `{name}` không có trong app (không thư viện UI nào đóng gói), dùng {used}"));
+        }
+        family
+    }
+
+    /// `.font(…)` SwiftUI theo cỡ, độ đậm và họ phông đã tính của phần tử.
+    fn swift_font(&self, n: &StyleNode) -> String {
+        let conv = |raw: &str, _: Scheme| {
+            Some(
+                match weight_kw(raw).as_str() {
+                    "normal" | "400" => ".regular",
+                    "bold" | "bolder" | "700" => ".bold",
+                    "lighter" | "300" => ".light",
+                    "100" => ".ultraLight",
+                    "200" => ".thin",
+                    "500" => ".medium",
+                    "600" => ".semibold",
+                    "800" => ".heavy",
+                    "900" => ".black",
+                    _ => return None,
+                }
+                .to_string(),
+            )
+        };
+        let mut args = vec![format!("size: {}", trim_f(self.em(n)))];
+        if let Some(w) = self.chain(n, "font-weight", Scheme::Light, &conv, Some(".regular")) {
+            args.push(format!("weight: {w}"));
+        }
+        let design = match self.family(n) {
+            Family::Bundled(f) => return format!(".font({}, {}))", f.call(false), args.join(", ")),
+            Family::Mono => ".monospaced",
+            Family::Serif => ".serif",
+            Family::Rounded => ".rounded",
+            Family::Sans => return format!(".font(.system({}))", args.join(", ")),
+        };
+        args.push(format!("design: {design}"));
+        format!(".font(.system({}))", args.join(", "))
+    }
+
+    /// Phông mà thẻ inline tự đặt (`<small>`, `<code>`, `<span class="…">` có cỡ riêng) khi nằm trong một đoạn chữ SwiftUI.
+    pub(super) fn inline_font(&self, n: &StyleNode) -> Option<String> {
+        (n.comp.has_own("font-size") || n.comp.has_own("font-family")).then(|| self.swift_font(n))
+    }
+
     fn text_mods(&self, n: &StyleNode, out: &mut Vec<String>) {
         if kt() {
             return self.text_kv(n, out);
         }
         let own = |p: &str| n.comp.has_own(p);
-        // font
         if own("font-size") || own("font-weight") || own("font-family") || own("line-height") {
-            let size = self.font_size_in(&n.comp, Scheme::Light);
-            let weight = {
-                let conv = |raw: &str, _: Scheme| {
-                    Some(
-                        match weight_kw(raw).as_str() {
-                            "normal" | "400" => ".regular",
-                            "bold" | "bolder" | "700" => ".bold",
-                            "lighter" | "300" => ".light",
-                            "100" => ".ultraLight",
-                            "200" => ".thin",
-                            "500" => ".medium",
-                            "600" => ".semibold",
-                            "800" => ".heavy",
-                            "900" => ".black",
-                            _ => return None,
-                        }
-                        .to_string(),
-                    )
-                };
-                self.chain(n, "font-weight", Scheme::Light, &conv, Some(".regular"))
-            };
-            let design = match self.word(n, "font-family").as_deref().map(font_family) {
-                Some(Ok(Family::Mono)) => Some(".monospaced"),
-                Some(Ok(Family::Serif)) => Some(".serif"),
-                Some(Ok(Family::Rounded)) => Some(".rounded"),
-                Some(Ok(Family::Sans)) | None => None,
-                Some(Err(f)) => {
-                    self.warns.add(format!("CSS: font-family `{f}` chưa nạp được, dùng font hệ thống"));
-                    None
-                }
-            };
-            let mut args = vec![format!("size: {}", trim_f(size))];
-            if let Some(w) = weight {
-                args.push(format!("weight: {w}"));
-            }
-            if let Some(d) = design {
-                args.push(format!("design: {d}"));
-            }
-            out.push(format!(".font(.system({}))", args.join(", ")));
-            // khoảng cách dòng
-            if own("line-height") || own("font-size") {
-                if let Some(lh) = self.word(n, "line-height") {
-                    let px = if let Ok(m) = lh.parse::<f64>() { Some(m * size) } else { len_px(&lh, size) };
-                    if let Some(px) = px {
-                        let extra = px - size * 1.2;
-                        if extra > 0.5 || own("line-height") {
-                            out.push(format!(".lineSpacing({})", trim_f(extra.max(0.0))));
-                        }
-                    }
+            out.push(self.swift_font(n));
+            // `lineSpacing` cộng thêm vào chiều cao dòng tự nhiên của phông, nên phải trừ đúng chiều cao của phông đang dùng.
+            // ponytail: SwiftUI bỏ qua giá trị âm; `line-height` nhỏ hơn chiều cao tự nhiên thì dòng giữ chiều cao tự nhiên
+            if let Some(lh) = self.word(n, "line-height") {
+                let size = self.em(n);
+                if let Some(px) = lh.parse::<f64>().ok().map(|m| m * size).or_else(|| len_px(&lh, size)) {
+                    out.push(format!(".lineSpacing({})", trim_f((px - size * self.family(n).line()).max(0.0))));
                 }
             }
         }
@@ -1547,26 +1571,47 @@ fn weight_kw(raw: &str) -> String {
 
 #[derive(Debug, PartialEq)]
 enum Family {
+    /// đóng gói trong app, xem `fonts.rs`
+    Bundled(Arc<FontFamily>),
     Mono,
     Serif,
     Rounded,
     Sans,
 }
 
-/// The first family of a `font-family` list native draws, as CSS falls back along the list
-/// (`"SF Mono", Menlo, monospace` is monospaced). `Err(first)` when none is known.
-fn font_family(list: &str) -> Result<Family, String> {
-    let names: Vec<String> = list.split(',').map(|f| f.trim().trim_matches(|c| c == '"' || c == '\'').to_lowercase()).collect();
-    for f in &names {
-        match f.as_str() {
-            "monospace" | "ui-monospace" | "menlo" | "monaco" | "courier" | "courier new" | "consolas" => return Ok(Family::Mono),
-            "serif" | "ui-serif" | "georgia" | "times" | "times new roman" => return Ok(Family::Serif),
-            "ui-rounded" => return Ok(Family::Rounded),
-            "" | "system-ui" | "-apple-system" | "sans-serif" | "ui-sans-serif" | "inherit" | "blinkmacsystemfont" | "segoe ui" | "helvetica" | "helvetica neue" | "arial" => return Ok(Family::Sans),
-            _ => {}
+impl Family {
+    /// Chiều cao dòng tự nhiên / cỡ chữ.
+    fn line(&self) -> f64 {
+        match self {
+            Family::Bundled(f) => f.line,
+            _ => 1.2,
         }
     }
-    Err(names.into_iter().next().unwrap_or_default())
+}
+
+/// The first family of a `font-family` list native draws, as CSS falls back along the list
+/// (`"SF Mono", Menlo, monospace` is monospaced). The second part is the list's first name when the app does not have it.
+fn font_family(list: &str, bundled: &[Arc<FontFamily>]) -> (Family, Option<String>) {
+    let names: Vec<&str> = list.split(',').map(|f| f.trim().trim_matches(['"', '\''])).collect();
+    let found = names.iter().enumerate().find_map(|(i, name)| {
+        if let Some(f) = bundled.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
+            return Some((i, Family::Bundled(f.clone())));
+        }
+        let family = match name.to_lowercase().as_str() {
+            "monospace" | "ui-monospace" | "sf mono" | "sfmono-regular" | "menlo" | "monaco" | "courier" | "courier new" | "consolas" => Family::Mono,
+            "serif" | "ui-serif" | "georgia" | "times" | "times new roman" => Family::Serif,
+            "ui-rounded" => Family::Rounded,
+            "" | "system-ui" | "-apple-system" | "sans-serif" | "ui-sans-serif" | "inherit" | "blinkmacsystemfont" | "segoe ui" | "helvetica" | "helvetica neue" | "arial" | "sf pro" | "sf pro text" | "sf pro display" => Family::Sans,
+            "roboto" if kt() => Family::Sans,
+            _ => return None,
+        };
+        Some((i, family))
+    });
+    match found {
+        Some((0, family)) => (family, None),
+        Some((_, family)) => (family, Some(names[0].to_string())),
+        None => (Family::Sans, Some(names[0].to_string())),
+    }
 }
 
 /// Góc CSS: 0deg đi lên, 90deg sang phải.
@@ -1589,12 +1634,28 @@ fn gradient_code(angle: f64, stops: &[(f64, Rgba)]) -> String {
 #[cfg(test)]
 mod font_family_tests {
     use super::{font_family, Family};
+    use crate::view::uilib;
 
     #[test]
     fn falls_back_along_the_list_like_css() {
-        assert_eq!(font_family("\"SF Mono\", \"JetBrains Mono\", Menlo, monospace"), Ok(Family::Mono));
-        assert_eq!(font_family("\"Avenir Next\", \"Segoe UI\", system-ui, sans-serif"), Ok(Family::Sans));
-        assert_eq!(font_family("Georgia"), Ok(Family::Serif));
-        assert_eq!(font_family("\"Brand Font\""), Err("brand font".into()));
+        assert_eq!(font_family("\"SF Mono\", \"JetBrains Mono\", Menlo, monospace", &[]), (Family::Mono, None));
+        assert_eq!(font_family("Georgia", &[]), (Family::Serif, None));
+        assert_eq!(font_family("\"Avenir Next\", \"Segoe UI\", system-ui, sans-serif", &[]), (Family::Sans, Some("Avenir Next".into())));
+        assert_eq!(font_family("\"Brand Font\"", &[]), (Family::Sans, Some("Brand Font".into())));
+    }
+
+    /// Tên họ, tên PostScript, độ đậm và chiều cao dòng lấy từ tệp TTF thật của saola-ui.
+    #[test]
+    fn a_family_the_ui_library_packs_wins_where_css_names_it() {
+        uilib::test_library();
+        let fonts = uilib::fonts();
+        let (Family::Bundled(f), None) = font_family("'be vietnam pro', -apple-system, sans-serif", &fonts) else { panic!("{fonts:?}") };
+        assert_eq!((f.name.as_str(), f.faces.len(), f.line), ("Be Vietnam Pro", 8, 1.265));
+        let semibold_italic = f.faces.iter().find(|x| x.weight == 600 && x.italic).unwrap();
+        assert_eq!((semibold_italic.file.as_str(), semibold_italic.postscript.as_str()), ("be_vietnam_pro_semibold_italic.ttf", "BeVietnamPro-SemiBoldItalic"));
+        assert_eq!((f.call(false).as_str(), f.call(true).as_str()), (".bundled(\"BeVietnamPro-Regular\"", "saolaFont(\"Be Vietnam Pro\")"));
+        // họ hệ thống đứng trước thì thắng, như CSS
+        assert_eq!(font_family("system-ui, 'Be Vietnam Pro'", &fonts), (Family::Sans, None));
+        assert_eq!(font_family("Inter, 'Be Vietnam Pro'", &fonts).1.as_deref(), Some("Inter"));
     }
 }

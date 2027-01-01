@@ -333,6 +333,11 @@ fn generate(o: &Options, platform: Platform, ext: &str) -> Result<(Report, Vec<(
         };
         put(&mut out, format!("SaolaGenerated.{ext}"), code);
     }
+    let fonts: Vec<_> = super::uilib::fonts().into_iter().filter(|f| out.iter().any(|(_, code)| code.contains(&f.call(o.compose_package.is_some())))).collect();
+    if !fonts.is_empty() {
+        let code = o.compose_package.map_or_else(|| super::fonts::swift_file(&fonts), |pkg| super::fonts::kotlin_file(pkg, &fonts));
+        put(&mut out, format!("SaolaFonts.{ext}"), code);
+    }
     Ok((report, out))
 }
 
@@ -681,6 +686,26 @@ mod tests {
         std::fs::write(views.join("same.sao"), "<template>\n<macos><canvas></canvas></macos><p>chung</p>\n</template>").unwrap();
         let r = build_swiftui(&Options { views: &views, out: &d.join("swift"), css_files: &[], runtime: None, compose_package: None, desktop: None }).unwrap();
         assert!(r.failed.len() == 1 && r.failed[0].1.contains("<canvas>") && r.failed[0].1.ends_with("(chỉ khi build cho macos)"), "{:?}", r.failed);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn packed_fonts_come_with_the_code_that_loads_them() {
+        crate::view::uilib::test_library();
+        let d = tmp("fonts");
+        let (views, css) = (d.join("views"), d.join("a.css"));
+        std::fs::create_dir_all(&views).unwrap();
+        std::fs::write(views.join("home.sao"), "<template>\n<p>xin chào</p>\n</template>").unwrap();
+        for (family, packed) in [("'Be Vietnam Pro', sans-serif", true), ("system-ui", false)] {
+            std::fs::write(&css, format!("p {{ font-family: {family} }}")).unwrap();
+            for (compose_package, file, load) in [(None, "SaolaFonts.swift", "\"be_vietnam_pro_bold.ttf\",\n"), (Some("app.gen"), "SaolaFonts.kt", "Triple(\"be_vietnam_pro_medium_italic.ttf\", 500, true)")] {
+                let out = d.join("gen");
+                let r = build_swiftui(&Options { views: &views, out: &out, css_files: &[css.clone()], runtime: None, compose_package, desktop: None }).unwrap();
+                assert_eq!(r.written.iter().any(|f| f == file), packed, "{:?}", r.written);
+                // đổi sang phông hệ thống thì tệp nạp phông của lần trước bị dọn
+                assert_eq!(std::fs::read_to_string(out.join(file)).is_ok_and(|t| t.starts_with(MARK) && t.contains(load)), packed);
+            }
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

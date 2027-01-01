@@ -245,6 +245,15 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
     let mut inits = Vec::new();
     let mut page_args: Vec<String> = Vec::new();
     for d in &names_only {
+        let clash = match d {
+            Decl::Data(vars) => vars.iter().any(|v| v.name == "body"),
+            Decl::State(states) => states.iter().any(|s| s.name == "body"),
+            Decl::Computed(cs) => cs.iter().any(|c| c.name == "body"),
+            Decl::Plain { name, .. } => name == "body",
+        };
+        if clash {
+            return unsupported("tên `body` trùng với `View.body` của SwiftUI, hãy đổi tên state/prop này".to_string());
+        }
         match d {
             Decl::Data(vars) => {
                 for v in vars {
@@ -295,7 +304,8 @@ fn compile_swiftui_inner(parts: &SourceParts, name: &str, source: &str, load: Op
     params.push("__on: [String: SaolaFn] = [:]".into());
     inits.push("self.__on = __on".into());
     if has_children {
-        params.push("@ViewBuilder children: () -> Children".into());
+        // giá trị mặc định: thẻ không có nội dung (hoặc nội dung chỉ dành cho nền tảng khác) gọi `Comp()` không closure
+        params.push("@ViewBuilder children: () -> Children = { EmptyView() }".into());
         inits.push("self.children = children()".into());
     }
     out.push_str(&format!("\n    init({}) {{\n", params.join(", ")));
@@ -3030,8 +3040,19 @@ impl Emit<'_> {
                         });
                         continue;
                     }
-                    let inner = self.rich_text(&e.children, link)?;
+                    let saved = self.stack.len();
+                    let mut font = None;
+                    if let Some(st) = self.sty {
+                        let node = st.node(&self.stack, self.elem_info(e)?);
+                        font = st.inline_font(&node);
+                        self.stack.push(node);
+                    }
+                    let inner = self.rich_text(&e.children, link);
+                    self.stack.truncate(saved);
+                    let inner = inner?;
                     let style = match e.tag.as_str() {
+                        // `.font` tính từ CSS đã gồm độ đậm, cỡ và họ phông của các thẻ này
+                        "strong" | "b" | "code" | "kbd" | "samp" | "small" if font.is_some() => "",
                         "strong" | "b" => ".bold()",
                         "em" | "i" | "cite" | "var" => ".italic()",
                         "code" | "kbd" | "samp" => ".font(.system(.body, design: .monospaced))",
@@ -3044,7 +3065,7 @@ impl Emit<'_> {
                         }
                         _ => "",
                     };
-                    format!("({inner}){style}")
+                    format!("({inner}){}{style}", font.unwrap_or_default())
                 }
                 Node::If(b) => {
                     let mut body = String::from("({ () -> Text in ");
@@ -3619,7 +3640,7 @@ impl Emit<'_> {
                 return Ok(vec![format!("{}SaolaMarkdown(saolaText({}))", pad(ind), self.cx.expr(expr)?)]);
             }
         }
-        if !kt() && e.attrs.iter().any(|a| a.name == "data-native-markdown") {
+        if e.attrs.iter().any(|a| a.name == "data-native-markdown") {
             let mut echo = e.children.iter().filter(|c| !matches!(c, Node::Text(t) if t.trim().is_empty()));
             match (echo.next(), echo.next()) {
                 (Some(Node::Echo { expr, escaped: false }), None) => {
@@ -4704,6 +4725,35 @@ mod tests {
         compile_swiftui_css(&SourceSplitter::default().split(src).unwrap(), "DemoScreen", "demo.sao", None, &[css]).unwrap()
     }
 
+    /// Thẻ HTML dùng họ phông CSS nêu khi thư viện UI đóng gói họ đó; dãn dòng trừ đúng chiều cao dòng của phông (1,265 với Be Vietnam Pro).
+    #[test]
+    fn plain_tags_use_the_packed_font_and_its_line_height() {
+        crate::view::uilib::test_library();
+        let src = "<template>\n<h1>To</h1>\n<p class=\"n\">Nhỏ <small>hơn</small> và <b>đậm</b> <code>mã</code></p>\n<p class=\"s\">Máy</p>\n</template>";
+        let css = ":root { font-family: 'Be Vietnam Pro', sans-serif } body { font-size: 16px; line-height: 1.6 } h1 { font-size: 20px; font-weight: 600 } .n { font-size: 10px } .s { font-family: system-ui }";
+        let sw = styled(src, css);
+        for want in [
+            ".font(.bundled(\"BeVietnamPro-Regular\", size: 20, weight: .semibold))\n",
+            ".lineSpacing(6.7)",
+            // `<small>`, `<code>` trong đoạn chữ không rơi về cỡ và phông hệ thống
+            ".font(.bundled(\"BeVietnamPro-Regular\", size: 8.3))",
+            ".font(.system(size: 10, design: .monospaced))",
+            "Text(verbatim: \"đậm\")).bold()",
+            ".font(.system(size: 16))",
+        ] {
+            assert!(sw.code.contains(want), "thiếu `{want}`:\n{}", sw.code);
+        }
+        let parts = SourceSplitter::default().split(src).unwrap();
+        let kt = compile_compose_css(&parts, "Demo", "demo.sao", "app.gen", None, &[css]).unwrap();
+        for want in ["fontSize = 20.0.sp, fontWeight = FontWeight.SemiBold, fontFamily = saolaFont(\"Be Vietnam Pro\"), letterSpacing = 0.0.sp, lineHeight = 32.0.sp", "fontSize = 10.0.sp, fontFamily = FontFamily.Monospace", "fontFamily = FontFamily.Default"] {
+            assert!(kt.code.contains(want), "thiếu `{want}`:\n{}", kt.code);
+        }
+        assert!(!sw.warnings.iter().chain(&kt.warnings).any(|w| w.contains("font-family")), "{:?} {:?}", sw.warnings, kt.warnings);
+
+        let missing = styled("<template><p>a</p></template>", "p { font-family: Inter, 'Be Vietnam Pro' }");
+        assert!(missing.code.contains(".bundled(") && missing.warnings.iter().any(|w| w.contains("`inter` không có trong app") && w.contains("`Be Vietnam Pro`")), "{:?}", missing.warnings);
+    }
+
     #[test]
     fn min_with_a_percentage_caps_a_full_width_box() {
         let page = "<template><div class=\"m\"><p>a</p></div></template>";
@@ -5319,6 +5369,20 @@ mod tests {
         let child = swift("<template>\n<div><span>a</span>@children</div>\n</template>").unwrap().code;
         assert!(child.contains("struct DemoScreen<Children: View>: View") && child.contains("@ViewBuilder children: () -> Children") && child.contains("self.children = children()"), "{child}");
         assert_eq!(view_struct_name("_views.nav-bar"), "ViewsNavBar");
+    }
+
+    #[test]
+    fn a_wrapper_left_empty_on_this_platform_still_builds() {
+        let child = swift("<template>\n<div>@children</div>\n</template>").unwrap().code;
+        assert!(child.contains("@ViewBuilder children: () -> Children = { EmptyView() }"), "{child}");
+    }
+
+    #[test]
+    fn a_name_swiftui_keeps_for_itself_is_reported() {
+        for decl in ["@state body: string = ''", "@props { body: string = '' }", "@computed body: string = 'a'"] {
+            let e = err(&format!("{decl}\n<template>\n<p>{{{{ body }}}}</p>\n</template>"));
+            assert!(e.contains("`body`"), "{decl}: {e}");
+        }
     }
 
     #[test]

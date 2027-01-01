@@ -10,6 +10,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::Value;
 
+use super::fonts::{self, FontFamily};
+
 /// Kiểu prop theo spec; quyết định kiểu tham số ở Swift/Kotlin/Rust.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropTy {
@@ -80,6 +82,8 @@ pub struct Library {
     /// Module Swift (`import SaolaUI`) và package Kotlin (`import dev.saola.ui.*`) của bản cài native.
     pub swift_module: Option<String>,
     pub kotlin_package: Option<String>,
+    /// Họ phông thư viện đóng gói (`fonts` của manifest).
+    pub(crate) fonts: Vec<Arc<FontFamily>>,
 }
 
 impl Library {
@@ -119,7 +123,8 @@ impl Library {
         let layout_props = m["layoutProps"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
         let space = m["space"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect()).unwrap_or_default();
         let text = |k: &str| m[k].as_str().map(String::from);
-        Ok(Library { name: name.to_string(), declared: text("library").unwrap_or_else(|| name.to_string()), root: root.to_path_buf(), components, exports, layout_props, space, swift_module: text("swiftModule"), kotlin_package: text("kotlinPackage") })
+        let fonts: Vec<PathBuf> = m["fonts"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| root.join(f)).collect();
+        Ok(Library { fonts: fonts::read(&fonts), name: name.to_string(), declared: text("library").unwrap_or_else(|| name.to_string()), root: root.to_path_buf(), components, exports, layout_props, space, swift_module: text("swiftModule"), kotlin_package: text("kotlinPackage") })
     }
 }
 
@@ -213,6 +218,15 @@ pub fn library(name: &str) -> Option<Arc<Library>> {
     env_loaded();
     let libs = registry().read().unwrap();
     libs.get(name).or_else(|| libs.values().find(|l| l.declared == name)).cloned()
+}
+
+/// Mọi họ phông có trong gói app, theo thứ tự tên thư viện.
+pub(crate) fn fonts() -> Vec<Arc<FontFamily>> {
+    env_loaded();
+    let libs = registry().read().unwrap();
+    let mut sorted: Vec<_> = libs.values().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    sorted.into_iter().flat_map(|l| l.fonts.iter().cloned()).collect()
 }
 
 thread_local! {

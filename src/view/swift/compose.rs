@@ -955,13 +955,6 @@ impl Emit<'_> {
         if e.transition.is_some() {
             return unsupported("@transition");
         }
-        // như SwiftUI: khối `data-native-markdown` bọc `{!! md(x) !!}` dựng bằng `SaolaMarkdown` của runtime
-        if e.attrs.iter().any(|a| a.name == "data-native-markdown") {
-            let mut echo = e.children.iter().filter(|c| !matches!(c, Node::Text(t) if t.trim().is_empty()));
-            if let (Some(Node::Echo { expr, escaped: false }), None) = (echo.next(), echo.next()) {
-                return Ok(vec![format!("{p}SaolaMarkdown(saolaText({}))", self.cx.expr(expr)?)]);
-            }
-        }
         let sty = self.sty;
         let project_css = sty.is_some_and(|s| s.has_user_css);
         let (node, look) = match sty {
@@ -1439,6 +1432,16 @@ mod tests {
     fn markdown_block_uses_the_runtime_renderer() {
         let c = kotlin("<template>\n<div class=\"markdown\" data-native-markdown>{!! text !!}</div>\n</template>\n<script setup lang=\"ts\">\n@state(text: string = '')\n</script>", &[]).unwrap().code;
         assert!(c.contains("SaolaMarkdown(saolaText("), "{c}");
+    }
+
+    /// Thẻ bọc từng bị bỏ cùng CSS của nó: câu trả lời chat mất cỡ chữ, dãn dòng và đệm đặt ở `.markdown`.
+    #[test]
+    fn a_markdown_block_keeps_the_style_of_its_element() {
+        let src = "<template>\n<div class=\"markdown\" data-native-markdown>{!! 'a' !!}</div>\n</template>";
+        let c = kotlin(src, &[".markdown { font-size: 15.5px; line-height: 1.7; padding: 12px }"]).unwrap().code;
+        let (before, _) = c.split_once("SaolaMarkdown(saolaText(").unwrap_or_else(|| panic!("{c}"));
+        assert!(before.contains("ProvideTextStyle(TextStyle(fontSize = 15.5.sp") && before.contains("lineHeight = 26.35.sp") && before.contains("top = 12"), "{c}");
+        assert_eq!(c.matches("SaolaMarkdown(").count(), 1, "{c}");
     }
 
     #[test]

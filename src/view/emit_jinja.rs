@@ -400,8 +400,27 @@ fn echo(e: &mut Emitter, expr: &Expr, escaped: bool, out: &mut String) -> R<()> 
     Ok(())
 }
 
+/// `<input @bind(x)>`: chữ ban đầu nằm sẵn trong HTML, như `<textarea @bind(x)>`; client đặt lại `.value` lúc hydrate.
+/// Mật khẩu không in ra HTML; checkbox, radio, file không dùng `value` làm nội dung.
+fn bound_value(el: &Element) -> R<String> {
+    const NOT_TEXT: [&str; 4] = ["password", "checkbox", "radio", "file"];
+    let (Some(key), "input") = (&el.bind, el.tag.as_str()) else { return Ok(String::new()) };
+    if el.attrs.iter().any(|a| a.name.eq_ignore_ascii_case("value")) {
+        return Ok(String::new());
+    }
+    let text = match el.attrs.iter().find(|a| a.name.eq_ignore_ascii_case("type")).map(|a| &a.value) {
+        Some(AttrValue::Static(t)) if NOT_TEXT.contains(&t.to_ascii_lowercase().as_str()) => return Ok(String::new()),
+        Some(AttrValue::Binding(t)) => match t.parts.as_slice() {
+            [TemplatePart::Expr(x)] => format!(" and ({}) not in {NOT_TEXT:?}", jinja(x)?),
+            _ => return Ok(String::new()),
+        },
+        _ => String::new(),
+    };
+    let value = jinja(&Expr::Ident(key.clone()))?;
+    Ok(format!("{{% set __a = {value} | default(none) %}}{{% if __a is not none and __a is not false and __a != ''{text} %}} value=\"{{{{ __a }}}}\"{{% endif %}}"))
+}
+
 fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
-    // `@bind` KHÔNG phát gì khi SSR (Blade: `@bind` rỗng; client đặt giá trị từ state lúc hydrate) — như sự kiện, chỉ-CSR
     // cùng cách cấp id với `emit_js::html`: phần tử có cây con mở phạm vi id, phần tử void/rỗng thì không
     // như `emit_js::html`: `<textarea>` (nội dung là chuỗi) và phần tử void không mở phạm vi id
     let scoped = !el.void && el.content.is_none();
@@ -457,6 +476,7 @@ fn element(e: &mut Emitter, el: &Element, out: &mut String) -> R<()> {
     for p in &el.props {
         out.push_str(&format!("{{% if {} %}} {}{{% endif %}}", cond_expr(&p.expr)?, p.name));
     }
+    out.push_str(&bound_value(el)?);
     out.push('>');
     if let Some(parts) = &el.content {
         // `<textarea>`: nội dung là văn bản có nội suy (không marker; client đặt lại từ `content`). Dòng trống đầu bị HTML parser nuốt → bù một dòng.
