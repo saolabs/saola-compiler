@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.30 - 2027-01-01
+
+- Sửa (web): `<input @bind(x)>` nay có sẵn chữ của `x` trong HTML từ máy chủ, như `<textarea @bind(x)>`. Trước đây ô trống cho tới khi client chạy, kể cả `<TextField :value>` của saola-ui 0.4.2. Ô mật khẩu không bao giờ in ra HTML. Biên dịch lại view (`saola compile`) sau khi nâng.
+- Sửa (iOS/macOS): component có `@children` mà thẻ gọi không còn nội dung trên nền tảng đó (phần bên trong nằm trong `@only('web')`) làm Xcode báo «missing argument for parameter 'children'». Nay dựng được, phần nội dung để trống.
+- Thêm (iOS/macOS): state, prop hay `@computed` tên `body` trùng với `View.body` của SwiftUI nên Xcode không dịch được; compiler nay báo ngay tên cần đổi.
+- Sửa (iOS/macOS, Android): thẻ HTML thường (`h1`, `p`, `div`…) dùng đúng phông mà CSS nêu khi thư viện UI đóng gói phông đó (`fonts` trong manifest, như Be Vietnam Pro của saola-ui). Trước đây chúng rơi về phông hệ thống trong khi component saola-ui đã đúng, nên một màn có hai phông. Bản native sinh thêm `SaolaFonts.swift`/`SaolaFonts.kt` để nạp phông.
+- Sửa (iOS/macOS): dãn dòng tính theo chiều cao thật của phông đang dùng thay vì 1,2 × cỡ chữ của phông hệ thống. `<small>`, `<code>` và thẻ có `font-size`/`font-family` riêng nằm giữa đoạn chữ giữ đúng cỡ và phông CSS đặt.
+- Sửa (Android): `line-height` dạng hệ số thừa kế từ thẻ cha được tính lại theo cỡ chữ của thẻ con, như CSS; trước đây thẻ con giữ nguyên chiều cao dòng của cha. `font-family: system-ui` bên trong vùng dùng phông khác nay về đúng phông hệ thống. Chữ không khai `letter-spacing` không còn bị giãn 0,5sp theo kiểu chữ của Material, nên xuống dòng đúng chỗ như web.
+- Sửa (iOS/macOS, Android): `<code>`, `<kbd>`, `<samp>`, `<pre>` là phông đơn cách kể cả khi dự án có CSS, như trình duyệt.
+- Thêm (iOS/macOS, Android): báo khi họ phông đứng đầu `font-family` không có trong app và cho biết phông nào được dùng thay. Trước đây compiler bỏ qua họ đó mà không nói gì.
+- Sửa (Android): khối `data-native-markdown` giữ CSS và `aria-label` của chính thẻ đó (cỡ chữ, dãn dòng, màu, đệm, nền), như bản SwiftUI; trước đây chỉ phần Markdown được dựng. Khối có nội dung khác một `{!! … !!}` duy nhất nay được báo trên Android.
+
 ## 0.0.29 - 2027-01-01
 
 - Sửa (web): phần template gọi hàm của `<script setup>` nay vẽ lại khi state mà hàm đọc thay đổi, kể cả khi hàm đọc qua một hàm khác: `{{ total() }}`, `#if="visible().length"`, `@foreach(visible() as p)`, prop của component, `@computed x = first()`. Trước đây phần đó đứng ở giá trị của lần vẽ đầu. App native vốn đã đúng.
