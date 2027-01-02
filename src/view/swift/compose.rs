@@ -175,6 +175,23 @@ fn rich_text_call(spans: Vec<String>, kv: &TextKv, mods: &[String], ind: usize) 
     v
 }
 
+/// Chữ đơn trong hộp flex có kích thước (`display: flex; align-items/justify-content: center`): `Text` tự nó vẽ từ góc trên trái.
+fn centered(look: Option<&Look>, mut mods: Vec<String>) -> Vec<String> {
+    let sized = |m: &String| [".width(", ".height(", ".widthIn(min", ".heightIn(min", ".fillMax", ".saolaFlex("].iter().any(|k| m.starts_with(k));
+    if let Some(l) = look.filter(|l| l.flow == Flow::Row)
+        && mods.iter().any(sized)
+    {
+        let at = match (l.justify == Justify::Center, l.cross == Align::Center) {
+            (true, true) => "Center",
+            (true, false) => "TopCenter",
+            (false, true) => "CenterStart",
+            _ => return mods,
+        };
+        mods.insert(0, format!(".wrapContentSize(Alignment.{at})"));
+    }
+    mods
+}
+
 fn text_call(text: &str, kv: &TextKv, mods: &[String], p: &str) -> String {
     let mut args = vec![format!("text = {}", kv.caps(text))];
     args.extend(kv.text_args());
@@ -408,6 +425,8 @@ fn compile_compose_inner(parts: &SourceParts, name: &str, source: &str, package:
         pick.push("}".into());
         pick
     };
+
+    let shell_lines = split_large(shell_lines, &mut warnings)?;
 
     let mut out = format!("// Sinh bởi rust-saoc view-compose từ {source}. Đừng sửa: sửa view .sao.\npackage {package}\n\n{IMPORTS}\n");
     out.push_str(&format!("internal class {name}Model({}) {{\n", ctor.join(", ")));
@@ -712,8 +731,13 @@ impl Emit<'_> {
         let (inner, floats) = if boxed { self.children_and_floats(e, node, look, ind + 1)? } else { (self.children_of(e, node, Some(look), ind + 1)?, vec![]) };
         // con `position: absolute` phủ lên hộp: đệm của hộp thuộc về cột nội dung, vì mép neo tính từ mép hộp
         let own = look.boxed.first().filter(|m| !floats.is_empty() && m.starts_with(".padding(") && mods.first() == Some(m)).map_or(0, |_| 1);
-        let column = if floats.is_empty() { mods } else { &mods[..own] };
-        let mut v = vec![format!("{}{} {{", pad(ind), stack_head_kt(look, &chain(column)))];
+        let mut column = if floats.is_empty() { mods } else { &mods[..own] }.to_vec();
+        // `weight` của Compose bằng 0 khi cột cao tự do (trang cuộn); CSS cho con `flex: 1` cao bằng nội dung
+        let near = pad(ind + 4);
+        if look.flow == Flow::Col && inner.iter().any(|l| !l.starts_with(&near) && l.contains(".weight(1f)")) {
+            column.insert(0, ".saolaAutoHeight()".into());
+        }
+        let mut v = vec![format!("{}{} {{", pad(ind), stack_head_kt(look, &chain(&column)))];
         v.extend(inner);
         v.push(format!("{}}}", pad(ind)));
         if !floats.is_empty() {
@@ -728,7 +752,7 @@ impl Emit<'_> {
     }
 
     /// Thân `buildAnnotatedString` cho đoạn chữ có thẻ inline; `None` khi có thứ `AnnotatedString` không vẽ được
-    /// (`@foreach`, `<a>` không `href` hoặc có hộp riêng, thẻ có sự kiện hay đã đổi thành khối) để gọi đường dựng khối.
+    /// (`@for`, `<a>` không `href` hoặc có hộp riêng, thẻ có sự kiện hay đã đổi thành khối) để gọi đường dựng khối.
     fn rich_kt(&mut self, parent: Option<&StyleNode>, children: &[Node], ind: usize) -> R<Option<Vec<String>>> {
         let p = pad(ind);
         let mut out = Vec::new();
@@ -770,6 +794,23 @@ impl Emit<'_> {
                     if !complete {
                         break;
                     }
+                    out.push(format!("{p}}}"));
+                }
+                // đang dựng chữ, không phải composable: không `key()`
+                Node::Foreach(f) if f.count.is_none() => {
+                    let row = if self.depth == 0 { "row".to_string() } else { format!("row{}", self.depth) };
+                    out.push(format!("{p}for ({row} in saolaRows({})) {{", self.cx.expr(&f.source)?));
+                    out.push(format!("{p}    val {} = {row}.value", ident(&f.item)));
+                    self.cx.push_local(&f.item, Ty::Val);
+                    self.depth += 1;
+                    let inner = self.rich_kt(None, &f.children, ind + 1);
+                    self.depth -= 1;
+                    self.cx.pop_local();
+                    let Some(inner) = inner? else {
+                        complete = false;
+                        break;
+                    };
+                    out.extend(inner);
                     out.push(format!("{p}}}"));
                 }
                 Node::Element(e) if e.events.is_empty() && (e.tag != "a" || e.attrs.iter().any(|a| a.name == "href")) => {
@@ -1192,10 +1233,10 @@ impl Emit<'_> {
                 } else {
                 match &look {
                     Some(l) => match self.text_of(&e.children)?.filter(|_| !has_pseudo) {
-                        Some(t) => vec![text_call(&t, &own_kv, &mods, &p)],
+                        Some(t) => vec![text_call(&t, &own_kv, &centered(Some(l), mods), &p)],
                         None => {
                             // một thẻ con đơn độc (chip mã, `nowrap`) vẫn dựng thành view để giữ hộp và luật xuống dòng của nó
-                            let mixed = e.children.iter().filter(|c| !matches!(c, Node::Text(t) if t.trim().is_empty())).nth(1).is_some();
+                            let mixed = e.children.iter().filter(|c| !matches!(c, Node::Text(t) if t.trim().is_empty())).nth(1).is_some() || e.children.iter().any(|c| matches!(c, Node::Foreach(_)));
                             let paragraph = mixed && l.flow == Flow::Block && !has_pseudo && Self::inline_only(&e.children);
                             if let Some(spans) = paragraph.then(|| self.rich_kt(node.as_ref(), &e.children, ind + 2)).transpose()?.flatten() {
                                 rich_text_call(spans, &own_kv, &mods, ind)
@@ -1204,6 +1245,10 @@ impl Emit<'_> {
                             if l.scroll_x && super::scrolls_x(&v, "softWrap = false") {
                                 // cuộn là lớp trong cùng: nằm trong padding/khung
                                 let mut inner = vec![".saolaScrollX()".to_string()];
+                                inner.extend(mods.iter().cloned());
+                                v = self.stack_kt(e, node.as_ref(), l, &inner, ind)?;
+                            } else if l.scroll_x && let Some(min) = super::table_min_width(&v) {
+                                let mut inner = vec![format!(".saolaScrollX(min = {min}.dp)")];
                                 inner.extend(mods.iter().cloned());
                                 v = self.stack_kt(e, node.as_ref(), l, &inner, ind)?;
                             }
@@ -1283,7 +1328,7 @@ impl Emit<'_> {
                     mods.push(".semantics { heading() }".into());
                 }
                 mods.extend(behaviour.iter().cloned());
-                vec![text_call(&text, &kv, &mods, &p)]
+                vec![text_call(&text, &kv, &centered(look.as_ref(), mods), &p)]
             }
             "svg" => {
                 let stroke = node.as_ref().and_then(|n| sty.and_then(|st| st.stroke_width(n))).unwrap_or(2.0);
@@ -1392,6 +1437,177 @@ fn wrap_text_at(kv: &TextKv, lines: Vec<String>, ind: usize) -> Vec<String> {
     let strip = pad(ind);
     let bare: Vec<String> = lines.into_iter().map(|l| l.strip_prefix(&strip).unwrap_or(&l).to_string()).collect();
     wrap_text(kv, bare).into_iter().map(|l| format!("{strip}{l}")).collect()
+}
+
+/// Cỡ bytecode ước lượng (byte) của một hàm `@Composable` sinh ra; khối vượt cỡ này thì tách.
+const PART_SIZE: usize = 24_000;
+/// JVM không nhận hàm quá 64 KB bytecode (`Method too large` lúc build Android).
+const JVM_LIMIT: usize = 64_000;
+/// Lệnh gọi một phần đã tách.
+const PART_CALL: usize = 100;
+/// Lambda composable không bắt biến được tạo trong hàm khởi tạo của một lớp chung cho cả tệp (`ComposableSingletons$…Kt`),
+/// khoảng 28 byte mỗi lambda; tách hàm không giảm được phần này.
+const FILE_LAMBDAS: usize = JVM_LIMIT / 28;
+
+/// (bytecode ước lượng, số ngoặc mở trừ ngoặc đóng) của một dòng Kotlin, không tính chữ trong chuỗi.
+///
+/// Đo trên lớp đã biên dịch của saola-docs: 0,5–1,6 byte mỗi ký tự; `Column`/`Row`/`Box` là hàm inline, thêm khoảng 450 byte.
+fn measure(line: &str) -> (usize, isize) {
+    let line = line.trim_start();
+    let (mut size, mut depth) = (if ["Column(", "Row(", "Box("].iter().any(|h| line.starts_with(h)) { 470 } else { 20 }, 0);
+    // `"`: trong chuỗi; `{`: trong `${…}` của chuỗi
+    let mut open: Vec<char> = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if open.last() == Some(&'"') {
+            match c {
+                '\\' => drop(chars.next()),
+                '"' => drop(open.pop()),
+                '$' if chars.next_if_eq(&'{').is_some() => open.push('{'),
+                _ => {}
+            }
+            continue;
+        }
+        size += 1;
+        match c {
+            '"' => open.push('"'),
+            '{' if !open.is_empty() => open.push('{'),
+            '}' if !open.is_empty() => drop(open.pop()),
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    (size, depth)
+}
+
+/// Tách khối lớn của thân màn thành hàm `@Composable` cục bộ, khai ngay trước chỗ gọi: Kotlin tự bắt biến cục bộ, biến vòng lặp
+/// và scope của `Row`/`Column` (`.weight`), còn bytecode nằm ở phương thức riêng. Màn vừa phải giữ nguyên.
+fn split_large(lines: Vec<String>, warnings: &mut Vec<String>) -> R<Vec<String>> {
+    // slot có tên của component thư viện là một phần tử nhiều dòng
+    let flat: Vec<String> = lines.iter().flat_map(|l| l.split('\n')).map(str::to_string).collect();
+    let inline = ["Column(", "Row(", "Box(", "Text(", "if (", "for (", "key(", "}"];
+    let lambdas = flat.iter().map(|l| l.trim()).filter(|l| (l.ends_with('{') || l.ends_with("{  }")) && !inline.iter().any(|h| l.starts_with(h))).count();
+    if lambdas > FILE_LAMBDAS {
+        warnings.push(format!("Android: màn có {lambdas} khối, gần giới hạn 64 KB của JVM cho một tệp Kotlin; nếu Gradle báo `Method too large … <clinit>` hay `Class too large` thì chuyển bớt phần của màn sang component riêng"));
+    }
+    let mut s = Splitter::default();
+    let (out, size) = s.block(&flat);
+    s.check(&out, size);
+    match s.too_large {
+        Some(m) => Err(ViewError::Structure(m)),
+        None if s.parts == 0 => Ok(lines),
+        None => Ok(out),
+    }
+}
+
+#[derive(Default)]
+struct Splitter {
+    parts: usize,
+    too_large: Option<String>,
+}
+
+impl Splitter {
+    /// Các lệnh liền nhau cùng cấp → (dòng, cỡ còn nằm trong hàm chứa chúng).
+    fn block(&mut self, lines: &[String]) -> (Vec<String>, usize) {
+        let mut statements = Vec::new();
+        let mut from = 0;
+        while from < lines.len() {
+            let (mut to, mut depth) = (from, 0);
+            loop {
+                depth += measure(&lines[to]).1;
+                to += 1;
+                if depth <= 0 || to == lines.len() {
+                    break;
+                }
+            }
+            statements.push(self.statement(&lines[from..to]));
+            from = to;
+        }
+        let total = statements.iter().map(|(_, size)| size).sum();
+        if total <= PART_SIZE {
+            return (statements.into_iter().flat_map(|(l, _)| l).collect(), total);
+        }
+        let (mut out, mut left) = (Vec::new(), 0);
+        let (mut group, mut group_size) = (Vec::new(), 0);
+        for (code, size) in statements {
+            // `val` phải còn trong tầm nhìn của các lệnh sau nó
+            let val = code[0].trim_start().starts_with("val ");
+            if !group.is_empty() && (val || group_size + size > PART_SIZE) {
+                out.extend(self.part(std::mem::take(&mut group), std::mem::take(&mut group_size)));
+                left += PART_CALL;
+            }
+            if val {
+                out.extend(code);
+                left += size;
+            } else {
+                group.extend(code);
+                group_size += size;
+            }
+        }
+        if !group.is_empty() {
+            out.extend(self.part(group, group_size));
+            left += PART_CALL;
+        }
+        (out, left)
+    }
+
+    /// Một lệnh: các dòng đầu/nối (`if (…) {`, `} else {`, `}, footer = {`) và thân giữa chúng.
+    fn statement(&mut self, lines: &[String]) -> (Vec<String>, usize) {
+        // (dòng, cỡ, là thân)
+        let mut pieces: Vec<(Vec<String>, usize, bool)> = Vec::new();
+        let mut i = 0;
+        while i < lines.len() {
+            let head = &lines[i];
+            pieces.push((vec![head.clone()], measure(head).0, false));
+            i += 1;
+            if !head.ends_with('{') && !head.ends_with("->") {
+                continue;
+            }
+            let (from, mut depth) = (i, 0);
+            while i < lines.len() && !(depth == 0 && lines[i].trim_start().starts_with('}')) {
+                depth += measure(&lines[i]).1;
+                i += 1;
+            }
+            let body = &lines[from..i];
+            // thân `buildAnnotatedString` không phải composable
+            let (body, size) = if head.ends_with("buildAnnotatedString {") { (body.to_vec(), body.iter().map(|l| measure(l).0).sum()) } else { self.block(body) };
+            pieces.push((body, size, true));
+        }
+        // nhiều thân (chuỗi `if` theo bề rộng, các slot): mỗi thân vừa cỡ nhưng cộng lại thì không
+        let total: usize = pieces.iter().map(|(_, size, _)| size).sum();
+        if total > PART_SIZE && pieces.iter().filter(|(_, _, body)| *body).count() > 1 {
+            for (code, size, _) in pieces.iter_mut().filter(|(_, size, body)| *body && *size > 10 * PART_CALL) {
+                *code = self.part(std::mem::take(code), *size);
+                *size = PART_CALL;
+            }
+        }
+        let total = pieces.iter().map(|(_, size, _)| size).sum();
+        (pieces.into_iter().flat_map(|(l, _, _)| l).collect(), total)
+    }
+
+    fn part(&mut self, code: Vec<String>, size: usize) -> Vec<String> {
+        self.check(&code, size);
+        self.parts += 1;
+        let p = &code[0][..code[0].len() - code[0].trim_start().len()];
+        let name = format!("__part{}", self.parts);
+        let mut out = vec![format!("{p}@Composable"), format!("{p}fun {name}() {{")];
+        let tail = [format!("{p}}}"), format!("{p}{name}()")];
+        out.extend(indent(code));
+        out.extend(tail);
+        out
+    }
+
+    fn check(&mut self, code: &[String], size: usize) {
+        if size > JVM_LIMIT && self.too_large.is_none() {
+            let text = code.iter().find_map(|l| l.split('"').nth(1).filter(|t| !t.trim().is_empty())).unwrap_or_default();
+            let text: String = text.chars().take(60).collect();
+            self.too_large = Some(format!(
+                "một khối (bắt đầu từ chữ \"{text}\") sinh ra hàm Kotlin khoảng {} KB, quá 64 KB mà JVM cho phép, và không tự tách được: chuyển một phần khối đó sang component riêng",
+                size / 1000
+            ));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1547,6 +1763,25 @@ mod tests {
     }
 
     #[test]
+    fn looped_spans_are_one_text() {
+        let src = "@props { spans: any[] = [] }\n<template>\n<span class=\"s\">@foreach(spans as s)<strong #if=\"s.k === 'b'\">{{ s.x }}</strong><a #elseif=\"s.k === 'a'\" href=\"{{ s.url }}\">{{ s.x }}</a><span #else>{{ s.x }}</span>@endforeach</span>\n</template>";
+        let c = kotlin(src, &[".s { color: red }"]).unwrap().code;
+        assert_eq!(c.matches(" Text(").count(), 1, "{c}");
+        assert!(c.contains("buildAnnotatedString {") && c.contains("for (row in saolaRows(spans)) {") && !c.contains("key(row.key)"), "{c}");
+        assert!(c.contains("withLink(") && c.contains("FontWeight.Bold"), "{c}");
+    }
+
+    #[test]
+    fn a_growing_child_keeps_its_height_in_an_auto_height_column() {
+        let css = ".card { display: flex; flex-direction: column } .list { flex: 1 } .num { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px }";
+        let c = kotlin("<template>\n<div class=\"card\"><div class=\"list\"><p>a</p></div><span class=\"num\">1</span></div>\n</template>", &[css]).unwrap().code;
+        assert_eq!(c.matches(".saolaAutoHeight()").count(), 1, "{c}");
+        assert!(c.contains(".width(32.0.dp).wrapContentSize(Alignment.Center)"), "{c}");
+        let c = kotlin("<template>\n<div class=\"card\"><p>a</p></div>\n</template>", &[css]).unwrap().code;
+        assert!(!c.contains("saolaAutoHeight") && !c.contains("wrapContentSize"), "{c}");
+    }
+
+    #[test]
     fn a_centered_inline_flex_in_a_row_hugs_its_content() {
         let page = "<template>\n<div class=\"row\"><a class=\"l\" href=\"https://a.b\"><b>x</b><i>y</i></a><p>next</p></div>\n</template>";
         let code = |css: &str| kotlin(page, &[css]).unwrap().code;
@@ -1698,8 +1933,10 @@ mod tests {
         let css = ".bar { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px 12px; justify-content: space-between; } .meta { display: flex; flex-direction: column; flex-grow: 1; } .push { flex-grow: 2; }";
         let c = kotlin(src, &[css]).unwrap().code;
         assert!(c.contains("SaolaFlexRow(modifier = Modifier.fillMaxWidth(), gap = 12.0.dp, verticalAlignment = Alignment.CenterVertically, wrap = true, rowGap = 8.0.dp)"), "{c}");
-        assert!(c.contains(".saolaFlex(1.0f)") && c.contains(".saolaFlex(2.0f)") && c.contains("Spacer(Modifier.saolaFlex(1f))"), "{c}");
+        assert!(c.contains(".saolaFlex(1.0f)") && c.contains(".saolaFlex(2.0f)") && !c.contains("Spacer("), "con giãn nhận hết chỗ thừa: {c}");
         assert!(!c.contains(".weight(") && !c.contains(" Row("), "không còn RowScope.weight trong SaolaFlexRow: {c}");
+        let fixed = kotlin(src, &[&css.replace("flex-grow", "order")]).unwrap().code;
+        assert!(fixed.contains("Spacer(Modifier.saolaFlex(1f))") && !fixed.contains(".weight("), "{fixed}");
         // hàng cuộn dòng căn giữa: khoảng giãn hai đầu thành một mục, đẩy lệch hàng
         let centered = css.replace("space-between", "center").replace("flex-grow", "order");
         let c = kotlin(src, &[&centered]).unwrap().code;
@@ -1823,5 +2060,93 @@ mod tests {
     fn the_language_flag_never_leaks_into_the_next_swift_compile() {
         kotlin("<template>\n<p>a</p>\n</template>", &[]).unwrap();
         assert!(!kt(), "KtGuard phải trả cờ về Swift");
+    }
+
+    /// Bỏ các hàm `__partN` (đưa thân về chỗ gọi), và cỡ lớn nhất còn lại của một hàm.
+    fn inline_parts(lines: &[String]) -> (Vec<String>, usize) {
+        fn walk(lines: &[String], i: &mut usize, out: &mut Vec<String>, max: &mut usize) {
+            let (mut size, mut depth) = (0, 0);
+            while *i < lines.len() {
+                let line = lines[*i].trim().to_string();
+                if depth == 0 && line == "}" {
+                    break;
+                }
+                *i += 1;
+                if line == "@Composable" {
+                    let name = lines[*i].trim().strip_prefix("fun ").and_then(|l| l.strip_suffix("() {")).unwrap().to_string();
+                    *i += 1;
+                    walk(lines, i, out, max);
+                    assert_eq!((lines[*i].trim(), lines[*i + 1].trim()), ("}", format!("{name}()").as_str()), "gọi ngay sau khi khai");
+                    *i += 2;
+                    continue;
+                }
+                let (s, d) = measure(&line);
+                (size, depth) = (size + s, depth + d);
+                out.push(line);
+            }
+            *max = (*max).max(size);
+        }
+        let (mut i, mut out, mut max) = (0, Vec::new(), 0);
+        walk(lines, &mut i, &mut out, &mut max);
+        assert_eq!(i, lines.len());
+        (out, max)
+    }
+
+    fn texts(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("    Text(text = \"}} {{ ( ${{saolaText(x[\"}}\"])}} {i}\", color = {})", "a + ".repeat(80))).collect()
+    }
+
+    fn wrapped(head: &str, body: Vec<String>, tail: &str) -> Vec<String> {
+        [vec![head.to_string()], body, vec![tail.to_string()]].concat()
+    }
+
+    #[test]
+    fn a_long_screen_is_split_into_local_composables() {
+        // phần tách nằm đúng chỗ cũ nên vẫn thấy `m`, biến vòng lặp và ColumnScope
+        let cards = "<div class=\"col\"><p class=\"grow\">{{ row.name }}</p><b>{{ title }}</b></div>".repeat(120);
+        let page = format!("@props {{ rows: any[] = [], title: string = '' }}\n<template>\n<section class=\"col\" #foreach=\"rows as row\" #key=\"row.id\">{cards}</section>\n</template>");
+        let css = ".col { display: flex; flex-direction: column; height: 200px } .grow { flex: 1; color: red }";
+        let code = kotlin(&page, &[css]).unwrap().code;
+        let body: Vec<String> = code.split_once("SaolaShell(").unwrap().1.split_once("\n    }\n}\n").unwrap().0.lines().skip(1).map(str::to_string).collect();
+        let (plain, max) = inline_parts(&body);
+        assert!(body.iter().any(|l| l.contains("fun __part2()")) && max <= PART_SIZE + 2_000, "hàm lớn nhất: {max}");
+        assert_eq!(plain.iter().filter(|l| l.contains(".weight(1f)")).count(), 120);
+        let at = |w: &str| body.iter().position(|l| l.contains(w)).unwrap();
+        assert!(at("for (row in") < at("val row = row.value") && at("val row = row.value") < at("fun __part1()"), "{code}");
+        // màn ngắn không đổi
+        assert!(!kotlin(&page.replace(&cards, &cards[..cards.len() / 20]), &[css]).unwrap().code.contains("__part"));
+    }
+
+    #[test]
+    fn splitting_only_moves_lines() {
+        let many = |n: usize| -> Vec<String> { (0..n).flat_map(|i| wrapped(&format!("Column(modifier = m{i}) {{"), texts(20), "}")).collect() };
+        let widths = [wrapped("if (__w >= 900) {", many(2), "} else if (__w >= 600) {"), many(2), wrapped("} else {", many(2), "}")].concat();
+        let slots = wrapped("SUIScaffold(header = {\n    Text(text = \"a\")\n}, footer = {\n    Text(text = \"b\")\n}) {", many(4), "}");
+        let keyed = wrapped("for (row in rows) {", [vec!["val item = row.value".to_string()], many(4)].concat(), "}");
+        for lines in [many(6), [vec!["val __w = 1".to_string()], widths].concat(), slots, keyed] {
+            let flat: Vec<String> = lines.iter().flat_map(|l| l.split('\n')).map(|l| l.trim().to_string()).collect();
+            assert!(flat.iter().map(|l| measure(l).0).sum::<usize>() > PART_SIZE);
+            let out = split_large(lines, &mut Vec::new()).unwrap();
+            let (plain, max) = inline_parts(&out);
+            assert_eq!(plain, flat);
+            assert!(max <= PART_SIZE + 2_000, "{max}");
+            // `val` không bị nhốt trong phần đứng trước chỗ dùng nó
+            for (i, l) in out.iter().enumerate().filter(|(_, l)| l.trim().starts_with("val ")) {
+                assert!(i == 0 || !out[i - 1].contains("fun __part"), "{l}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_that_cannot_be_split_is_an_error() {
+        let spans = "<b>đậm</b> và <i>nghiêng</i> ".repeat(900);
+        let err = kotlin(&format!("<template>\n<div class=\"a\"><p>Mở đầu {spans}</p></div>\n</template>"), &[".a { color: red } b { color: blue }"]).err().unwrap().to_string();
+        assert!(err.contains("Mở đầu") && err.contains("64 KB") && err.contains("component riêng"), "{err}");
+        // tách được từng hàm nhưng cả tệp quá nhiều khối: báo trước
+        let mut warnings = Vec::new();
+        for (n, warned) in [(FILE_LAMBDAS, 0), (FILE_LAMBDAS + 1, 1)] {
+            split_large(vec!["SaolaFlexRow(gap = 0.0.dp) {\n}".to_string(); n], &mut warnings).unwrap();
+            assert_eq!(warnings.len(), warned);
+        }
     }
 }

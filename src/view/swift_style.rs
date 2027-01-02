@@ -409,6 +409,10 @@ impl Styler {
         hidden.is_none() && shown.starts_with("inline")
     }
 
+    pub(super) fn is_block(&self, n: &StyleNode) -> bool {
+        self.display(n).1 == "block"
+    }
+
     /// `display: flex|grid` (kể cả `inline-`): mỗi thẻ con thành một khối riêng, dù bản thân nó là thẻ inline.
     pub(super) fn blockifies(&self, n: &StyleNode) -> bool {
         matches!(self.display(n).1.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid")
@@ -716,7 +720,15 @@ impl Styler {
         let cell = matches!(tag, "td" | "th");
         // cột không kéo giãn (`align-items: center|flex-start`): con co theo nội dung, `max-width: 100%` chỉ là trần
         let hugs = parent.flow == Flow::Col && !parent.stretch;
-        let fill_x = cell || span_x || w_full || max_w_full && w.is_none() && !hugs || (parent.stretch && block_level && w.is_none() && !(parent.flow == Flow::Row)) || (grow && parent.flow == Flow::Row);
+        // `width: 47%` trong khối hay cột: phần của bề ngang cha (ô bảng chia theo nội dung)
+        let share = self.word(n, "width").and_then(|v| v.strip_suffix('%')?.parse::<f64>().ok()).filter(|p| *p > 0.0 && *p < 100.0 && !cell);
+        let share = share.filter(|_| {
+            if parent.flow == Flow::Row {
+                self.warns.add("CSS: `width` tính bằng % của phần tử trong hàng flex chưa hỗ trợ trên native: bỏ, dùng `flex`");
+            }
+            parent.flow != Flow::Row
+        }).map(|p| p / 100.0);
+        let fill_x = cell || span_x || w_full || share.is_some() || max_w_full && w.is_none() && !hugs || (parent.stretch && block_level && w.is_none() && !(parent.flow == Flow::Row)) || (grow && parent.flow == Flow::Row);
         let fill_y = cell || span_y || h_full || (grow && parent.flow == Flow::Col);
         let align = match self.word(n, "text-align").as_deref() {
             Some("center") => ".center",
@@ -738,7 +750,9 @@ impl Styler {
                 (Some(w), _) if min_w.is_none_or(|m| m == w) => boxed.push(format!(".width({})", d(w))),
                 (Some(w), _) => boxed.push(format!(".widthIn(min = {}, max = {})", d(min_w.unwrap_or(w)), d(w))),
                 (None, mw) => {
-                    if fill_x {
+                    if let Some(s) = share {
+                        boxed.push(format!(".fillMaxWidth({s}f)"));
+                    } else if fill_x {
                         boxed.push(".fillMaxWidth()".into());
                     }
                     if min_w.is_some() || mw.is_some() {
@@ -918,6 +932,13 @@ impl Styler {
             } else {
                 outer.push(".frame(maxWidth: .infinity)".into());
             }
+        }
+
+        if let Some(s) = share.filter(|_| !kt()) {
+            boxed.push(match min_w {
+                Some(m) => format!(".saolaWidth({s}, min: {})", tf(m)),
+                None => format!(".saolaWidth({s})"),
+            });
         }
 
         let marker = self.marker(n);

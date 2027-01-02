@@ -1,5 +1,13 @@
 # Changelog
 
+## Chưa phát hành
+
+- Sửa (Android): màn `.sao` dài không còn làm hỏng bản build với lỗi `Method too large` (JVM giới hạn 64 KB bytecode mỗi hàm). Compiler tự tách các khối lớn thành hàm `@Composable` cục bộ ngay tại chỗ, giữ nguyên biến cục bộ, biến vòng lặp và scope của `Row`/`Column`; không cần tách tay component. Khối không tách được (một đoạn chữ quá dài…) là lỗi biên dịch nêu rõ view và chỗ bắt đầu. Màn có quá nhiều khối cho một tệp Kotlin được cảnh báo trước.
+- Sửa (Android): `@foreach` chỉ gồm thẻ cùng dòng (`<strong>`, `<code>`, `<a>`…) là một đoạn chữ liền như trên web và iOS; trước đây mỗi cụm xuống một dòng riêng.
+- Sửa (iOS/macOS): ô bảng và thẻ chữ có con `display: block` xếp con theo chiều dọc; trước đây xếp ngang nên chữ bị ép vỡ.
+- Sửa (iOS/macOS, Android): bảng có `min-width` trong hộp `overflow-x: auto` giữ bề rộng đó và cuộn ngang thay vì ép cột. `width: N%` tính theo hộp cha. Hàng flex có con `flex: 1` không còn chèn thêm khoảng trống của `justify-content`. Cần saola-native sau 0.4.19.
+- Sửa (Android): cột tự cao theo nội dung giữ được con `flex: 1`, trước đây con biến mất; chữ đơn trong hộp flex căn giữa nằm đúng giữa.
+
 ## 0.0.30 - 2027-01-01
 
 - Sửa (web): `<input @bind(x)>` nay có sẵn chữ của `x` trong HTML từ máy chủ, như `<textarea @bind(x)>`. Trước đây ô trống cho tới khi client chạy, kể cả `<TextField :value>` của saola-ui 0.4.2. Ô mật khẩu không bao giờ in ra HTML. Biên dịch lại view (`saola compile`) sau khi nâng.

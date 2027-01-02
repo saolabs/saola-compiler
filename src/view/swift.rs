@@ -2115,6 +2115,21 @@ pub(super) fn scrolls_x(code: &[String], nowrap: &str) -> bool {
     code.iter().any(|l| l.contains(nowrap)) && !code.iter().any(|l| l.contains("SaolaTable"))
 }
 
+/// `min-width` (px) của bảng trong hộp `overflow-x: auto`: hộp hẹp hơn thì cuộn ngang, bảng giữ bề ngang đó như web.
+pub(super) fn table_min_width(code: &[String]) -> Option<&str> {
+    let at = code.iter().position(|l| l.trim_start().starts_with("SaolaTable("))?;
+    let depth = |l: &str| l.len() - l.trim_start().len();
+    let (line, key) = if kt() {
+        (&code[at], ".widthIn(min = ")
+    } else {
+        let close = at + code[at..].iter().position(|l| l.trim() == "}" && depth(l) == depth(&code[at]))?;
+        (code[close + 1..].iter().take_while(|l| l.trim_start().starts_with('.')).find(|l| l.contains(".frame(minWidth: "))?, ".frame(minWidth: ")
+    };
+    let rest = line.split_once(key)?.1;
+    let len = rest.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(rest.len());
+    Some(rest[..len].trim_end_matches('.')).filter(|n| n.parse::<f64>().is_ok_and(|n| n > 0.0))
+}
+
 /// CSS đổi `display` của bảng (vd thẻ hoá trên màn hẹp) thì dựng theo CSS, không theo lưới.
 fn table_flow(tag: &str, l: &Look) -> bool {
     l.grid.is_none() && l.flow == if tag == "tr" { Flow::Row } else { Flow::Block }
@@ -2220,6 +2235,17 @@ fn dead_hooks<'a>(names: impl Iterator<Item = &'a str>, run: &[&str]) -> Vec<Str
         .collect()
 }
 
+/// Nhóm con luôn có mặt và giãn theo trục chính (`flex: 1`).
+fn grows(l: &Look, group: &[String], ind: usize) -> bool {
+    if !kt() {
+        let key = if l.flow == Flow::Row { "maxWidth: .infinity" } else { "maxHeight: .infinity" };
+        let modifier = format!("{}    .frame(", pad(ind));
+        return group.iter().any(|m| m.starts_with(&modifier) && m.contains(key));
+    }
+    group.iter().find(|m| !["ProvideTextStyle(", "CompositionLocalProvider("].iter().any(|w| m.trim_start().starts_with(w)))
+        .is_some_and(|m| m.contains("(modifier = Modifier") && (m.contains(".weight(1f") || m.contains(".saolaFlex(") && !m.contains(".saolaFlex(0.0f")))
+}
+
 /// `justify-content` thành các `Spacer` xen giữa các nhóm con.
 fn justify(l: &Look, groups: Vec<Vec<String>>, ind: usize) -> Vec<String> {
     // trong SaolaFlexRow (Kotlin) không có RowScope.weight: khoảng giãn là con flex-grow
@@ -2227,6 +2253,10 @@ fn justify(l: &Look, groups: Vec<Vec<String>>, ind: usize) -> Vec<String> {
     let sp = || vec![format!("{}{}", pad(ind), if kt() { grow } else { "Spacer(minLength: 0)" })];
     // hàng xuống dòng căn giữa do layout tự canh từng dòng; `Spacer` hai đầu sẽ thành một mục, đẩy lệch hàng
     if l.flow == Flow::Block || groups.is_empty() || l.grid.is_some() || (l.flow == Flow::Row && l.wrap.is_some() && matches!(l.justify, Justify::Center)) {
+        return groups.concat();
+    }
+    // con `flex: 1` đã nhận hết chỗ thừa; thêm `Spacer` thì nó chỉ còn một phần
+    if groups.iter().any(|g| grows(l, g, ind)) {
         return groups.concat();
     }
     let mut out = Vec::new();
@@ -2956,6 +2986,22 @@ impl Emit<'_> {
         }
         self.stack.truncate(saved);
         Ok(inline)
+    }
+
+    /// CSS đặt một thẻ con thành khối (`<td><span class="name">…</span>` với `display: block`): mỗi con một dòng, không xếp hàng ngang.
+    fn has_block_child(&mut self, e: &Element) -> R<bool> {
+        let Some(st) = self.sty else { return Ok(false) };
+        let saved = self.stack.len();
+        let own = st.node(&self.stack, self.elem_info(e)?);
+        self.stack.push(StyleNode { info: own.info, comp: own.comp });
+        let mut block = false;
+        for c in &e.children {
+            if let Node::Element(c) = c {
+                block |= st.is_block(&st.node(&self.stack, self.elem_info(c)?));
+            }
+        }
+        self.stack.truncate(saved);
+        Ok(block)
     }
 
     /// Children made only of text, `{{ }}`, inline tags without events, `#if` and `@foreach` of those, with at least one tag or block.
@@ -3981,6 +4027,8 @@ impl Emit<'_> {
                                 // có con không xuống dòng (`white-space: pre|nowrap`) thì cuộn; bảng tự co cột nên không cuộn
                                 if l.scroll_x && scrolls_x(&v, ".fixedSize(horizontal: true") {
                                     mods.insert(0, ".saolaScrollX()".into());
+                                } else if l.scroll_x && let Some(min) = table_min_width(&v) {
+                                    mods.insert(0, format!(".saolaScrollX(min: {min})"));
                                 }
                                 if l.scroll_y && !kt() {
                                     // `data-native-scroll="bottom"`: khung chat bám đáy, như script web vẫn cuộn xuống
@@ -4078,6 +4126,7 @@ impl Emit<'_> {
                         let head = match &look {
                             Some(l) if l.flow != Flow::Block => stack_head(l),
                             _ if matches!(tag, "label" | "legend") => "VStack(alignment: .leading, spacing: 4)".into(),
+                            Some(l) if self.has_block_child(e)? => stack_head(l),
                             _ => "HStack(spacing: 4)".into(),
                         };
                         let inner = self.children_of(e, node.as_ref(), look.as_ref(), ind + 1)?;
@@ -4144,7 +4193,7 @@ impl Emit<'_> {
             let at = l.text.len() + at;
             all.splice(at..at, over);
         }
-        if let Some(i) = mods.iter().position(|m| m == ".saolaScrollX()") {
+        if let Some(i) = mods.iter().position(|m| m.starts_with(".saolaScrollX(")) {
             all.insert(0, mods.remove(i));
         }
         all.extend(mods);
@@ -5162,6 +5211,61 @@ mod tests {
         let out = styled(page, ".x { color: red }").code;
         assert!(out.contains("SaolaTable() {") && out.matches("SaolaTableRow {").count() == 2, "{out}");
         assert!(out.contains(".fixedSize(horizontal: false, vertical: true)") && out.contains("maxHeight: .infinity"), "ô lấp đầy cột và hàng: {out}");
+    }
+
+    #[test]
+    fn block_children_of_a_cell_stack() {
+        let page = "<template>\n<table><tr><th class=\"c\"><span class=\"n\">A</span><span class=\"s\">B</span></th></tr></table>\n</template>";
+        let stacked = styled(page, ".c { padding: 4px } .n { display: block; color: red } .s { display: block }").code;
+        assert!(stacked.contains("VStack(alignment: .leading, spacing: 0) {") && !stacked.contains("HStack(spacing: 4)"), "{stacked}");
+        // không phải khối: vẫn nằm trên một dòng
+        let inline = styled(page, ".c { padding: 4px } .n { display: inline-flex } .s { display: inline-flex }").code;
+        assert!(inline.contains("(Text(verbatim: \"A\")) + (Text(verbatim: \"B\"))"), "{inline}");
+    }
+
+    #[test]
+    fn a_table_with_a_min_width_scrolls_sideways() {
+        let page = "<template>\n<div class=\"wrap\"><table class=\"t\"><tr><td>a</td></tr></table></div>\n</template>";
+        let both = |css: &str| {
+            let parts = SourceSplitter::default().split(page).unwrap();
+            (styled(page, css).code, compile_compose_css(&parts, "Home", "home.sao", "ai.example", None, &[css]).unwrap().code)
+        };
+        let (sw, kt) = both(".wrap { overflow-x: auto } .t { width: 100%; min-width: 960px }");
+        assert!(sw.contains(".saolaScrollX(min: 960)"), "{sw}");
+        assert!(kt.contains(".saolaScrollX(min = 960.0.dp)"), "{kt}");
+        for css in [".wrap { overflow-x: auto } .t { width: 100% }", ".t { width: 100%; min-width: 960px }"] {
+            let (sw, kt) = both(css);
+            assert!(!sw.contains("saolaScrollX") && !kt.contains("saolaScrollX"), "{css}");
+        }
+    }
+
+    #[test]
+    fn a_growing_child_leaves_no_room_for_justify_content() {
+        let page = "<template>\n<div class=\"row\"><div class=\"copy\"><p>a</p></div><b>b</b></div>\n</template>";
+        for dir in ["row", "column"] {
+            let css = |copy: &str| format!(".row {{ display: flex; flex-direction: {dir}; justify-content: space-between }} .copy {{ {copy} }}");
+            for (copy, spacers) in [("flex: 1", 0), ("color: red", 1)] {
+                let css = css(copy);
+                let kt = compile_compose_css(&SourceSplitter::default().split(page).unwrap(), "Home", "home.sao", "ai.example", None, &[&css]).unwrap().code;
+                assert_eq!(kt.matches("Spacer(").count(), spacers, "{dir} {copy}: {kt}");
+                let sw = styled(page, &css).code;
+                assert_eq!(sw.matches("Spacer(").count(), spacers, "{dir} {copy}: {sw}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_percentage_width_is_a_share_of_the_parent() {
+        let page = "<template>\n<div class=\"track\"><div class=\"fill\"></div></div>\n</template>";
+        let css = |track: &str, fill: &str| format!(".track {{ height: 10px; {track} }} .fill {{ height: 10px; background-color: red; {fill} }}");
+        let kt = |css: &str| compile_compose_css(&SourceSplitter::default().split(page).unwrap(), "Home", "home.sao", "ai.example", None, &[css]).unwrap();
+        let bar = css("", "width: 47%; min-width: 10px");
+        let sw = styled(page, &bar).code;
+        assert!(sw.contains(".saolaWidth(0.47, min: 10)") && sw.find(".background(") < sw.find(".saolaWidth("), "{sw}");
+        assert!(kt(&bar).code.contains(".widthIn(min = 10.0.dp).fillMaxWidth(0.47f)"), "{}", kt(&bar).code);
+        let row = css("display: flex", "width: 47%");
+        assert!(!styled(page, &row).code.contains("saolaWidth"));
+        assert!(kt(&row).warnings.iter().any(|w| w.contains('%')), "không dịch được thì phải cảnh báo");
     }
 
     #[test]
